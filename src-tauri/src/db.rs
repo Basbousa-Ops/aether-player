@@ -171,6 +171,29 @@ impl Database {
             );
         }
 
+        // One-time v2.2.0 migration: clear non-override audio_matches rows so stale wrong matches are wiped
+        let v2_2_cleared: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'v2_2_isrc_cache_cleared'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if v2_2_cleared.as_deref() != Some("1") {
+            let deleted = conn
+                .execute("DELETE FROM audio_matches WHERE is_override = 0", [])
+                .unwrap_or(0);
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('v2_2_isrc_cache_cleared', '1')",
+                [],
+            );
+            tracing::info!(
+                "[DB] v2.2.0 migration (v2_2_isrc_cache_cleared) cleared {} stale audio_matches rows",
+                deleted
+            );
+        }
+
         Ok(())
     }
 

@@ -813,7 +813,10 @@ pub async fn get_lyrics(
 ) -> Result<LyricsData, String> {
     if !force_refresh {
         if let Ok(Some(cached)) = db.get_lyrics(&track.id) {
-            if cached.sync_type != "plain" {
+            if cached.sync_type != "plain"
+                && cached.sync_type != "none"
+                && !cached.provider.ends_with("-auto-sync")
+            {
                 tracing::info!(
                     "[Lyrics] Cache hit for '{}' -> provider={} sync_type={} lines={}",
                     track.title,

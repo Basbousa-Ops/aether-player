@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -57,6 +57,11 @@ export const LibraryView: React.FC = () => {
   const [newDesc, setNewDesc] = useState('');
   const [importPopoverOpen, setImportPopoverOpen] = useState(false);
   const [urlInput, setUrlInput] = useState('');
+  const [visibleTrackCount, setVisibleTrackCount] = useState(60);
+
+  useEffect(() => {
+    setVisibleTrackCount(60);
+  }, [selectedPlaylistId, activeView]);
 
   const filteredFavorites = useMemo(() => {
     return favorites.filter((t) => t.source === 'spotify' || t.source === 'local');
@@ -154,6 +159,8 @@ export const LibraryView: React.FC = () => {
                 src={coverArt}
                 alt={title}
                 className="h-full w-full object-cover"
+                loading="lazy"
+                decoding="async"
               />
             ) : (
               <div className="flex h-full w-full items-center justify-center bg-white/[0.06]">
@@ -237,7 +244,7 @@ export const LibraryView: React.FC = () => {
             </div>
 
             <div className="divide-y divide-white/[0.05]">
-              {tracks.map((track, idx) => {
+              {tracks.slice(0, visibleTrackCount).map((track, idx) => {
                 const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
                 const isCurrent = currentTrack?.id === track.id;
                 const isFav = favorites.some((f) => f.id === track.id);
@@ -356,6 +363,17 @@ export const LibraryView: React.FC = () => {
                 );
               })}
             </div>
+            {tracks.length > visibleTrackCount && (
+              <div className="flex items-center justify-center border-t border-white/[0.06] py-3.5">
+                <button
+                  type="button"
+                  onClick={() => setVisibleTrackCount((c) => c + 80)}
+                  className="glass-pill rounded-full px-5 py-2 text-xs font-semibold text-white/85 hover:text-white"
+                >
+                  Load more tracks ({tracks.length - visibleTrackCount} remaining)
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

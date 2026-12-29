@@ -1,6 +1,6 @@
 [package]
 name = "aether-player"
-version = "2.0.0"
+version = "2.2.0"
 description = "Aether — Lightweight Liquid Glass multi-source music player for Spotify & YouTube Music"
 authors = ["Aether"]
 edition = "2021"

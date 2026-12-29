@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::extract::Query;
@@ -58,6 +58,17 @@ const KEY_AVATAR_URL: &str = "spotify_avatar_url";
 
 static DYNAMIC_HASHES: Lazy<RwLock<HashMap<String, String>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
+
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+static PROXY_PORT: OnceLock<u16> = OnceLock::new();
+static SILENT_REFRESH_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+static SILENT_REFRESH_WAITER: Lazy<Mutex<Option<oneshot::Sender<SpotifyCapturePayload>>>> =
+    Lazy::new(|| Mutex::new(None));
+
+pub fn init_runtime(app: AppHandle, proxy_port: u16) {
+    let _ = APP_HANDLE.set(app);
+    let _ = PROXY_PORT.set(proxy_port);
+}
 
 static SPOTIFY_URL_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
@@ -725,19 +736,8 @@ async fn fetch_pathfinder_playlist(
 
 // ─── Normal Spotify WebView Login (Zero Developer Client ID!) ─────────────────
 
-pub fn spotify_login_window(app: &AppHandle, proxy_port: u16) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("auth-spotify") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-        return Ok(());
-    }
-
-    let login_url: Url = SPOTIFY_LOGIN_URL
-        .parse()
-        .map_err(|e| format!("Invalid Spotify login URL: {e}"))?;
-
-    let init_script = format!(
+fn build_spotify_capture_script(proxy_port: u16) -> String {
+    format!(
         r#"(function() {{
   if (window.location.hostname !== 'open.spotify.com') return;
   if (window.__aetherSpotifyHooked) return;
@@ -843,7 +843,22 @@ pub fn spotify_login_window(app: &AppHandle, proxy_port: u16) -> Result<(), Stri
     return origSetHeader.apply(this, arguments);
   }};
 }})();"#
-    );
+    )
+}
+
+pub fn spotify_login_window(app: &AppHandle, proxy_port: u16) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("auth-spotify") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let login_url: Url = SPOTIFY_LOGIN_URL
+        .parse()
+        .map_err(|e| format!("Invalid Spotify login URL: {e}"))?;
+
+    let init_script = build_spotify_capture_script(proxy_port);
 
     WebviewWindowBuilder::new(app, "auth-spotify", WebviewUrl::External(login_url))
         .title("Sign in to Spotify")
@@ -890,21 +905,38 @@ pub async fn complete_webview_login(
         }
     }
 
-    // Grab sp_dc cookie from WebView2 if auth-spotify window is open, then close window cleanly
+    // Grab sp_dc cookie from WebView2 if auth-spotify or spotify-silent-refresh window is open, then close cleanly
     if let Some(ref app_handle) = app {
-        if let Some(win) = app_handle.get_webview_window("auth-spotify") {
-            if let Ok(sp_url) = "https://open.spotify.com".parse::<Url>() {
-                if let Ok(cookies) = win.cookies_for_url(sp_url) {
-                    for c in cookies {
-                        if c.name() == "sp_dc" && !c.value().is_empty() {
-                            let _ = db.set_setting(KEY_SP_DC, c.value());
-                            break;
+        for label in ["auth-spotify", "spotify-silent-refresh"] {
+            if let Some(win) = app_handle.get_webview_window(label) {
+                if let Ok(sp_url) = "https://open.spotify.com".parse::<Url>() {
+                    if let Ok(cookies) = win.cookies_for_url(sp_url) {
+                        for c in cookies {
+                            if c.name() == "sp_dc" && !c.value().is_empty() {
+                                let _ = db.set_setting(KEY_SP_DC, c.value());
+                                break;
+                            }
                         }
                     }
                 }
+                let _ = win.close();
             }
-            let _ = win.close();
         }
+    }
+
+    // If a background silent-refresh waiter is listening, resolve it immediately!
+    let was_silent_refresh = {
+        let mut guard = SILENT_REFRESH_WAITER.lock().await;
+        if let Some(tx) = guard.take() {
+            let _ = tx.send(payload.clone());
+            true
+        } else {
+            false
+        }
+    };
+    if was_silent_refresh {
+        tracing::info!("[Spotify] Silent hidden-WebView refresh captured fresh token + client-token");
+        return Ok(());
     }
 
     // Fetch real profile via Pathfinder v2 GraphQL first (avoids /v1/me HTTP 429!)
@@ -2011,6 +2043,101 @@ async fn refresh_spotify_token_via_sp_dc(db: &Database, http: &Client) -> Result
     Ok(token)
 }
 
+async fn refresh_spotify_token_via_hidden_webview(db: &Database) -> Result<String, String> {
+    let app = APP_HANDLE
+        .get()
+        .ok_or_else(|| "AppHandle not initialized for silent WebView refresh".to_string())?;
+    let proxy_port = *PROXY_PORT
+        .get()
+        .ok_or_else(|| "Proxy port not initialized for silent WebView refresh".to_string())?;
+
+    // Single-flight guard so concurrent 401s don't spawn multiple hidden windows
+    let _guard = SILENT_REFRESH_LOCK.lock().await;
+
+    // Re-check DB in case another task just finished refreshing while we waited for the lock
+    let now = Utc::now().timestamp();
+    if let (Ok(Some(tok)), Ok(Some(exp_str))) = (
+        db.get_setting(KEY_ACCESS_TOKEN),
+        db.get_setting(KEY_EXPIRES_AT),
+    ) {
+        if !tok.is_empty() {
+            if let Ok(exp) = exp_str.parse::<i64>() {
+                if exp > now + 900 {
+                    tracing::info!("[Spotify] Silent refresh already completed by peer task");
+                    return Ok(tok);
+                }
+            }
+        }
+    }
+
+    tracing::info!(
+        "[Spotify] Starting automatic silent hidden-WebView token refresh (port={})",
+        proxy_port
+    );
+
+    // Close any stale hidden window first
+    if let Some(old) = app.get_webview_window("spotify-silent-refresh") {
+        let _ = old.close();
+    }
+
+    let (tx, rx) = oneshot::channel::<SpotifyCapturePayload>();
+    {
+        let mut waiter = SILENT_REFRESH_WAITER.lock().await;
+        *waiter = Some(tx);
+    }
+
+    let open_url: Url = "https://open.spotify.com/"
+        .parse()
+        .map_err(|e| format!("Invalid open.spotify.com URL: {e}"))?;
+    let init_script = build_spotify_capture_script(proxy_port);
+
+    let win = WebviewWindowBuilder::new(
+        app,
+        "spotify-silent-refresh",
+        WebviewUrl::External(open_url),
+    )
+    .title("Aether Spotify Refresh")
+    .inner_size(800.0, 600.0)
+    .visible(false)
+    .skip_taskbar(true)
+    .decorations(false)
+    .initialization_script(&init_script)
+    .build()
+    .map_err(|e| format!("Failed to create hidden Spotify refresh WebView: {e}"))?;
+
+    let result = tokio::time::timeout(Duration::from_secs(15), rx).await;
+
+    // Always clean up waiter and destroy hidden window immediately (0 MB lingering RAM!)
+    {
+        let mut waiter = SILENT_REFRESH_WAITER.lock().await;
+        *waiter = None;
+    }
+    let _ = win.close();
+    if let Some(w) = app.get_webview_window("spotify-silent-refresh") {
+        let _ = w.close();
+    }
+
+    match result {
+        Ok(Ok(captured)) => {
+            let tok = captured.access_token.trim().to_string();
+            if tok.len() > 40 {
+                tracing::info!("[Spotify] Hidden-WebView silent refresh succeeded; hidden window destroyed");
+                Ok(tok)
+            } else {
+                Err("Hidden-WebView captured invalid short token".to_string())
+            }
+        }
+        Ok(Err(_)) => {
+            tracing::warn!("[Spotify] Hidden-WebView silent refresh channel closed");
+            Err("Silent refresh channel closed".to_string())
+        }
+        Err(_) => {
+            tracing::warn!("[Spotify] Hidden-WebView silent refresh timed out after 15s (user may need to sign in)");
+            Err("Silent WebView refresh timed out after 15 seconds".to_string())
+        }
+    }
+}
+
 pub async fn ensure_fresh_spotify_token(
     db: &Database,
     http: &Client,
@@ -2037,7 +2164,16 @@ pub async fn ensure_fresh_spotify_token(
         return Ok(refreshed);
     }
 
-    // 2. Try PKCE refresh token if available
+    // 2. Fallback: Automatic silent hidden-WebView refresh (handles Spotify's TOTP requirement seamlessly!)
+    if access_token.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+        || db.get_setting(KEY_SP_DC)?.map(|s| !s.is_empty()).unwrap_or(false)
+    {
+        if let Ok(refreshed) = refresh_spotify_token_via_hidden_webview(db).await {
+            return Ok(refreshed);
+        }
+    }
+
+    // 3. Try PKCE refresh token if available
     if let (Some(refresh_token), Some(client_id)) = (
         db.get_setting(KEY_REFRESH_TOKEN)?.filter(|s| !s.is_empty()),
         db.get_setting(KEY_CLIENT_ID)?.filter(|s| !s.is_empty()),

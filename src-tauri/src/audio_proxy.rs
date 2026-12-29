@@ -9,6 +9,8 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use once_cell::sync::Lazy;
+use regex::Regex;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -25,6 +27,10 @@ const CACHE_TTL: Duration = Duration::from_secs(9000); // 2.5 hours
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const IOS_USER_AGENT: &str =
     "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+static VIDEO_ID_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#""videoId"\s*:\s*"([A-Za-z0-9_-]{11})""#).expect("valid videoId regex")
+});
 
 const VARIANT_KEYWORDS: &[&str] = &[
     "live",
@@ -455,17 +461,16 @@ impl ProxyState {
             }
         }
 
-        // 1. Instant-Start Primary: Direct native Rust InnerTube IOS extractor (~300ms!)
-        let entry = match self.resolve_via_innertube_ios(video_id).await {
-            Ok(ios_entry) => ios_entry,
-            Err(ios_err) => {
+        // Use yt-dlp directly for a single, unbroken, full-file stream (zero mid-song 403 stalls or restarts!)
+        let entry = match self.resolve_via_yt_dlp(video_id, Some(140)).await {
+            Ok(ytdlp_entry) => ytdlp_entry,
+            Err(ytdlp_err) => {
                 tracing::warn!(
-                    "[AudioProxy] InnerTube IOS failed for {} ({}); falling back to yt-dlp",
+                    "[AudioProxy] yt-dlp failed for {} ({}); falling back to InnerTube IOS",
                     video_id,
-                    ios_err
+                    ytdlp_err
                 );
-                // 2. Fallback: yt-dlp sidecar
-                self.resolve_via_yt_dlp(video_id, None).await?
+                self.resolve_via_innertube_ios(video_id).await?
             }
         };
 
@@ -564,7 +569,7 @@ fn token_jaccard(a: &str, b: &str) -> f64 {
     inter / union
 }
 
-fn score_candidate(orig: &Track, cand: &Track) -> f64 {
+fn score_candidate(orig: &Track, cand: &Track, rank: usize) -> f64 {
     let orig_title_norm = normalize_text(&orig.title);
     let orig_title_clean = normalize_text(&strip_title_extras(&orig.title));
     let cand_title_norm = normalize_text(&cand.title);
@@ -574,14 +579,32 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
 
     let mut score = 0.0;
 
+    // Trust YouTube's own top-3 relevance rank (handles Arabic/transliterated titles like "Mal Hbibi" -> "مال حبيبي")
+    if rank == 0 {
+        score += 18.0;
+    } else if rank == 1 {
+        score += 10.0;
+    } else if rank == 2 {
+        score += 5.0;
+    }
+
+    let orig_has_non_ascii = orig.title.chars().any(|c| !c.is_ascii());
+    let cand_has_non_ascii = cand.title.chars().any(|c| !c.is_ascii());
+    let cross_script = orig_has_non_ascii != cand_has_non_ascii;
+
     let title_sim = token_jaccard(&orig_title_norm, &cand_title_norm)
         .max(token_jaccard(&orig_title_clean, &cand_title_norm));
-    score += title_sim * 50.0;
+    score += title_sim * 60.0;
 
     if cand_title_norm == orig_title_norm || cand_title_norm == orig_title_clean {
-        score += 18.0;
-    } else if cand_title_norm.contains(&orig_title_clean) && !orig_title_clean.is_empty() {
-        score += 8.0;
+        score += 22.0;
+    } else if (!orig_title_clean.is_empty() && cand_title_norm.contains(&orig_title_clean))
+        || (!cand_title_norm.is_empty() && orig_title_clean.contains(&cand_title_norm))
+    {
+        score += 12.0;
+    } else if title_sim == 0.0 && !cross_script {
+        // Zero title overlap in the same script = completely different song by the same artist!
+        score -= 85.0;
     }
 
     let primary_artist = normalize_text(
@@ -599,9 +622,11 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
             || cand_title_norm.contains(primary_first_token));
 
     if !primary_artist.is_empty() && cand_artist_norm.contains(&primary_artist) {
-        score += 22.0;
+        // Channel/artist name itself matches the real artist (official artist or Topic channel!)
+        score += 45.0;
     } else if !primary_artist.is_empty() && cand_title_norm.contains(&primary_artist) {
-        score += 10.0;
+        // Random third-party re-upload channel that just put the artist name in the video title
+        score -= 10.0;
     } else if !artist_token_matched && !primary_first_token.is_empty() {
         // Strictly penalize candidates that don't even contain the primary artist's first token
         score -= 55.0;
@@ -646,6 +671,270 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
     }
 
     score
+}
+
+#[derive(Debug, Clone)]
+struct DeezerCandidate {
+    id: u64,
+    title: String,
+    artist: String,
+    duration_ms: i64,
+    isrc: Option<String>,
+}
+
+async fn fetch_deezer_candidates(http: &Client, query: &str) -> Vec<DeezerCandidate> {
+    let url = format!(
+        "https://api.deezer.com/search?q={}",
+        urlencoding::encode(query)
+    );
+    let resp = match http
+        .get(&url)
+        .header("User-Agent", BROWSER_UA)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            tracing::warn!(
+                "[ISRC] Deezer search returned HTTP {} for query='{}'",
+                r.status(),
+                query
+            );
+            return Vec::new();
+        }
+        Err(e) => {
+            tracing::warn!(
+                "[ISRC] Deezer search request error for query='{}': {}",
+                query,
+                e
+            );
+            return Vec::new();
+        }
+    };
+
+    let data: Value = match resp.json().await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("[ISRC] Deezer search JSON decode error: {}", e);
+            return Vec::new();
+        }
+    };
+
+    let Some(items) = data.get("data").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id").and_then(|v| v.as_u64())?;
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let artist = item
+                .pointer("/artist/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let duration_ms = item
+                .get("duration")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .saturating_mul(1000);
+            let isrc = item
+                .get("isrc")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            Some(DeezerCandidate {
+                id,
+                title,
+                artist,
+                duration_ms,
+                isrc,
+            })
+        })
+        .collect()
+}
+
+async fn fetch_deezer_track_isrc(http: &Client, deezer_id: u64) -> Option<String> {
+    let url = format!("https://api.deezer.com/track/{deezer_id}");
+    let resp = match http
+        .get(&url)
+        .header("User-Agent", BROWSER_UA)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            tracing::warn!(
+                "[ISRC] Deezer /track/{} returned HTTP {}",
+                deezer_id,
+                r.status()
+            );
+            return None;
+        }
+        Err(e) => {
+            tracing::warn!("[ISRC] Deezer /track/{} request error: {}", deezer_id, e);
+            return None;
+        }
+    };
+
+    let data: Value = resp.json().await.ok()?;
+    data.get("isrc")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+async fn search_ytm_by_isrc(http: &Client, isrc: &str) -> Option<String> {
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20250219.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "query": format!("\"{isrc}\""),
+        "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
+    });
+
+    let resp = match http
+        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .header("User-Agent", BROWSER_UA)
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .timeout(Duration::from_secs(10))
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            tracing::warn!(
+                "[ISRC] YTM ISRC search returned HTTP {} for isrc={}",
+                r.status(),
+                isrc
+            );
+            return None;
+        }
+        Err(e) => {
+            tracing::warn!("[ISRC] YTM ISRC search error for isrc={}: {}", isrc, e);
+            return None;
+        }
+    };
+
+    let text = resp.text().await.ok()?;
+    VIDEO_ID_RE
+        .captures(&text)
+        .and_then(|caps| caps.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+fn pick_best_deezer_candidate(
+    candidates: Vec<DeezerCandidate>,
+    target_duration_ms: i64,
+) -> Option<DeezerCandidate> {
+    if target_duration_ms > 0 {
+        candidates
+            .into_iter()
+            .take(10)
+            .filter(|c| c.duration_ms > 0 && c.duration_ms.abs_diff(target_duration_ms) <= 15_000)
+            .min_by_key(|c| c.duration_ms.abs_diff(target_duration_ms))
+    } else {
+        candidates.into_iter().next()
+    }
+}
+
+async fn try_match_via_deezer_isrc(
+    http: &Client,
+    track: &Track,
+    cleaned_title: &str,
+    primary_artist: &str,
+) -> Option<AudioMatchRecord> {
+    let safe_title = cleaned_title.replace('"', " ");
+    let safe_title = safe_title.trim();
+    let safe_artist = primary_artist.replace('"', " ");
+    let safe_artist = safe_artist.trim();
+    if safe_title.is_empty() {
+        return None;
+    }
+
+    let strict_query = if !safe_artist.is_empty() {
+        format!("track:\"{safe_title}\" artist:\"{safe_artist}\"")
+    } else {
+        format!("track:\"{safe_title}\"")
+    };
+
+    let mut chosen = pick_best_deezer_candidate(
+        fetch_deezer_candidates(http, &strict_query).await,
+        track.duration_ms,
+    );
+
+    if chosen.is_none() {
+        let fallback_query = format!("{safe_title} {safe_artist}");
+        let fallback_query = fallback_query.trim();
+        if !fallback_query.is_empty() {
+            chosen = pick_best_deezer_candidate(
+                fetch_deezer_candidates(http, fallback_query).await,
+                track.duration_ms,
+            );
+        }
+    }
+
+    let chosen = chosen?;
+
+    let isrc = match chosen.isrc {
+        Some(ref s) if !s.is_empty() => s.clone(),
+        _ => fetch_deezer_track_isrc(http, chosen.id).await?,
+    };
+
+    let Some(vid) = search_ytm_by_isrc(http, &isrc).await else {
+        tracing::info!(
+            "[ISRC] No YTM match for '{}' (isrc={}); falling back to YTM search",
+            track.title,
+            isrc
+        );
+        return None;
+    };
+
+    tracing::info!(
+        "[ISRC] Exact official match for '{}' (isrc={}) -> video_id={}",
+        track.title,
+        isrc,
+        vid
+    );
+
+    Some(AudioMatchRecord {
+        track_id: track.id.clone(),
+        ytm_video_id: vid,
+        matched_title: if !chosen.title.is_empty() {
+            Some(chosen.title)
+        } else {
+            Some(track.title.clone())
+        },
+        matched_artist: if !chosen.artist.is_empty() {
+            Some(chosen.artist)
+        } else {
+            Some(track.artist.clone())
+        },
+        duration_ms: if chosen.duration_ms > 0 {
+            chosen.duration_ms
+        } else {
+            track.duration_ms
+        },
+        is_override: false,
+    })
 }
 
 pub async fn match_track_to_ytm(
@@ -696,7 +985,18 @@ pub async fn match_track_to_ytm(
         .unwrap_or(&track.artist)
         .trim();
     let cleaned_title = strip_title_extras(&track.title);
-    let primary_query = format!("{primary_artist} {cleaned_title} official audio");
+
+    // Step 1: Exact ISRC lookup via Deezer Public API -> YouTube Music official [Artist - Topic]
+    if let Some(rec) = try_match_via_deezer_isrc(http, track, &cleaned_title, primary_artist).await {
+        if let Err(e) = db.save_audio_match(&rec) {
+            tracing::warn!("[ISRC] Failed to persist ISRC audio match: {e}");
+        }
+        return Ok(rec);
+    }
+
+    // Step 2: Cross-script + official channel fallback via YTM Songs/All search
+    // YTM Songs tab already returns official studio audio; adding "official audio" pollutes Songs results!
+    let primary_query = format!("{cleaned_title} {primary_artist}");
     tracing::info!(
         "[Matcher] Searching YTM studio match for '{}' by '{}' (query='{}')",
         track.title,
@@ -707,22 +1007,27 @@ pub async fn match_track_to_ytm(
     let mut candidates = ytm::ytm_search(db, http, &primary_query, "songs")
         .await
         .unwrap_or_default();
-    if candidates.is_empty() {
-        let fallback_query = format!("{primary_artist} {cleaned_title}");
-        candidates = ytm::ytm_search(db, http, &fallback_query, "songs")
-            .await
-            .unwrap_or_default();
-    }
-    if candidates.is_empty() {
-        let fallback_query = format!("{primary_artist} {cleaned_title}");
-        candidates = ytm::ytm_search(db, http, &fallback_query, "all").await?;
+
+    let best_songs_score = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.ytm_video_id.is_some())
+        .map(|(i, c)| score_candidate(track, c, i))
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    if candidates.is_empty() || best_songs_score < 90.0 {
+        let alt_query = format!("{primary_artist} {cleaned_title}");
+        if let Ok(more) = ytm::ytm_search(db, http, &alt_query, "all").await {
+            candidates.extend(more);
+        }
     }
 
     let best = candidates
         .into_iter()
-        .filter(|c| c.ytm_video_id.is_some())
-        .map(|c| {
-            let s = score_candidate(track, &c);
+        .enumerate()
+        .filter(|(_, c)| c.ytm_video_id.is_some())
+        .map(|(i, c)| {
+            let s = score_candidate(track, &c, i);
             (s, c)
         })
         .max_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));

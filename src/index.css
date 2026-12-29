@@ -182,7 +182,6 @@
     transform 160ms var(--ease-spring),
     filter 180ms ease,
     text-shadow 180ms ease;
-  will-change: transform;
 }
 
 .lyric-word-sung {

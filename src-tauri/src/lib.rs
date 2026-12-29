@@ -731,6 +731,15 @@ async fn update_discord_rpc(
 // ─── Tauri Entrypoint ─────────────────────────────────────────────────────────
 
 pub fn run() {
+    // Low-RAM WebView2 browser flags applied uniformly across all windows before Tauri initializes
+    // (avoids 0x8007139F mismatch between main and child WebView2 windows)
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=128 --disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,CalculateNativeWinOcclusion --disable-background-networking --disable-component-update --disable-gpu-shader-disk-cache",
+        );
+    }
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -765,9 +774,10 @@ pub fn run() {
             let proxy_state = Arc::new(ProxyState::new(http.clone()));
             let app_handle = app.handle().clone();
             let proxy_port = tauri::async_runtime::block_on(async {
-                proxy_state.set_app_context(app_handle, db.clone()).await;
+                proxy_state.set_app_context(app_handle.clone(), db.clone()).await;
                 audio_proxy::start_proxy_server(proxy_state.clone()).await
             })?;
+            spotify::init_runtime(app_handle, proxy_port);
 
             let discord_rpc = DiscordRpcManager::new();
 

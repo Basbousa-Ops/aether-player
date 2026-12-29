@@ -81,6 +81,9 @@ class AudioEngine {
     // Background fallback: enforce Loopy & store sync when window is minimized/hidden
     this.audio.addEventListener('timeupdate', () => {
       if (this.audio.paused) return;
+      if (Number.isFinite(this.audio.currentTime) && this.audio.currentTime > 0.5) {
+        this.lastRetryPosSec = this.audio.currentTime;
+      }
       const now = performance.now();
       this.enforceLoopy(now);
       if (typeof document !== 'undefined' && document.hidden) {
