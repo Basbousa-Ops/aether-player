@@ -44,6 +44,11 @@ class AudioEngine {
   private loopy: LoopyConfig | null = null;
   private lastJumpAt = 0;
 
+  private currentBaseUrl: string | null = null;
+  private retryCount = 0;
+  private lastRetryPosSec = 0;
+  private wantPlayOnRetry = false;
+
   private callbacks: AudioEngineCallbacks = {};
   private timeSubscribers = new Set<TimeSubscriber>();
   private rafId: number | null = null;
@@ -94,6 +99,28 @@ class AudioEngine {
     this.audio.addEventListener('error', () => {
       this.stopMonitor();
       const code = this.audio.error?.code;
+
+      // Auto-retry up to 2 times with ?retry=<n> so audio_proxy.rs bypasses cached IOS URL and resolves fresh via yt-dlp
+      if (
+        this.currentBaseUrl &&
+        this.currentBaseUrl.includes('/stream/') &&
+        this.retryCount < 2 &&
+        code !== 1
+      ) {
+        this.retryCount += 1;
+        const resumeSec = Number.isFinite(this.audio.currentTime) && this.audio.currentTime > 0
+          ? this.audio.currentTime
+          : this.lastRetryPosSec;
+        this.lastRetryPosSec = resumeSec;
+        const sep = this.currentBaseUrl.includes('?') ? '&' : '?';
+        const retryUrl = `${this.currentBaseUrl}${sep}retry=${this.retryCount}`;
+        const shouldPlay = this.wantPlayOnRetry;
+        window.setTimeout(() => {
+          void this.loadUrlInternal(retryUrl, shouldPlay, resumeSec, true).catch(() => {});
+        }, 250);
+        return;
+      }
+
       const reason =
         code === 1
           ? 'Playback aborted'
@@ -232,9 +259,22 @@ class AudioEngine {
   }
 
   async loadUrl(url: string, autoplay: boolean, startAtSec = 0): Promise<void> {
+    this.currentBaseUrl = url;
+    this.retryCount = 0;
+    this.lastRetryPosSec = startAtSec;
+    this.wantPlayOnRetry = autoplay;
+    return this.loadUrlInternal(url, autoplay, startAtSec, false);
+  }
+
+  private async loadUrlInternal(
+    url: string,
+    autoplay: boolean,
+    startAtSec = 0,
+    isRetry = false
+  ): Promise<void> {
     this.ensureAudioGraph();
 
-    if (this.crossfadeSec > 0 && !this.audio.paused && this.ctx && this.gainNode) {
+    if (!isRetry && this.crossfadeSec > 0 && !this.audio.paused && this.ctx && this.gainNode) {
       const fade = Math.min(this.crossfadeSec * 0.35, 0.6);
       const now = this.ctx.currentTime;
       this.gainNode.gain.cancelScheduledValues(now);

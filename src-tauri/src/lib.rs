@@ -532,7 +532,36 @@ async fn get_favorites(app_state: State<'_, AppState>) -> Result<Vec<Track>, Str
 
 #[tauri::command]
 async fn toggle_favorite(app_state: State<'_, AppState>, track: Track) -> Result<bool, String> {
-    app_state.db.toggle_favorite(&track)
+    let is_now_liked = app_state.db.toggle_favorite(&track)?;
+
+    let db = app_state.db.clone();
+    let http = app_state.http.clone();
+    let sp_id = track.spotify_id.clone();
+    let ytm_vid = track.ytm_video_id.clone().or_else(|| {
+        db.get_audio_match(&track.id)
+            .ok()
+            .flatten()
+            .map(|m| m.ytm_video_id)
+    });
+
+    tauri::async_runtime::spawn(async move {
+        if let Some(sid) = sp_id {
+            if !sid.trim().is_empty() {
+                if let Err(e) = spotify::spotify_toggle_like(&db, &http, &sid, is_now_liked).await {
+                    tracing::warn!("[LikeSync] Spotify 2-way like sync skipped: {e}");
+                }
+            }
+        }
+        if let Some(vid) = ytm_vid {
+            if !vid.trim().is_empty() {
+                if let Err(e) = ytm::ytm_toggle_like(&db, &http, &vid, is_now_liked).await {
+                    tracing::warn!("[LikeSync] YTM 2-way like sync skipped: {e}");
+                }
+            }
+        }
+    });
+
+    Ok(is_now_liked)
 }
 
 // ─── Loopy Loop Commands ──────────────────────────────────────────────────────

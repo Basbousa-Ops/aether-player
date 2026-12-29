@@ -1136,7 +1136,11 @@ pub async fn spotify_search(
                 .and_then(|v| v.as_array())
             {
                 for entry in items {
-                    if let Some(t_data) = entry.pointer("/item/data") {
+                    let t_data = entry
+                        .pointer("/item/data")
+                        .or_else(|| entry.get("data"))
+                        .or_else(|| entry.get("item"));
+                    if let Some(t_data) = t_data {
                         if let Some(track) = parse_pathfinder_track(t_data, None) {
                             if seen.insert(track.id.clone()) {
                                 tracks.push(track);
@@ -1146,55 +1150,136 @@ pub async fn spotify_search(
                 }
             }
 
-            tracing::info!(
-                "[Spotify] Pathfinder searchTracks '{}' returned {} tracks",
+            if !tracks.is_empty() {
+                tracing::info!(
+                    "[Spotify] Pathfinder searchTracks '{}' returned {} tracks",
+                    trimmed,
+                    tracks.len()
+                );
+                return Ok(tracks);
+            }
+            tracing::warn!(
+                "[Spotify] Pathfinder searchTracks '{}' returned 0 tracks (keys={:?}); trying /v1/search fallback",
                 trimmed,
-                tracks.len()
+                data.as_object().map(|m| m.keys().collect::<Vec<_>>())
             );
-            return Ok(tracks);
         }
         Err(e) => {
-            tracing::warn!("[Spotify] Pathfinder searchTracks failed: {e}");
+            tracing::warn!("[Spotify] Pathfinder searchTracks failed: {e}; trying /v1/search fallback");
         }
     }
 
-    // Fallback to /v1/search ONLY for PKCE Developer OAuth (without web client-token)
-    if !has_web_client_token(db) {
-        if let Ok(token) = ensure_valid_access_token(db, http).await {
-            let url = format!(
-                "https://api.spotify.com/v1/search?q={}&type=track&limit=20",
-                urlencoding::encode(trimmed)
-            );
-            if let Ok(resp) = http
-                .get(&url)
-                .bearer_auth(&token)
-                .header("User-Agent", BROWSER_UA)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(json) = resp.json::<Value>().await {
-                        let mut tracks = Vec::new();
-                        let mut seen = HashSet::new();
-                        if let Some(items) =
-                            json.pointer("/tracks/items").and_then(|v| v.as_array())
-                        {
-                            for item in items {
-                                if let Some(track) = parse_spotify_api_track(item) {
-                                    if seen.insert(track.id.clone()) {
-                                        tracks.push(track);
-                                    }
+    // Fallback to Spotify Web API /v1/search (works with both web Bearer + client-token and PKCE OAuth)
+    if let Ok(token) = ensure_valid_access_token(db, http).await {
+        let client_token = db.get_setting(KEY_CLIENT_TOKEN).ok().flatten();
+        let url = format!(
+            "https://api.spotify.com/v1/search?q={}&type=track&limit=20",
+            urlencoding::encode(trimmed)
+        );
+        let mut req = http
+            .get(&url)
+            .bearer_auth(&token)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "application/json");
+        if let Some(ref ct) = client_token {
+            if !ct.trim().is_empty() {
+                req = req
+                    .header("client-token", ct.trim())
+                    .header("app-platform", "WebPlayer");
+            }
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(json) = resp.json::<Value>().await {
+                    let mut tracks = Vec::new();
+                    let mut seen = HashSet::new();
+                    if let Some(items) = json.pointer("/tracks/items").and_then(|v| v.as_array()) {
+                        for item in items {
+                            if let Some(track) = parse_spotify_api_track(item) {
+                                if seen.insert(track.id.clone()) {
+                                    tracks.push(track);
                                 }
                             }
                         }
-                        return Ok(tracks);
                     }
+                    tracing::info!(
+                        "[Spotify] /v1/search '{}' returned {} tracks",
+                        trimmed,
+                        tracks.len()
+                    );
+                    return Ok(tracks);
                 }
+            }
+            Ok(resp) => {
+                tracing::warn!(
+                    "[Spotify] /v1/search '{}' returned HTTP {}",
+                    trimmed,
+                    resp.status()
+                );
+            }
+            Err(e) => {
+                tracing::warn!("[Spotify] /v1/search '{}' request failed: {e}", trimmed);
             }
         }
     }
 
     Ok(Vec::new())
+}
+
+// ─── Real 2-Way Like / Unlike Sync on Spotify ─────────────────────────────────
+
+pub async fn spotify_toggle_like(
+    db: &Database,
+    http: &Client,
+    spotify_id: &str,
+    liked: bool,
+) -> Result<(), String> {
+    let sid = spotify_id.trim();
+    if sid.is_empty() {
+        return Ok(());
+    }
+    let token = ensure_valid_access_token(db, http).await?;
+    let client_token = db.get_setting(KEY_CLIENT_TOKEN).ok().flatten();
+    let uri = format!("spotify:track:{sid}");
+    let url = format!(
+        "https://api.spotify.com/v1/me/tracks?ids={}",
+        urlencoding::encode(sid)
+    );
+
+    let mut req = if liked {
+        http.put(&url).json(&json!({ "ids": [sid] }))
+    } else {
+        http.delete(&url).json(&json!({ "ids": [sid] }))
+    };
+    req = req
+        .bearer_auth(&token)
+        .header("User-Agent", BROWSER_UA)
+        .header("Accept", "application/json");
+    if let Some(ref ct) = client_token {
+        if !ct.trim().is_empty() {
+            req = req
+                .header("client-token", ct.trim())
+                .header("app-platform", "WebPlayer")
+                .header("Origin", "https://open.spotify.com")
+                .header("Referer", "https://open.spotify.com/");
+        }
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Spotify like/unlike request failed: {e}"))?;
+    let status = resp.status();
+    tracing::info!(
+        "[Spotify] {} track {} -> HTTP {}",
+        if liked { "Liked" } else { "Unliked" },
+        uri,
+        status
+    );
+    if !status.is_success() {
+        return Err(format!("Spotify like/unlike HTTP {status}"));
+    }
+    Ok(())
 }
 
 // ─── Open Any Spotify Playlist/Mix/Album/Track Card (Pathfinder + Embed) ──────

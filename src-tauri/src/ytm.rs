@@ -164,9 +164,10 @@ pub fn ytm_login_window(
         .parse()
         .map_err(|e| format!("Invalid Google login URL: {e}"))?;
 
-    // Do NOT override user_agent so Google trusts native Edge WebView2
+    // Use standard desktop Chrome User-Agent so Google trusts the sign-in window
     WebviewWindowBuilder::new(app, "auth-ytm", WebviewUrl::External(login_url))
         .title("Sign in to YouTube Music (Google)")
+        .user_agent(YTM_USER_AGENT)
         .inner_size(520.0, 720.0)
         .center()
         .decorations(true)
@@ -1680,4 +1681,41 @@ pub async fn ytm_sync_library(db: &Database, http: &Client) -> Result<Vec<Playli
         synced.len()
     );
     Ok(synced)
+}
+
+pub async fn ytm_toggle_like(
+    db: &Database,
+    http: &Client,
+    video_id: &str,
+    liked: bool,
+) -> Result<(), String> {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return Ok(());
+    }
+    let Some(auth) = YtmAuth::load(db) else {
+        return Ok(());
+    };
+    let endpoint = if liked { "like/like" } else { "like/removelike" };
+    let body = json!({
+        "context": ytm_context(),
+        "target": {
+            "videoId": vid
+        }
+    });
+    match ytm_post(http, Some(&auth), endpoint, body).await {
+        Ok(_) => {
+            tracing::info!(
+                "[YTM] {} video_id={} via {} -> OK",
+                if liked { "Liked" } else { "Unliked" },
+                vid,
+                endpoint
+            );
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!("[YTM] {} failed for {}: {}", endpoint, vid, e);
+            Err(e)
+        }
+    }
 }

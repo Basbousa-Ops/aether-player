@@ -18,7 +18,6 @@ import { EqualizerModal } from './components/EqualizerModal';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { QueueDrawer } from './components/QueueDrawer';
 import { SwapSourceModal } from './components/SwapSourceModal';
-import { BrowserConnectModal } from './components/BrowserConnectModal';
 import { MiniplayerApp } from './components/MiniplayerApp';
 
 const MainDesktopApp: React.FC = () => {
@@ -103,7 +102,6 @@ const MainDesktopApp: React.FC = () => {
       <EqualizerModal />
       <QuickSearchModal />
       <SwapSourceModal />
-      <BrowserConnectModal />
       <CinemaMode />
 
       {/* Floating Glass Toast Notification */}

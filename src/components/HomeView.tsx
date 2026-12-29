@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   Calendar,
-  Chrome,
   Clock,
   Disc3,
   ListMusic,
@@ -39,7 +38,8 @@ export const HomeView: React.FC = () => {
   const playTrack = usePlayerStore((s) => s.playTrack);
   const refreshHome = usePlayerStore((s) => s.refreshHome);
   const openSpotifyEntity = usePlayerStore((s) => s.openSpotifyEntity);
-  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
+  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
+  const loginYtm = usePlayerStore((s) => s.loginYtm);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
 
   const [ytmBannerDismissed, setYtmBannerDismissed] = useState(false);
@@ -53,7 +53,6 @@ export const HomeView: React.FC = () => {
 
   const firstName = displayName ? displayName.trim().split(/\s+/)[0] : null;
   const anyConnected = Boolean(spotifyStatus?.connected || ytmStatus?.connected);
-  const bothConnected = Boolean(spotifyStatus?.connected && ytmStatus?.connected);
 
   const recentTracks = useMemo<Track[]>(() => {
     const base =
@@ -154,23 +153,12 @@ export const HomeView: React.FC = () => {
             </div>
           </div>
 
-          {/* 1-Click Chrome Browser Connect & Account Strip */}
+          {/* 1-Click Native In-App Account Sign-In Strip */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {!bothConnected && (
-              <button
-                type="button"
-                onClick={openBrowserConnectModal}
-                className="accent-glow-btn flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white"
-              >
-                <Chrome className="h-3.5 w-3.5" />
-                <span>Connect with Browser (Chrome)</span>
-              </button>
-            )}
-
             {!spotifyStatus?.connected && (
               <button
                 type="button"
-                onClick={openBrowserConnectModal}
+                onClick={() => void loginSpotify()}
                 className="flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-500/18 px-3.5 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/32 hover:text-white transition-all"
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]" />
@@ -181,7 +169,7 @@ export const HomeView: React.FC = () => {
             {!ytmStatus?.connected && (
               <button
                 type="button"
-                onClick={openBrowserConnectModal}
+                onClick={() => void loginYtm()}
                 className="flex items-center gap-2 rounded-full border border-rose-400/40 bg-rose-500/18 px-3.5 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/32 hover:text-white transition-all"
               >
                 <span className="h-2 w-2 rounded-full bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.95)]" />
@@ -219,16 +207,16 @@ export const HomeView: React.FC = () => {
               Sign in to load your Spotify world
             </h2>
             <p className="text-xs text-white/60 leading-relaxed">
-              Connect via Chrome in 1 click to pull your Daily Mixes, Made For You, Discover Weekly, Radios, Liked Songs, and Playlists — streamed ad-free with Spicy Lyrics.
+              Sign in directly inside Aether in 1 click to pull your Daily Mixes, Made For You, Discover Weekly, Radios, Liked Songs, and Playlists — streamed ad-free with Spicy Lyrics.
             </p>
           </div>
           <button
             type="button"
-            onClick={openBrowserConnectModal}
+            onClick={() => void loginSpotify()}
             className="inline-flex items-center gap-2 rounded-full border border-emerald-300/50 bg-emerald-500 px-6 py-2.5 text-xs font-extrabold text-black hover:bg-emerald-400 transition-all shadow-[0_8px_24px_-6px_rgba(16,185,129,0.7)]"
           >
             <LogIn className="h-4 w-4" />
-            <span>Connect Spotify via Chrome</span>
+            <span>Sign in with Spotify</span>
           </button>
         </section>
       )}
@@ -239,16 +227,16 @@ export const HomeView: React.FC = () => {
           <div className="flex items-center gap-3 min-w-0">
             <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.95)]" />
             <div className="text-xs text-white/75">
-              <strong className="text-white">Personalize YouTube Music:</strong> Connect your existing Chrome Google account to load your Quick Picks, Supermix, Liked Songs & Playlists.
+              <strong className="text-white">Personalize YouTube Music:</strong> Sign in with your Google account directly inside Aether to load your Quick Picks, Supermix, Liked Songs & Playlists.
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={openBrowserConnectModal}
+              onClick={() => void loginYtm()}
               className="rounded-full border border-rose-400/45 bg-rose-500/25 px-3.5 py-1.5 text-xs font-bold text-rose-100 hover:bg-rose-500/40 hover:text-white transition-colors"
             >
-              Connect Google
+              Sign in with Google
             </button>
             <button
               type="button"

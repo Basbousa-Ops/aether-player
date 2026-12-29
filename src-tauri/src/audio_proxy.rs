@@ -37,6 +37,7 @@ const VARIANT_KEYWORDS: &[&str] = &[
     "speed up",
     "nightcore",
     "instrumental",
+    "8d",
     "8d audio",
     "acoustic",
     "concert",
@@ -600,17 +601,28 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
 
     if orig.duration_ms > 0 && cand.duration_ms > 0 {
         let diff_sec = (orig.duration_ms - cand.duration_ms).abs() as f64 / 1000.0;
-        if diff_sec <= 3.0 {
-            score += 25.0;
-        } else if diff_sec <= 7.0 {
-            score += 16.0;
-        } else if diff_sec <= 15.0 {
-            score += 6.0;
+        if diff_sec <= 5.0 {
+            score += 32.0;
+        } else if diff_sec <= 12.0 {
+            score += 20.0;
+        } else if diff_sec <= 20.0 {
+            score += 4.0;
         } else if diff_sec > 60.0 {
-            score -= 40.0;
+            score -= 60.0;
         } else if diff_sec > 30.0 {
-            score -= 22.0;
+            score -= 40.0;
+        } else {
+            score -= 15.0;
         }
+    }
+
+    // Prefer official Topic / studio audio tracks over random music videos
+    let cand_artist_lower = cand.artist.to_ascii_lowercase();
+    if cand_artist_lower.ends_with(" - topic") || cand_artist_lower.contains("topic") {
+        score += 12.0;
+    }
+    if cand.album.trim().len() > 1 && !cand.album.eq_ignore_ascii_case("single") {
+        score += 6.0;
     }
 
     let orig_lower = orig.title.to_ascii_lowercase();
@@ -619,9 +631,9 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
         let in_orig = orig_lower.contains(kw);
         let in_cand = cand_lower.contains(kw);
         if in_cand && !in_orig {
-            score -= 35.0;
+            score -= 45.0;
         } else if in_cand && in_orig {
-            score += 12.0;
+            score += 14.0;
         }
     }
 
@@ -634,13 +646,26 @@ pub async fn match_track_to_ytm(
     track: &Track,
 ) -> Result<AudioMatchRecord, String> {
     if let Ok(Some(saved)) = db.get_audio_match(&track.id) {
-        tracing::info!(
-            "[Matcher] Cache hit for '{}' -> ytm_video_id={} (override={})",
-            track.title,
-            saved.ytm_video_id,
-            saved.is_override
-        );
-        return Ok(saved);
+        let duration_mismatch = !saved.is_override
+            && track.duration_ms > 0
+            && saved.duration_ms > 0
+            && (track.duration_ms - saved.duration_ms).abs() > 20_000;
+        if duration_mismatch {
+            tracing::warn!(
+                "[Matcher] Invalidating stale cache for '{}' (saved_dur={}ms vs track_dur={}ms, delta>20s)",
+                track.title,
+                saved.duration_ms,
+                track.duration_ms
+            );
+        } else {
+            tracing::info!(
+                "[Matcher] Cache hit for '{}' -> ytm_video_id={} (override={})",
+                track.title,
+                saved.ytm_video_id,
+                saved.is_override
+            );
+            return Ok(saved);
+        }
     }
 
     if let Some(ref vid) = track.ytm_video_id {
@@ -849,18 +874,49 @@ async fn fetch_upstream_stream(
         .map_err(|e| format!("Upstream stream fetch failed: {e}"))
 }
 
+#[derive(Deserialize, Default)]
+struct StreamQuery {
+    #[serde(default)]
+    retry: Option<u8>,
+}
+
 async fn stream_handler(
     State(state): State<Arc<ProxyState>>,
     Path(video_id): Path<String>,
+    Query(query): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Response {
     let range = headers.get(header::RANGE);
+    let force_yt_dlp = query.retry.unwrap_or(0) > 0;
 
-    let mut cached = match state.resolve_video_stream(&video_id).await {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("[AudioProxy] /stream/{} resolve failed: {}", video_id, e);
-            return (StatusCode::BAD_GATEWAY, e).into_response();
+    let mut cached = if force_yt_dlp {
+        tracing::info!(
+            "[AudioProxy] /stream/{} retry={:?} -> bypassing cached IOS URL, resolving fresh via yt-dlp",
+            video_id,
+            query.retry
+        );
+        state.invalidate(&video_id).await;
+        match state.upgrade_to_full_stream(&video_id, None).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(
+                    "[AudioProxy] /stream/{} fresh yt-dlp resolve failed: {}; falling back to standard resolver",
+                    video_id,
+                    e
+                );
+                match state.resolve_video_stream(&video_id).await {
+                    Ok(c) => c,
+                    Err(e2) => return (StatusCode::BAD_GATEWAY, e2).into_response(),
+                }
+            }
+        }
+    } else {
+        match state.resolve_video_stream(&video_id).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("[AudioProxy] /stream/{} resolve failed: {}", video_id, e);
+                return (StatusCode::BAD_GATEWAY, e).into_response();
+            }
         }
     };
 
@@ -875,42 +931,57 @@ async fn stream_handler(
         });
     }
 
-    let mut upstream = match fetch_upstream_stream(&state.http, &cached, range).await {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("[AudioProxy] /stream/{} fetch failed: {}", video_id, e);
-            return (StatusCode::BAD_GATEWAY, e).into_response();
+    let mut upstream_res = fetch_upstream_stream(&state.http, &cached, range).await;
+
+    let needs_upgrade = match &upstream_res {
+        Err(_) => true,
+        Ok(resp) => {
+            let st = resp.status();
+            st == reqwest::StatusCode::FORBIDDEN
+                || st == reqwest::StatusCode::GONE
+                || st.is_server_error()
         }
     };
 
-    // Retry once if CDN returned 403/410 (e.g. seek beyond first 512KB before background upgrade completed)
-    if upstream.status() == reqwest::StatusCode::FORBIDDEN
-        || upstream.status() == reqwest::StatusCode::GONE
-    {
+    // Transparently upgrade to yt-dlp full stream on 403 / 410 / 5xx / network failure
+    if needs_upgrade {
+        let reason = match &upstream_res {
+            Ok(r) => format!("HTTP {}", r.status()),
+            Err(e) => e.clone(),
+        };
         tracing::info!(
-            "[AudioProxy] Upstream {} for {} (is_ios={}); awaiting full stream upgrade",
-            upstream.status(),
+            "[AudioProxy] Upstream {} for {} (is_ios={}); transparently upgrading via yt-dlp and retrying range",
+            reason,
             video_id,
             cached.is_ios
         );
-        let fresh_res = if cached.is_ios {
-            state.upgrade_to_full_stream(&video_id, cached.itag).await
-        } else {
-            state.invalidate(&video_id).await;
-            state.resolve_video_stream(&video_id).await
-        };
-
-        match fresh_res {
+        let prefer_itag = if cached.is_ios { cached.itag } else { None };
+        state.invalidate(&video_id).await;
+        match state.upgrade_to_full_stream(&video_id, prefer_itag).await {
             Ok(fresh) => {
                 cached = fresh;
-                match fetch_upstream_stream(&state.http, &cached, range).await {
-                    Ok(r) => upstream = r,
-                    Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
+                upstream_res = fetch_upstream_stream(&state.http, &cached, range).await;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "[AudioProxy] yt-dlp upgrade failed for {}: {}",
+                    video_id,
+                    e
+                );
+                if upstream_res.is_err() {
+                    return (StatusCode::BAD_GATEWAY, e).into_response();
                 }
             }
-            Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
         }
     }
+
+    let upstream = match upstream_res {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("[AudioProxy] /stream/{} final fetch failed: {}", video_id, e);
+            return (StatusCode::BAD_GATEWAY, e).into_response();
+        }
+    };
 
     let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
     let mut builder = Response::builder()
@@ -932,12 +1003,16 @@ async fn stream_handler(
 
     if let Some(cl) = upstream.headers().get(reqwest::header::CONTENT_LENGTH) {
         if let Ok(v) = cl.to_str() {
-            builder = builder.header(header::CONTENT_LENGTH, v);
+            if v.parse::<u64>().map(|n| n > 0).unwrap_or(false) {
+                builder = builder.header(header::CONTENT_LENGTH, v);
+            }
         }
     }
     if let Some(cr) = upstream.headers().get(reqwest::header::CONTENT_RANGE) {
         if let Ok(v) = cr.to_str() {
-            builder = builder.header(header::CONTENT_RANGE, v);
+            if v.starts_with("bytes ") {
+                builder = builder.header(header::CONTENT_RANGE, v);
+            }
         }
     }
 

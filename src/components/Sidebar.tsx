@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
-  Chrome,
   Heart,
   Home,
   Library,
@@ -30,7 +29,8 @@ export const Sidebar: React.FC = () => {
   const ytmStatus = usePlayerStore((s) => s.ytmStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
 
-  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
+  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
+  const loginYtm = usePlayerStore((s) => s.loginYtm);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
 
@@ -160,17 +160,6 @@ export const Sidebar: React.FC = () => {
               Accounts
             </span>
             <div className="flex items-center gap-1">
-              {(!spotifyStatus?.connected || !ytmStatus?.connected) && (
-                <button
-                  type="button"
-                  onClick={openBrowserConnectModal}
-                  title="Connect via Google Chrome"
-                  className="flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold text-white/80 hover:bg-white/15 hover:text-white transition-colors"
-                >
-                  <Chrome className="h-2.5 w-2.5 text-[var(--aether-secondary)]" />
-                  <span>Chrome</span>
-                </button>
-              )}
               {anyConnected && (
                 <button
                   type="button"
@@ -211,7 +200,7 @@ export const Sidebar: React.FC = () => {
             ) : (
               <button
                 type="button"
-                onClick={openBrowserConnectModal}
+                onClick={() => void loginSpotify()}
                 className="shrink-0 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/30 hover:text-white transition-colors"
               >
                 Sign in
@@ -242,7 +231,7 @@ export const Sidebar: React.FC = () => {
             ) : (
               <button
                 type="button"
-                onClick={openBrowserConnectModal}
+                onClick={() => void loginYtm()}
                 className="shrink-0 rounded-full border border-rose-400/35 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/30 hover:text-white transition-colors"
               >
                 Sign in

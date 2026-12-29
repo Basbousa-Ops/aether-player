@@ -622,21 +622,170 @@ async fn fetch_netease_yrc(http: &Client, track: &Track) -> Option<Vec<LyricLine
     parse_netease_yrc(yrc_text)
 }
 
-// ─── Main Multi-Provider Lyrics Waterfall ─────────────────────────────────────
+// ─── Spotify Color-Lyrics API + Auto-Timed Fallback ──────────────────────────
 
-fn plain_text_to_lines(plain: &str) -> Vec<LyricLine> {
-    plain
+async fn fetch_spotify_color_lyrics(
+    db: &Database,
+    http: &Client,
+    spotify_id: &str,
+    duration_ms: i64,
+) -> Option<(Vec<LyricLine>, String)> {
+    let sid = spotify_id.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    let token = db
+        .get_setting("spotify_access_token")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())?;
+    let client_token = db
+        .get_setting("spotify_client_token")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+
+    let url = format!(
+        "https://spclient.wg.spotify.com/color-lyrics/v2/track/{sid}?format=json&vocalRemoval=false&market=from_token"
+    );
+    let mut req = http
+        .get(&url)
+        .bearer_auth(token.trim())
+        .header("app-platform", "WebPlayer")
+        .header("User-Agent", BROWSER_UA)
+        .header("Accept", "application/json");
+    if let Some(ref ct) = client_token {
+        req = req.header("client-token", ct.trim());
+    }
+
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        tracing::info!(
+            "[Lyrics] Spotify color-lyrics for {} returned HTTP {}",
+            sid,
+            resp.status()
+        );
+        return None;
+    }
+
+    let data: Value = resp.json().await.ok()?;
+    let sync_type = data
+        .pointer("/lyrics/syncType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("UNSYNCED");
+    let raw_lines = data.pointer("/lyrics/lines")?.as_array()?;
+    if raw_lines.is_empty() {
+        return None;
+    }
+
+    let mut entries: Vec<(i64, String)> = Vec::new();
+    for item in raw_lines {
+        let words = item
+            .get("words")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if words.is_empty() {
+            continue;
+        }
+        let start_ms = item
+            .get("startTimeMs")
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            })
+            .unwrap_or(0);
+        entries.push((start_ms, words));
+    }
+
+    if entries.is_empty() {
+        return None;
+    }
+
+    let is_synced = sync_type.eq_ignore_ascii_case("LINE_SYNCED")
+        && entries.iter().any(|(ts, _)| *ts > 0);
+
+    let plain_text = entries
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    if is_synced {
+        let mut lines = Vec::with_capacity(entries.len());
+        for i in 0..entries.len() {
+            let (start_ms, ref text) = entries[i];
+            let end_ms = if i + 1 < entries.len() && entries[i + 1].0 > start_ms {
+                entries[i + 1].0
+            } else if duration_ms > start_ms {
+                duration_ms
+            } else {
+                start_ms + 4000
+            };
+            lines.push(LyricLine {
+                text: text.clone(),
+                start_ms,
+                end_ms,
+                words: Vec::new(),
+            });
+        }
+        Some((lines, plain_text))
+    } else {
+        let lines = auto_time_plain_lyrics(&plain_text, duration_ms);
+        if lines.is_empty() {
+            None
+        } else {
+            Some((lines, plain_text))
+        }
+    }
+}
+
+/// Distributes line timestamps proportionally across the track's duration (5% intro to 95% outro,
+/// weighted by line character length) so plain lyrics still auto-scroll smoothly in sync.
+fn auto_time_plain_lyrics(plain: &str, duration_ms: i64) -> Vec<LyricLine> {
+    let raw_lines: Vec<String> = plain
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(|l| LyricLine {
-            text: l.to_string(),
-            start_ms: 0,
-            end_ms: 0,
+        .map(ToString::to_string)
+        .collect();
+    if raw_lines.is_empty() {
+        return Vec::new();
+    }
+
+    let effective_dur = if duration_ms > 10_000 {
+        duration_ms as f64
+    } else {
+        (raw_lines.len() as f64 * 3500.0).max(60_000.0)
+    };
+    let intro_ms = effective_dur * 0.05;
+    let span_ms = effective_dur * 0.90;
+
+    let weights: Vec<f64> = raw_lines
+        .iter()
+        .map(|l| (l.chars().count().max(6)) as f64)
+        .collect();
+    let total_weight: f64 = weights.iter().sum::<f64>().max(1.0);
+
+    let mut lines = Vec::with_capacity(raw_lines.len());
+    let mut cursor = intro_ms;
+    for (text, w) in raw_lines.into_iter().zip(weights.into_iter()) {
+        let seg = span_ms * (w / total_weight);
+        let start_ms = cursor.round() as i64;
+        let end_ms = (cursor + seg).round() as i64;
+        cursor += seg;
+        lines.push(LyricLine {
+            text,
+            start_ms,
+            end_ms: end_ms.max(start_ms + 800),
             words: Vec::new(),
-        })
-        .collect()
+        });
+    }
+    lines
 }
+
+// ─── Main Multi-Provider Lyrics Waterfall ─────────────────────────────────────
 
 pub async fn get_lyrics(
     db: &Database,
@@ -646,14 +795,16 @@ pub async fn get_lyrics(
 ) -> Result<LyricsData, String> {
     if !force_refresh {
         if let Ok(Some(cached)) = db.get_lyrics(&track.id) {
-            tracing::info!(
-                "[Lyrics] Cache hit for '{}' -> provider={} sync_type={} lines={}",
-                track.title,
-                cached.provider,
-                cached.sync_type,
-                cached.lines.len()
-            );
-            return Ok(cached);
+            if cached.sync_type != "plain" {
+                tracing::info!(
+                    "[Lyrics] Cache hit for '{}' -> provider={} sync_type={} lines={}",
+                    track.title,
+                    cached.provider,
+                    cached.sync_type,
+                    cached.lines.len()
+                );
+                return Ok(cached);
+            }
         }
     }
 
@@ -667,12 +818,35 @@ pub async fn get_lyrics(
     };
 
     tracing::info!(
-        "[Lyrics] Starting waterfall for '{}' by '{}' (cleaned='{}', force={})",
+        "[Lyrics] Starting 3-tier synced waterfall for '{}' by '{}' (cleaned='{}', force={})",
         track.title,
         track.artist,
         cleaned,
         force_refresh
     );
+
+    // Tier 1: Spotify Color-Lyrics API (official millisecond-synced lyrics when Spotify ID & token available)
+    if let Some(ref sid) = track.spotify_id {
+        if let Some((lines, plain_text)) =
+            fetch_spotify_color_lyrics(db, http, sid, track.duration_ms).await
+        {
+            let data = LyricsData {
+                track_id: track.id.clone(),
+                provider: "spotify-color-lyrics".to_string(),
+                sync_type: "line".to_string(),
+                lines,
+                plain_text,
+                offset_ms,
+            };
+            let _ = db.save_lyrics(&data);
+            tracing::info!(
+                "[Lyrics] Hit Tier 1 (spotify-color-lyrics) for '{}' ({} lines)",
+                track.title,
+                data.lines.len()
+            );
+            return Ok(data);
+        }
+    }
 
     // Step 1: LRCLIB (/api/get exact, then cleaned /api/get, then /api/search)
     let mut lrclib_hit = fetch_lrclib_get(
@@ -808,19 +982,19 @@ pub async fn get_lyrics(
 
     if let Some(vid) = ytm_vid {
         if let Ok(Some(ytm_text)) = ytm::ytm_lyrics(db, http, &vid).await {
-            let lines = plain_text_to_lines(&ytm_text);
+            let lines = auto_time_plain_lyrics(&ytm_text, track.duration_ms);
             if !lines.is_empty() {
                 let data = LyricsData {
                     track_id: track.id.clone(),
-                    provider: "ytm".to_string(),
-                    sync_type: "plain".to_string(),
+                    provider: "ytm-auto-sync".to_string(),
+                    sync_type: "line".to_string(),
                     lines,
                     plain_text: ytm_text,
                     offset_ms,
                 };
                 let _ = db.save_lyrics(&data);
                 tracing::info!(
-                    "[Lyrics] Hit Step 4 (ytm) for '{}' ({} lines)",
+                    "[Lyrics] Hit Tier 3 (ytm-auto-sync) for '{}' ({} lines)",
                     track.title,
                     data.lines.len()
                 );
@@ -829,14 +1003,14 @@ pub async fn get_lyrics(
         }
     }
 
-    // Step 5: LRCLIB plain / instrumental / none
+    // Step 5: LRCLIB plain -> Auto-Timed Synced Fallback / instrumental / none
     let data = if let Some(lrc) = lrclib_hit {
         if let Some(plain) = lrc.plain_lyrics.filter(|p| !p.trim().is_empty()) {
-            let lines = plain_text_to_lines(&plain);
+            let lines = auto_time_plain_lyrics(&plain, track.duration_ms);
             LyricsData {
                 track_id: track.id.clone(),
-                provider: "lrclib-plain".to_string(),
-                sync_type: "plain".to_string(),
+                provider: "lrclib-auto-sync".to_string(),
+                sync_type: "line".to_string(),
                 lines,
                 plain_text: plain,
                 offset_ms,
