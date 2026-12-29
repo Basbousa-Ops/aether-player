@@ -1,0 +1,610 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  Calendar,
+  Heart,
+  Link2,
+  ListMusic,
+  Loader2,
+  Music,
+  Play,
+  Plus,
+  RefreshCw,
+  Shuffle,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { api, isTauriEnv } from '../lib/tauri';
+import {
+  detectImportUrl,
+  formatDurationLong,
+  formatReleaseDate,
+  formatTime,
+  getProxiedArtworkUrl,
+} from '../lib/format';
+import { usePlayerStore } from '../store/playerStore';
+import type { Track } from '../types/aether';
+
+export const LibraryView: React.FC = () => {
+  const activeView = usePlayerStore((s) => s.activeView);
+  const selectedPlaylistId = usePlayerStore((s) => s.selectedPlaylistId);
+  const playlists = usePlayerStore((s) => s.playlists);
+  const favorites = usePlayerStore((s) => s.favorites);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
+  const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
+  const isImporting = usePlayerStore((s) => s.isImporting);
+
+  const setActiveView = usePlayerStore((s) => s.setActiveView);
+  const openPlaylist = usePlayerStore((s) => s.openPlaylist);
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
+  const createPlaylist = usePlayerStore((s) => s.createPlaylist);
+  const deletePlaylist = usePlayerStore((s) => s.deletePlaylist);
+  const removeTrackFromPlaylist = usePlayerStore((s) => s.removeTrackFromPlaylist);
+  const setSwapSourceTrack = usePlayerStore((s) => s.setSwapSourceTrack);
+  const importSpotifyUrl = usePlayerStore((s) => s.importSpotifyUrl);
+  const importYtmPlaylist = usePlayerStore((s) => s.importYtmPlaylist);
+  const refreshLibrary = usePlayerStore((s) => s.refreshLibrary);
+  const showToast = usePlayerStore((s) => s.showToast);
+
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [urlInput, setUrlInput] = useState('');
+  const [syncingSpotify, setSyncingSpotify] = useState(false);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    const pl = await createPlaylist(newName, newDesc);
+    if (pl) {
+      setNewName('');
+      setNewDesc('');
+      setCreateModalOpen(false);
+      openPlaylist(pl.id);
+    }
+  };
+
+  const handleImportUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const kind = detectImportUrl(urlInput);
+    if (kind === 'spotify') {
+      const pl = await importSpotifyUrl(urlInput);
+      if (pl) setUrlInput('');
+    } else if (kind === 'ytm') {
+      const pl = await importYtmPlaylist(urlInput);
+      if (pl) setUrlInput('');
+    } else {
+      showToast('Paste a Spotify or YouTube Music playlist URL', 'error');
+    }
+  };
+
+  const handleSyncSpotify = async () => {
+    if (!isTauriEnv()) return;
+    setSyncingSpotify(true);
+    try {
+      const synced = await api.spotifySyncLibrary();
+      await refreshLibrary();
+      showToast(`Synced ${synced.length} playlists from Spotify`, 'success');
+    } catch (err) {
+      showToast(
+        `Spotify sync failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setSyncingSpotify(false);
+    }
+  };
+
+  const handleShufflePlay = (tracks: Track[]) => {
+    if (tracks.length === 0) return;
+    const shuffled = [...tracks].sort(() => Math.random() - 0.5);
+    void playTrack(shuffled[0], shuffled, 0);
+  };
+
+  // ========================
+  // DETAIL PLAYLIST / LIKED SONGS VIEW
+  // ========================
+  if (activeView === 'playlist' && selectedPlaylistId) {
+    const isFavoritesView = selectedPlaylistId === '__favorites__';
+    const playlist = isFavoritesView
+      ? null
+      : playlists.find((p) => p.id === selectedPlaylistId) ?? null;
+
+    const title = isFavoritesView ? 'Liked Songs' : playlist?.name || 'Playlist';
+    const description = isFavoritesView
+      ? 'Your personal collection of saved tracks across Spotify & YouTube Music'
+      : playlist?.description || '';
+    const tracks: Track[] = isFavoritesView ? favorites : playlist?.tracks ?? [];
+    const totalMs = tracks.reduce((acc, t) => acc + (t.duration_ms || 0), 0);
+    const coverArt = isFavoritesView
+      ? ''
+      : getProxiedArtworkUrl(playlist?.artwork_url || tracks[0]?.artwork_url, proxyPort);
+
+    return (
+      <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6">
+        <button
+          type="button"
+          onClick={() => setActiveView('library')}
+          className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-white/75 hover:text-white"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Library
+        </button>
+
+        {/* Playlist Hero Banner */}
+        <div className="glass-panel relative overflow-hidden rounded-3xl p-6 flex flex-col sm:flex-row items-start sm:items-end gap-6">
+          <div className="h-44 w-44 shrink-0 overflow-hidden rounded-2xl border border-white/15 shadow-2xl">
+            {isFavoritesView ? (
+              <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-rose-500 via-fuchsia-500 to-violet-600">
+                <Heart className="h-16 w-16 fill-white text-white drop-shadow-xl" />
+              </div>
+            ) : coverArt ? (
+              <img
+                src={coverArt}
+                alt={title}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center bg-white/[0.06]">
+                <ListMusic className="h-14 w-14 text-white/30" />
+              </div>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <span className="rounded-full border border-white/15 bg-white/[0.08] px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-white/80">
+                {isFavoritesView
+                  ? 'Collection'
+                  : playlist?.source === 'spotify'
+                    ? 'Spotify Playlist'
+                    : playlist?.source === 'ytm'
+                      ? 'YT Music Playlist'
+                      : 'Local Playlist'}
+              </span>
+            </div>
+            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white truncate">
+              {title}
+            </h1>
+            {description && (
+              <p className="max-w-2xl text-xs sm:text-sm text-white/60 line-clamp-2">
+                {description}
+              </p>
+            )}
+            <div className="text-xs text-white/50">
+              {tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}
+              {totalMs > 0 ? ` · ${formatDurationLong(totalMs)}` : ''}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={tracks.length === 0}
+                onClick={() => void playTrack(tracks[0], tracks, 0)}
+                className="accent-glow-btn flex items-center gap-2 rounded-full px-6 py-2.5 text-xs font-bold text-white disabled:opacity-40"
+              >
+                <Play className="h-4 w-4 fill-white" />
+                Play All
+              </button>
+              <button
+                type="button"
+                disabled={tracks.length === 0}
+                onClick={() => handleShufflePlay(tracks)}
+                className="glass-pill flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold text-white/85 disabled:opacity-40"
+              >
+                <Shuffle className="h-3.5 w-3.5" />
+                Shuffle
+              </button>
+              {!isFavoritesView && playlist && (
+                <button
+                  type="button"
+                  onClick={() => void deletePlaylist(playlist.id)}
+                  className="glass-pill ml-auto flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20 hover:border-rose-400/35"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Track Table with Release Date Column */}
+        {tracks.length === 0 ? (
+          <div className="glass-panel rounded-3xl py-14 text-center text-sm text-white/50">
+            This playlist has no tracks yet. Add songs from Search or Home!
+          </div>
+        ) : (
+          <div className="glass-panel rounded-3xl overflow-hidden">
+            <div className="grid grid-cols-[44px_minmax(200px,2fr)_minmax(120px,1.1fr)_116px_64px_96px] items-center gap-3 border-b border-white/[0.07] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-white/40">
+              <span className="text-center">#</span>
+              <span>Track</span>
+              <span className="hidden md:block">Album</span>
+              <span className="hidden sm:block">Released</span>
+              <span className="text-right">Time</span>
+              <span className="text-right">Actions</span>
+            </div>
+
+            <div className="divide-y divide-white/[0.05]">
+              {tracks.map((track, idx) => {
+                const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
+                const isCurrent = currentTrack?.id === track.id;
+                const isFav = favorites.some((f) => f.id === track.id);
+                const rel = formatReleaseDate(track.release_date);
+
+                return (
+                  <div
+                    key={`${track.id}-${idx}`}
+                    onClick={() => void playTrack(track, tracks, idx)}
+                    className={`group grid grid-cols-[44px_minmax(200px,2fr)_minmax(120px,1.1fr)_116px_64px_96px] items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors hover:bg-white/[0.07] ${
+                      isCurrent ? 'bg-white/[0.10]' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-center text-xs text-white/45">
+                      <span className="group-hover:hidden">{idx + 1}</span>
+                      <Play className="hidden h-4 w-4 fill-white text-white group-hover:block" />
+                    </div>
+
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white/[0.06] border border-white/[0.08]">
+                        {art ? (
+                          <img
+                            src={art}
+                            alt={track.title}
+                            className="h-full w-full object-cover"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center">
+                            <Music className="h-4 w-4 text-white/30" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`truncate text-[13.5px] font-semibold ${
+                              isCurrent ? 'text-[var(--aether-secondary)]' : 'text-white'
+                            }`}
+                          >
+                            {track.title}
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                              track.source === 'spotify'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-rose-500/15 text-rose-300'
+                            }`}
+                          >
+                            {track.source === 'spotify' ? 'SP' : 'YT'}
+                          </span>
+                        </div>
+                        <div className="truncate text-xs text-white/55">
+                          {track.artist}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="hidden md:block truncate text-xs text-white/50">
+                      {track.album || '—'}
+                    </div>
+
+                    <div className="hidden sm:flex items-center gap-1 text-xs text-white/65">
+                      {rel ? (
+                        <>
+                          <Calendar className="h-3 w-3 shrink-0 text-[var(--aether-secondary)]" />
+                          <span className="truncate">{rel}</span>
+                        </>
+                      ) : (
+                        <span className="text-white/25">—</span>
+                      )}
+                    </div>
+
+                    <div className="text-right font-mono text-xs tabular-nums text-white/50">
+                      {formatTime(track.duration_ms)}
+                    </div>
+
+                    <div
+                      className="flex items-center justify-end gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void toggleFavorite(track)}
+                        className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/10 ${
+                          isFav ? 'text-rose-400' : 'text-white/45 hover:text-white'
+                        }`}
+                      >
+                        <Heart className={`h-3.5 w-3.5 ${isFav ? 'fill-rose-400' : ''}`} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setSwapSourceTrack(track)}
+                        title="Swap Audio Source"
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-white/45 hover:bg-white/10 hover:text-white"
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5" />
+                      </button>
+
+                      {!isFavoritesView && playlist && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void removeTrackFromPlaylist(playlist.id, track.id)
+                          }
+                          title="Remove from playlist"
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-white/40 hover:bg-rose-500/20 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ========================
+  // MAIN LIBRARY HUB
+  // ========================
+  return (
+    <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-7">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-extrabold tracking-tight text-white">
+            Your Library
+          </h1>
+          <p className="text-xs text-white/55 mt-0.5">
+            {playlists.length} playlists · {favorites.length} liked songs
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setCreateModalOpen(true)}
+          className="accent-glow-btn flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white"
+        >
+          <Plus className="h-4 w-4" />
+          New Playlist
+        </button>
+      </div>
+
+      {/* Zero-Login URL Import + Spotify Connect Card */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <form
+          onSubmit={(e) => void handleImportUrl(e)}
+          className="glass-panel rounded-3xl p-5 space-y-3"
+        >
+          <div className="flex items-center gap-2 text-sm font-bold text-white">
+            <Link2 className="h-4 w-4 text-[var(--aether-secondary)]" />
+            <span>Zero-Login Spotify / YouTube Music Import</span>
+          </div>
+          <p className="text-xs text-white/55">
+            Paste any public Spotify or YT Music playlist link to import every track & release date instantly.
+          </p>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="https://open.spotify.com/playlist/…"
+              className="glass-input min-w-0 flex-1 rounded-xl px-3 py-2 text-xs text-white placeholder:text-white/35"
+            />
+            <button
+              type="submit"
+              disabled={isImporting || !urlInput.trim()}
+              className="accent-glow-btn rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-45 shrink-0"
+            >
+              {isImporting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                'Import'
+              )}
+            </button>
+          </div>
+        </form>
+
+        <div className="glass-panel rounded-3xl p-5 flex flex-col justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-white">Spotify Account</span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                  spotifyStatus?.connected
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                    : 'bg-white/10 text-white/55'
+                }`}
+              >
+                {spotifyStatus?.connected
+                  ? `Connected · ${spotifyStatus.display_name || 'Spotify'}`
+                  : 'Optional OAuth'}
+              </span>
+            </div>
+            <p className="text-xs text-white/55">
+              {spotifyStatus?.connected
+                ? 'Sync your private Spotify playlists & liked songs anytime.'
+                : 'Connect your Spotify PKCE Client ID in Settings to sync private playlists, or use Zero-Login URL import above!'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {spotifyStatus?.connected ? (
+              <button
+                type="button"
+                disabled={syncingSpotify}
+                onClick={() => void handleSyncSpotify()}
+                className="glass-pill flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-emerald-200 hover:text-white"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${syncingSpotify ? 'animate-spin' : ''}`}
+                />
+                Sync Library
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveView('settings')}
+                className="glass-pill rounded-xl px-4 py-2 text-xs font-semibold text-white/85 hover:text-white"
+              >
+                Configure in Settings
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Playlists Grid (including Liked Songs Hero Card) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
+        {/* Liked Songs Card */}
+        <div
+          onClick={() => openPlaylist('__favorites__')}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') openPlaylist('__favorites__');
+          }}
+          className="glass-card group cursor-pointer rounded-2xl p-3.5 flex flex-col justify-between bg-gradient-to-br from-rose-500/25 via-fuchsia-500/15 to-violet-600/25 border-white/20 hover:-translate-y-1"
+        >
+          <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-gradient-to-br from-rose-500 via-fuchsia-500 to-violet-600 flex items-center justify-center shadow-lg">
+            <Heart className="h-12 w-12 fill-white text-white" />
+            <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-black/45 backdrop-blur-md opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all">
+              <Play className="h-4 w-4 fill-white text-white translate-x-[1px]" />
+            </div>
+          </div>
+          <div className="text-sm font-bold text-white">Liked Songs</div>
+          <div className="text-xs text-white/65">
+            {favorites.length} {favorites.length === 1 ? 'track' : 'tracks'}
+          </div>
+        </div>
+
+        {/* User & Imported Playlists */}
+        {playlists.map((pl) => {
+          const art = getProxiedArtworkUrl(
+            pl.artwork_url || pl.tracks[0]?.artwork_url,
+            proxyPort
+          );
+          return (
+            <div
+              key={pl.id}
+              onClick={() => openPlaylist(pl.id)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') openPlaylist(pl.id);
+              }}
+              className="glass-card group cursor-pointer rounded-2xl p-3.5 flex flex-col hover:-translate-y-1"
+            >
+              <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.08]">
+                {art ? (
+                  <img
+                    src={art}
+                    alt={pl.name}
+                    className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    loading="lazy"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center">
+                    <ListMusic className="h-10 w-10 text-white/25" />
+                  </div>
+                )}
+                <span
+                  className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[9.5px] font-bold backdrop-blur-md ${
+                    pl.source === 'spotify'
+                      ? 'bg-emerald-500/75 text-white'
+                      : pl.source === 'ytm'
+                        ? 'bg-rose-500/75 text-white'
+                        : 'bg-black/60 text-white/85'
+                  }`}
+                >
+                  {pl.source === 'spotify'
+                    ? 'Spotify'
+                    : pl.source === 'ytm'
+                      ? 'YT Music'
+                      : 'Local'}
+                </span>
+              </div>
+              <div className="truncate text-sm font-bold text-white">{pl.name}</div>
+              <div className="mt-0.5 text-xs text-white/50">
+                {pl.track_count || pl.tracks.length} tracks
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Create Playlist Modal */}
+      {createModalOpen && (
+        <div
+          onClick={() => setCreateModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => void handleCreate(e)}
+            className="glass-modal w-full max-w-md rounded-3xl p-6 space-y-4 animate-fade-up"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-white">Create Playlist</h2>
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="rounded-full p-1 text-white/55 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs text-white/60 mb-1">Name</label>
+                <input
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Midnight Drive…"
+                  autoFocus
+                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/35"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-white/60 mb-1">
+                  Description (optional)
+                </label>
+                <textarea
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  rows={2}
+                  placeholder="Mood, genre, or notes…"
+                  className="glass-input w-full rounded-xl px-3.5 py-2 text-sm text-white placeholder:text-white/35 resize-none"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="glass-pill rounded-xl px-4 py-2 text-xs font-semibold text-white/75"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!newName.trim()}
+                className="accent-glow-btn rounded-xl px-5 py-2 text-xs font-bold text-white disabled:opacity-40"
+              >
+                Create
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

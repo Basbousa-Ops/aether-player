@@ -1,0 +1,140 @@
+export type TrackSource = 'ytm' | 'spotify' | 'local';
+
+export interface Track {
+  id: string;
+  source: TrackSource;
+  title: string;
+  artist: string;
+  album: string;
+  album_id?: string | null;
+  duration_ms: number;
+  artwork_url: string;
+  release_date?: string | null;
+  ytm_video_id?: string | null;
+  spotify_id?: string | null;
+  is_explicit?: boolean;
+  play_count_text?: string | null;
+}
+
+export interface LyricWord {
+  text: string;
+  start_ms: number;
+  end_ms: number;
+}
+
+export interface LyricLine {
+  text: string;
+  start_ms: number;
+  end_ms: number;
+  words: LyricWord[];
+}
+
+export type LyricsSyncType = 'word' | 'line' | 'plain' | 'instrumental' | 'none';
+
+export interface LyricsData {
+  track_id: string;
+  provider: string;
+  sync_type: LyricsSyncType;
+  lines: LyricLine[];
+  plain_text: string;
+  offset_ms: number;
+}
+
+export interface SkipZone {
+  id: string;
+  start_sec: number;
+  end_sec: number;
+  label?: string | null;
+}
+
+export interface LoopyConfig {
+  track_id: string;
+  loop_enabled: boolean;
+  start_sec: number | null;
+  end_sec: number | null;
+  skip_zones: SkipZone[];
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description: string;
+  source: 'local' | 'spotify' | 'ytm';
+  source_url?: string | null;
+  artwork_url: string;
+  track_count: number;
+  tracks: Track[];
+  created_at: string;
+}
+
+export interface HomeSection {
+  title: string;
+  items: Track[];
+}
+
+export interface TopItem {
+  name: string;
+  subtitle: string;
+  artwork_url: string;
+  play_count: number;
+  total_ms: number;
+  track_id?: string | null;
+}
+
+export interface ListeningStats {
+  total_plays: number;
+  total_ms: number;
+  unique_tracks: number;
+  unique_artists: number;
+  top_tracks: TopItem[];
+  top_artists: TopItem[];
+  recent_plays: Track[];
+}
+
+export interface SpotifyAuthStatus {
+  connected: boolean;
+  display_name: string | null;
+  product: string | null;
+  client_id: string | null;
+}
+
+export interface StreamResolution {
+  proxy_url: string;
+  ytm_video_id: string;
+  duration_ms: number;
+  mime_type: string;
+  matched_title?: string | null;
+  matched_artist?: string | null;
+}
+
+export interface AppInfo {
+  version: string;
+  proxy_port: number;
+  yt_dlp_ready: boolean;
+}
+
+export type RepeatMode = 'off' | 'all' | 'one';
+export type InterfaceTheme = 'liquid-glass' | 'classic';
+export type CinemaStyle =
+  | 'lyric-focus'
+  | 'ambient'
+  | 'stage'
+  | 'disc'
+  | 'magazine'
+  | 'big-clock'
+  | 'spotlight'
+  | 'orbit';
+
+export interface PlayerSyncState {
+  track: Track | null;
+  is_playing: boolean;
+  position_ms: number;
+  duration_ms: number;
+  repeat_mode: RepeatMode;
+  shuffle: boolean;
+  volume: number;
+  lyrics: LyricsData | null;
+  loopy: LoopyConfig | null;
+  accent_color: string;
+  secondary_color: string;
+}

@@ -1,0 +1,398 @@
+const MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+const RTL_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u0590-\u05FF]/;
+
+export function formatTime(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0:00';
+  const totalSec = Math.floor(ms / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function formatSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+  return formatTime(sec * 1000);
+}
+
+export function formatSecPrecise(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00.0';
+  const minutes = Math.floor(sec / 60);
+  const rem = sec % 60;
+  const whole = Math.floor(rem);
+  const tenths = Math.floor((rem - whole) * 10);
+  return `${minutes}:${String(whole).padStart(2, '0')}.${tenths}`;
+}
+
+export function formatDurationLong(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0m';
+  const totalSec = Math.floor(ms / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+
+  if (days > 0) {
+    return hours > 0 ? `${days}d ${hours}h` : `${days}d ${minutes}m`;
+  }
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  if (minutes > 0) {
+    return seconds > 0 && minutes < 10 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  }
+  return `${seconds}s`;
+}
+
+export function formatReleaseDate(dateStr?: string | null): string {
+  if (!dateStr) return '';
+  const trimmed = dateStr.trim();
+  if (!trimmed) return '';
+
+  // ISO full date: YYYY-MM-DD (optionally with T...)
+  const fullMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (fullMatch) {
+    const year = parseInt(fullMatch[1], 10);
+    const month = parseInt(fullMatch[2], 10);
+    const day = parseInt(fullMatch[3], 10);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${MONTHS_SHORT[month - 1]} ${day}, ${year}`;
+    }
+    return String(year);
+  }
+
+  // Year-Month: YYYY-MM
+  const ymMatch = trimmed.match(/^(\d{4})-(\d{1,2})$/);
+  if (ymMatch) {
+    const year = parseInt(ymMatch[1], 10);
+    const month = parseInt(ymMatch[2], 10);
+    if (month >= 1 && month <= 12) {
+      return `${MONTHS_SHORT[month - 1]} ${year}`;
+    }
+    return String(year);
+  }
+
+  // Year only: YYYY
+  const yearMatch = trimmed.match(/^(\d{4})$/);
+  if (yearMatch) {
+    return yearMatch[1];
+  }
+
+  // Fallback: try Date parsing for human strings like "March 20, 2020"
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime()) && parsed.getFullYear() > 1900) {
+    return `${MONTHS_SHORT[parsed.getUTCMonth()]} ${parsed.getUTCDate()}, ${parsed.getUTCFullYear()}`;
+  }
+
+  return trimmed;
+}
+
+export function extractReleaseYear(dateStr?: string | null): string {
+  if (!dateStr) return '';
+  const match = dateStr.match(/\b(19|20)\d{2}\b/);
+  return match ? match[0] : '';
+}
+
+export function isRtlText(text: string): boolean {
+  if (!text) return false;
+  return RTL_REGEX.test(text);
+}
+
+export function getProxiedArtworkUrl(
+  artworkUrl?: string | null,
+  proxyPort?: number | null
+): string {
+  if (!artworkUrl) return '';
+  if (!proxyPort || proxyPort <= 0) return artworkUrl;
+  if (
+    artworkUrl.startsWith('http://127.0.0.1:') ||
+    artworkUrl.startsWith('http://localhost:') ||
+    artworkUrl.startsWith('data:') ||
+    artworkUrl.startsWith('blob:')
+  ) {
+    return artworkUrl;
+  }
+  if (artworkUrl.startsWith('http://') || artworkUrl.startsWith('https://')) {
+    return `http://127.0.0.1:${proxyPort}/artwork?url=${encodeURIComponent(artworkUrl)}`;
+  }
+  return artworkUrl;
+}
+
+export function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 3) {
+    return [
+      parseInt(clean[0] + clean[0], 16) || 124,
+      parseInt(clean[1] + clean[1], 16) || 108,
+      parseInt(clean[2] + clean[2], 16) || 255,
+    ];
+  }
+  if (clean.length >= 6) {
+    return [
+      parseInt(clean.slice(0, 2), 16) || 124,
+      parseInt(clean.slice(2, 4), 16) || 108,
+      parseInt(clean.slice(4, 6), 16) || 255,
+    ];
+  }
+  return [124, 108, 255];
+}
+
+export function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return (
+    '#' +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((c) => c.toString(16).padStart(2, '0'))
+      .join('')
+  );
+}
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return [h * 60, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hn = ((h % 360) + 360) % 360 / 360;
+  if (s === 0) {
+    const v = Math.round(l * 255);
+    return [v, v, v];
+  }
+  const hue2rgb = (p: number, q: number, t: number) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return [
+    Math.round(hue2rgb(p, q, hn + 1 / 3) * 255),
+    Math.round(hue2rgb(p, q, hn) * 255),
+    Math.round(hue2rgb(p, q, hn - 1 / 3) * 255),
+  ];
+}
+
+function boostForObsidianGlass(r: number, g: number, b: number): string {
+  const [h, s, l] = rgbToHsl(r, g, b);
+  const boostedS = Math.min(0.92, Math.max(0.55, s * 1.25));
+  const boostedL = Math.min(0.68, Math.max(0.48, l < 0.42 ? 0.54 : l));
+  const [nr, ng, nb] = hslToRgb(h, boostedS, boostedL);
+  return rgbToHex(nr, ng, nb);
+}
+
+const DEFAULT_COLORS = { accent: '#7c6cff', secondary: '#38bdf8' };
+const colorCache = new Map<string, { accent: string; secondary: string }>();
+
+export async function extractColorsFromImage(
+  artworkUrl?: string | null,
+  proxyPort?: number | null
+): Promise<{ accent: string; secondary: string }> {
+  if (!artworkUrl) return DEFAULT_COLORS;
+  const cached = colorCache.get(artworkUrl);
+  if (cached) return cached;
+
+  const targetUrl = getProxiedArtworkUrl(artworkUrl, proxyPort);
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+
+    const timeout = window.setTimeout(() => {
+      resolve(DEFAULT_COLORS);
+    }, 5000);
+
+    img.onload = () => {
+      window.clearTimeout(timeout);
+      try {
+        const size = 48;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          resolve(DEFAULT_COLORS);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, size, size);
+        const { data } = ctx.getImageData(0, 0, size, size);
+
+        // Quantize into 18 hue buckets (20 deg each) weighted by vibrancy
+        interface Bucket {
+          weight: number;
+          r: number;
+          g: number;
+          b: number;
+          hueCenter: number;
+        }
+        const buckets: Bucket[] = Array.from({ length: 18 }, (_, i) => ({
+          weight: 0,
+          r: 0,
+          g: 0,
+          b: 0,
+          hueCenter: i * 20 + 10,
+        }));
+
+        let fallbackR = 0;
+        let fallbackG = 0;
+        let fallbackB = 0;
+        let fallbackCount = 0;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a < 180) continue;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+
+          fallbackR += r;
+          fallbackG += g;
+          fallbackB += b;
+          fallbackCount += 1;
+
+          const [h, s, l] = rgbToHsl(r, g, b);
+          if (l < 0.08 || l > 0.92 || s < 0.14) continue;
+
+          const vibrancy = s * s * (1 - Math.abs(l - 0.52) * 1.4);
+          if (vibrancy <= 0.02) continue;
+
+          const idx = Math.floor(((h % 360) + 360) % 360 / 20) % 18;
+          const bucket = buckets[idx];
+          bucket.weight += vibrancy;
+          bucket.r += r * vibrancy;
+          bucket.g += g * vibrancy;
+          bucket.b += b * vibrancy;
+        }
+
+        const ranked = buckets
+          .filter((b) => b.weight > 0.25)
+          .sort((a, b) => b.weight - a.weight);
+
+        if (ranked.length === 0) {
+          if (fallbackCount > 0) {
+            const avgR = fallbackR / fallbackCount;
+            const avgG = fallbackG / fallbackCount;
+            const avgB = fallbackB / fallbackCount;
+            const [fh] = rgbToHsl(avgR, avgG, avgB);
+            const [sr, sg, sb] = hslToRgb((fh + 55) % 360, 0.72, 0.58);
+            const res = {
+              accent: boostForObsidianGlass(avgR, avgG, avgB),
+              secondary: rgbToHex(sr, sg, sb),
+            };
+            colorCache.set(artworkUrl, res);
+            resolve(res);
+            return;
+          }
+          resolve(DEFAULT_COLORS);
+          return;
+        }
+
+        const primary = ranked[0];
+        const pr = primary.r / primary.weight;
+        const pg = primary.g / primary.weight;
+        const pb = primary.b / primary.weight;
+        const accent = boostForObsidianGlass(pr, pg, pb);
+
+        // Pick secondary bucket at least 35 deg away in hue for lush Liquid Glass bloom
+        const secondaryBucket = ranked.find((b) => {
+          const diff = Math.abs(b.hueCenter - primary.hueCenter);
+          const angular = Math.min(diff, 360 - diff);
+          return angular >= 35;
+        });
+
+        let secondary: string;
+        if (secondaryBucket) {
+          secondary = boostForObsidianGlass(
+            secondaryBucket.r / secondaryBucket.weight,
+            secondaryBucket.g / secondaryBucket.weight,
+            secondaryBucket.b / secondaryBucket.weight
+          );
+        } else {
+          const [ph, ps, pl] = rgbToHsl(pr, pg, pb);
+          const [sr, sg, sb] = hslToRgb(
+            (ph + 48) % 360,
+            Math.min(0.88, Math.max(0.58, ps)),
+            Math.min(0.66, Math.max(0.5, pl))
+          );
+          secondary = rgbToHex(sr, sg, sb);
+        }
+
+        const result = { accent, secondary };
+        colorCache.set(artworkUrl, result);
+        resolve(result);
+      } catch {
+        resolve(DEFAULT_COLORS);
+      }
+    };
+
+    img.onerror = () => {
+      window.clearTimeout(timeout);
+      resolve(DEFAULT_COLORS);
+    };
+
+    img.src = targetUrl;
+  });
+}
+
+export function detectImportUrl(raw: string): 'spotify' | 'ytm' | null {
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  if (
+    s.includes('open.spotify.com/') ||
+    s.startsWith('spotify:playlist:') ||
+    s.startsWith('spotify:album:') ||
+    s.startsWith('spotify:track:')
+  ) {
+    return 'spotify';
+  }
+  if (
+    s.includes('music.youtube.com/playlist') ||
+    s.includes('youtube.com/playlist') ||
+    (s.includes('youtube.com') && s.includes('list=')) ||
+    (s.includes('youtu.be') && s.includes('list='))
+  ) {
+    return 'ytm';
+  }
+  return null;
+}
+
+export function getTimeGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 5) return 'Late night listening';
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  if (hour < 22) return 'Good evening';
+  return 'After hours';
+}

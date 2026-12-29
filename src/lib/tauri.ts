@@ -1,0 +1,87 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  AppInfo,
+  HomeSection,
+  ListeningStats,
+  LoopyConfig,
+  LyricsData,
+  PlayerSyncState,
+  Playlist,
+  SpotifyAuthStatus,
+  StreamResolution,
+  Track,
+} from '../types/aether';
+
+export const isTauriEnv = (): boolean =>
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+export const api = {
+  getAppInfo: () => invoke<AppInfo>('get_app_info'),
+
+  // YouTube Music
+  ytmHome: () => invoke<HomeSection[]>('ytm_home'),
+  ytmSearch: (query: string, filter?: string) =>
+    invoke<Track[]>('ytm_search', { query, filter: filter ?? 'songs' }),
+  ytmUpNext: (videoId: string) => invoke<Track[]>('ytm_up_next', { videoId }),
+  ytmPlaylist: (playlistIdOrUrl: string) =>
+    invoke<Playlist>('ytm_playlist', { playlistIdOrUrl }),
+
+  // Audio Streaming & Matching
+  resolveStream: (track: Track) => invoke<StreamResolution>('resolve_stream', { track }),
+  prefetchStream: (track: Track) => invoke<void>('prefetch_stream', { track }),
+  searchAudioMatches: (track: Track) => invoke<Track[]>('search_audio_matches', { track }),
+  setTrackAudioOverride: (trackId: string, ytmVideoId: string) =>
+    invoke<void>('set_track_audio_override', { trackId, ytmVideoId }),
+
+  // Lyrics & Release Dates
+  getLyrics: (track: Track, forceRefresh?: boolean) =>
+    invoke<LyricsData>('get_lyrics', { track, forceRefresh: forceRefresh ?? false }),
+  setLyricsOffset: (trackId: string, offsetMs: number) =>
+    invoke<void>('set_lyrics_offset', { trackId, offsetMs }),
+  enrichReleaseDate: (track: Track) =>
+    invoke<string | null>('enrich_release_date', { track }),
+
+  // Spotify
+  spotifyImportUrl: (url: string) => invoke<Playlist>('spotify_import_url', { url }),
+  spotifyGetStatus: () => invoke<SpotifyAuthStatus>('spotify_get_status'),
+  spotifySaveClientId: (clientId: string) =>
+    invoke<void>('spotify_save_client_id', { clientId }),
+  spotifyStartOauth: () => invoke<SpotifyAuthStatus>('spotify_start_oauth'),
+  spotifySyncLibrary: () => invoke<Playlist[]>('spotify_sync_library'),
+  spotifyDisconnect: () => invoke<void>('spotify_disconnect'),
+
+  // Playlists & Favorites
+  getPlaylists: () => invoke<Playlist[]>('get_playlists'),
+  createPlaylist: (name: string, description?: string) =>
+    invoke<Playlist>('create_playlist', { name, description: description ?? '' }),
+  deletePlaylist: (playlistId: string) => invoke<void>('delete_playlist', { playlistId }),
+  addTrackToPlaylist: (playlistId: string, track: Track) =>
+    invoke<void>('add_track_to_playlist', { playlistId, track }),
+  removeTrackFromPlaylist: (playlistId: string, trackId: string) =>
+    invoke<void>('remove_track_from_playlist', { playlistId, trackId }),
+  getFavorites: () => invoke<Track[]>('get_favorites'),
+  toggleFavorite: (track: Track) => invoke<boolean>('toggle_favorite', { track }),
+
+  // Loopy Loop
+  getLoopy: (trackId: string) => invoke<LoopyConfig>('get_loopy', { trackId }),
+  saveLoopy: (config: LoopyConfig) => invoke<void>('save_loopy', { config }),
+
+  // Stats & Settings
+  recordPlay: (track: Track, listenedMs: number) =>
+    invoke<void>('record_play', { track, listenedMs }),
+  getStats: () => invoke<ListeningStats>('get_stats'),
+  getSetting: (key: string) => invoke<string | null>('get_setting', { key }),
+  setSetting: (key: string, value: string) => invoke<void>('set_setting', { key, value }),
+
+  // Miniplayer & Discord RPC
+  toggleMiniplayer: () => invoke<boolean>('toggle_miniplayer'),
+  setMiniplayerAlwaysOnTop: (enabled: boolean) =>
+    invoke<void>('set_miniplayer_always_on_top', { enabled }),
+  broadcastPlayerState: (state: PlayerSyncState) =>
+    invoke<void>('broadcast_player_state', { state }),
+  getPlayerState: () => invoke<PlayerSyncState | null>('get_player_state'),
+  sendMiniplayerCommand: (action: string, payload?: unknown) =>
+    invoke<void>('send_miniplayer_command', { action, payload: payload ?? null }),
+  updateDiscordRpc: (track: Track | null, isPlaying: boolean, positionMs: number) =>
+    invoke<void>('update_discord_rpc', { track, isPlaying, positionMs }),
+};
