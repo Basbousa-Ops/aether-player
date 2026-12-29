@@ -16,7 +16,7 @@ import {
   detectImportUrl,
   formatReleaseDate,
   formatTime,
-  getProxiedArtworkUrl,
+  getThumbnailUrl,
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../types/aether';
@@ -230,7 +230,7 @@ export const SearchView: React.FC = () => {
 
           <div className="divide-y divide-white/[0.05]">
             {results.map((track, idx) => {
-              const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
+              const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
               const isCurrent = currentTrack?.id === track.id;
               const isFav = favorites.some((f) => f.id === track.id);
               const rel = formatReleaseDate(track.release_date);
@@ -263,6 +263,7 @@ export const SearchView: React.FC = () => {
                           alt={track.title}
                           className="h-full w-full object-cover"
                           loading="lazy"
+                          decoding="async"
                         />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center">

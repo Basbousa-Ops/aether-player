@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Calendar,
+  Chrome,
   Heart,
   Link2,
   ListMusic,
@@ -21,7 +22,7 @@ import {
   formatDurationLong,
   formatReleaseDate,
   formatTime,
-  getProxiedArtworkUrl,
+  getThumbnailUrl,
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../types/aether';
@@ -50,8 +51,7 @@ export const LibraryView: React.FC = () => {
   const setSwapSourceTrack = usePlayerStore((s) => s.setSwapSourceTrack);
   const importSpotifyUrl = usePlayerStore((s) => s.importSpotifyUrl);
   const importYtmPlaylist = usePlayerStore((s) => s.importYtmPlaylist);
-  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
-  const loginYtm = usePlayerStore((s) => s.loginYtm);
+  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const showToast = usePlayerStore((s) => s.showToast);
 
@@ -128,7 +128,11 @@ export const LibraryView: React.FC = () => {
     const totalMs = tracks.reduce((acc, t) => acc + (t.duration_ms || 0), 0);
     const coverArt = isFavoritesView
       ? ''
-      : getProxiedArtworkUrl(playlist?.artwork_url || tracks[0]?.artwork_url, proxyPort);
+      : getThumbnailUrl(
+          playlist?.artwork_url || tracks[0]?.artwork_url,
+          proxyPort,
+          'hero'
+        );
 
     return (
       <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6">
@@ -241,7 +245,7 @@ export const LibraryView: React.FC = () => {
 
             <div className="divide-y divide-white/[0.05]">
               {tracks.map((track, idx) => {
-                const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
+                const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
                 const isCurrent = currentTrack?.id === track.id;
                 const isFav = favorites.some((f) => f.id === track.id);
                 const rel = formatReleaseDate(track.release_date);
@@ -267,6 +271,7 @@ export const LibraryView: React.FC = () => {
                             alt={track.title}
                             className="h-full w-full object-cover"
                             loading="lazy"
+                            decoding="async"
                           />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center">
@@ -386,10 +391,21 @@ export const LibraryView: React.FC = () => {
 
         {/* Action Toolbar */}
         <div className="flex flex-wrap items-center gap-2.5">
+          {(!spotifyStatus?.connected || !ytmStatus?.connected) && (
+            <button
+              type="button"
+              onClick={openBrowserConnectModal}
+              className="accent-glow-btn flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white"
+            >
+              <Chrome className="h-3.5 w-3.5" />
+              <span>Connect Browser (Chrome)</span>
+            </button>
+          )}
+
           {!spotifyStatus?.connected && (
             <button
               type="button"
-              onClick={() => void loginSpotify()}
+              onClick={openBrowserConnectModal}
               className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/35 hover:text-white transition-all"
             >
               <LogIn className="h-3.5 w-3.5" />
@@ -400,7 +416,7 @@ export const LibraryView: React.FC = () => {
           {!ytmStatus?.connected && (
             <button
               type="button"
-              onClick={() => void loginYtm()}
+              onClick={openBrowserConnectModal}
               className="flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/20 px-4 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/35 hover:text-white transition-all"
             >
               <LogIn className="h-3.5 w-3.5" />
@@ -519,9 +535,10 @@ export const LibraryView: React.FC = () => {
 
         {/* User & Synced Playlists */}
         {filteredPlaylists.map((pl) => {
-          const art = getProxiedArtworkUrl(
+          const art = getThumbnailUrl(
             pl.artwork_url || pl.tracks[0]?.artwork_url,
-            proxyPort
+            proxyPort,
+            'card'
           );
           return (
             <div
@@ -541,6 +558,7 @@ export const LibraryView: React.FC = () => {
                     alt={pl.name}
                     className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
                     loading="lazy"
+                    decoding="async"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center">

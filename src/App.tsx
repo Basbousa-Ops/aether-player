@@ -1,5 +1,7 @@
 import React, { useEffect } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { api, isTauriEnv } from './lib/tauri';
 import { usePlayerStore } from './store/playerStore';
 import { AmbientBackground } from './components/AmbientBackground';
 import { TitleBar } from './components/TitleBar';
@@ -16,11 +18,13 @@ import { EqualizerModal } from './components/EqualizerModal';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { QueueDrawer } from './components/QueueDrawer';
 import { SwapSourceModal } from './components/SwapSourceModal';
+import { BrowserConnectModal } from './components/BrowserConnectModal';
 import { MiniplayerApp } from './components/MiniplayerApp';
 
 const MainDesktopApp: React.FC = () => {
   const init = usePlayerStore((s) => s.init);
   const activeView = usePlayerStore((s) => s.activeView);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const toastMessage = usePlayerStore((s) => s.toastMessage);
   const toastType = usePlayerStore((s) => s.toastType);
   const clearToast = usePlayerStore((s) => s.clearToast);
@@ -28,6 +32,32 @@ const MainDesktopApp: React.FC = () => {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    void api.setTaskbarPlaying(isPlaying).catch(() => {});
+  }, [isPlaying]);
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    const unsubs: Array<() => void> = [];
+    void Promise.all([
+      listen('aether://media-prev', () => {
+        void usePlayerStore.getState().prevTrack();
+      }),
+      listen('aether://media-toggle', () => {
+        void usePlayerStore.getState().togglePlay();
+      }),
+      listen('aether://media-next', () => {
+        void usePlayerStore.getState().nextTrack();
+      }),
+    ]).then((fns) => {
+      unsubs.push(...fns);
+    });
+    return () => {
+      for (const fn of unsubs) fn();
+    };
+  }, []);
 
   const renderView = () => {
     switch (activeView) {
@@ -73,6 +103,7 @@ const MainDesktopApp: React.FC = () => {
       <EqualizerModal />
       <QuickSearchModal />
       <SwapSourceModal />
+      <BrowserConnectModal />
       <CinemaMode />
 
       {/* Floating Glass Toast Notification */}

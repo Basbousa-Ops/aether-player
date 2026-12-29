@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
+  Chrome,
   Headphones,
   Keyboard,
   Loader2,
@@ -19,7 +20,7 @@ import {
   User,
 } from 'lucide-react';
 import { api, isTauriEnv } from '../lib/tauri';
-import { getProxiedArtworkUrl } from '../lib/format';
+import { getThumbnailUrl } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 
 const SHORTCUTS = [
@@ -51,6 +52,7 @@ export const SettingsView: React.FC = () => {
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
   const setEqOpen = usePlayerStore((s) => s.setEqOpen);
   const toggleMiniplayer = usePlayerStore((s) => s.toggleMiniplayer);
+  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
   const disconnectSpotify = usePlayerStore((s) => s.disconnectSpotify);
   const loginYtm = usePlayerStore((s) => s.loginYtm);
@@ -143,8 +145,8 @@ export const SettingsView: React.FC = () => {
     }
   };
 
-  const spAvatar = getProxiedArtworkUrl(spotifyStatus?.avatar_url, proxyPort);
-  const ytmAvatar = getProxiedArtworkUrl(ytmStatus?.avatar_url, proxyPort);
+  const spAvatar = getThumbnailUrl(spotifyStatus?.avatar_url, proxyPort, 'card');
+  const ytmAvatar = getThumbnailUrl(ytmStatus?.avatar_url, proxyPort, 'card');
   const anyConnected = Boolean(spotifyStatus?.connected || ytmStatus?.connected);
 
   return (
@@ -164,22 +166,32 @@ export const SettingsView: React.FC = () => {
           <div>
             <h2 className="text-base font-bold text-white">Connected Accounts</h2>
             <p className="text-xs text-white/55 mt-0.5">
-              Sign in normally with Google (YouTube Music) and Spotify to pull your real personalized Home feeds, Liked Songs, and Playlists.
+              Connect via Google Chrome to reuse your existing Google (YouTube Music) & Spotify logins, or sign in directly inside Aether.
             </p>
           </div>
-          {anyConnected && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={isSyncingAccounts}
-              onClick={() => void syncAllAccounts()}
-              className="accent-glow-btn flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+              onClick={openBrowserConnectModal}
+              className="accent-glow-btn flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white"
             >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isSyncingAccounts ? 'animate-spin' : ''}`}
-              />
-              <span>{isSyncingAccounts ? 'Syncing All…' : 'Sync All Accounts'}</span>
+              <Chrome className="h-3.5 w-3.5" />
+              <span>Connect via Chrome</span>
             </button>
-          )}
+            {anyConnected && (
+              <button
+                type="button"
+                disabled={isSyncingAccounts}
+                onClick={() => void syncAllAccounts()}
+                className="glass-pill flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[var(--aether-secondary)] ${isSyncingAccounts ? 'animate-spin' : ''}`}
+                />
+                <span>{isSyncingAccounts ? 'Syncing All…' : 'Sync All Accounts'}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -246,14 +258,25 @@ export const SettingsView: React.FC = () => {
                   </button>
                 </>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => void loginYtm()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-400/45 bg-rose-500/25 py-2.5 text-xs font-bold text-rose-100 hover:bg-rose-500/40 hover:text-white transition-all"
-                >
-                  <LogIn className="h-3.5 w-3.5" />
-                  Sign in with Google (YouTube Music)
-                </button>
+                <div className="flex w-full items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openBrowserConnectModal}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-rose-400/45 bg-rose-500/25 py-2.5 text-xs font-bold text-rose-100 hover:bg-rose-500/40 hover:text-white transition-all"
+                  >
+                    <Chrome className="h-3.5 w-3.5" />
+                    Connect via Chrome
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loginYtm()}
+                    className="glass-pill flex items-center justify-center gap-1 rounded-xl px-3 py-2.5 text-xs font-semibold text-white/80 hover:text-white"
+                    title="In-app Google login window"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    In-App
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -319,14 +342,25 @@ export const SettingsView: React.FC = () => {
                   </button>
                 </>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => void loginSpotify()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/45 bg-emerald-500/25 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/40 hover:text-white transition-all"
-                >
-                  <LogIn className="h-3.5 w-3.5" />
-                  Sign in with Spotify
-                </button>
+                <div className="flex w-full items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openBrowserConnectModal}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/25 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/40 hover:text-white transition-all"
+                  >
+                    <Chrome className="h-3.5 w-3.5" />
+                    Connect via Chrome
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loginSpotify()}
+                    className="glass-pill flex items-center justify-center gap-1 rounded-xl px-3 py-2.5 text-xs font-semibold text-white/80 hover:text-white"
+                    title="In-app Spotify login window"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    In-App
+                  </button>
+                </div>
               )}
             </div>
           </div>

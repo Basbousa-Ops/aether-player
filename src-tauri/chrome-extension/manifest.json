@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Aether Browser Connect",
+  "version": "1.2.0",
+  "description": "Connect your signed-in Chrome Spotify & YouTube Music (Google) accounts to Aether in 1 click.",
+  "permissions": ["cookies", "tabs", "scripting"],
+  "host_permissions": [
+    "https://music.youtube.com/*",
+    "https://*.youtube.com/*",
+    "https://open.spotify.com/*",
+    "https://*.spotify.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Aether Browser Connect"
+  }
+}

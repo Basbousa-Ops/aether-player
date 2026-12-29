@@ -135,6 +135,35 @@ export function getProxiedArtworkUrl(
   return artworkUrl;
 }
 
+/**
+ * Memory-smart artwork URL optimizer:
+ * - 'card': downsizes Google/YTM =w544-h544 -> =w226-h226-l90-rj to save ~50MB GPU texture RAM across grids/rows.
+ * - 'hero': upgrades Google/YTM =w226-h226 -> =w544-h544-l90-rj for razor-sharp Now Playing / Cinema / Playlist covers.
+ */
+export function getThumbnailUrl(
+  artworkUrl?: string | null,
+  proxyPort?: number | null,
+  size: 'card' | 'hero' = 'card'
+): string {
+  if (!artworkUrl) return '';
+  let optimized = artworkUrl;
+
+  const isGoogleThumb =
+    optimized.includes('googleusercontent.com') ||
+    optimized.includes('ggpht.com');
+
+  if (isGoogleThumb) {
+    const targetParam = size === 'hero' ? '=w544-h544-l90-rj' : '=w226-h226-l90-rj';
+    if (/=w\d+-h\d+[^&?]*/.test(optimized)) {
+      optimized = optimized.replace(/=w\d+-h\d+[^&?]*/, targetParam);
+    } else if (/=s\d+[^&?]*/.test(optimized)) {
+      optimized = optimized.replace(/=s\d+[^&?]*/, targetParam);
+    }
+  }
+
+  return getProxiedArtworkUrl(optimized, proxyPort);
+}
+
 export function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '').trim();
   if (clean.length === 3) {

@@ -57,10 +57,11 @@ export const api = {
   enrichReleaseDate: (track: Track) =>
     invoke<string | null>('enrich_release_date', { track }),
 
-  // Spotify (Normal Login + Web API Feed/Library + URL Fallback)
+  // Spotify (Normal Login + Pathfinder v2 Feed/Library/Search + URL Fallback)
   spotifyLoginWindow: () => invoke<void>('spotify_login_window'),
   spotifyHome: () => invoke<HomeSection[]>('spotify_home'),
   spotifySearch: (query: string) => invoke<Track[]>('spotify_search', { query }),
+  spotifyOpenEntity: (uri: string) => invoke<Playlist>('spotify_open_entity', { uri }),
   spotifyImportUrl: (url: string) => invoke<Playlist>('spotify_import_url', { url }),
   spotifyGetStatus: () => invoke<SpotifyAuthStatus>('spotify_get_status'),
   spotifySaveClientId: (clientId: string) =>
@@ -69,6 +70,10 @@ export const api = {
   spotifySyncLibrary: () => invoke<Playlist[]>('spotify_sync_library'),
   spotifyDisconnect: () => invoke<void>('spotify_disconnect'),
   syncAllAccounts: () => invoke<void>('sync_all_accounts'),
+
+  // Browser Connect (Chrome Existing Accounts)
+  openBrowserConnect: () => invoke<string>('open_browser_connect'),
+  openExtensionFolder: () => invoke<void>('open_extension_folder'),
 
   // Playlists & Favorites
   getPlaylists: () => invoke<Playlist[]>('get_playlists'),
@@ -105,4 +110,6 @@ export const api = {
     invoke<void>('send_miniplayer_command', { action, payload: payload ?? null }),
   updateDiscordRpc: (track: Track | null, isPlaying: boolean, positionMs: number) =>
     invoke<void>('update_discord_rpc', { track, isPlaying, positionMs }),
+  setTaskbarPlaying: (isPlaying: boolean) =>
+    invoke<void>('set_taskbar_playing', { isPlaying }),
 };

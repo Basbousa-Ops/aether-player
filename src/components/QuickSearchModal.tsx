@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  Calendar,
+  Chrome,
   Clapperboard,
   Heart,
   ListMusic,
@@ -15,15 +17,18 @@ import {
   X,
 } from 'lucide-react';
 import { api, isTauriEnv } from '../lib/tauri';
-import { formatReleaseDate, getProxiedArtworkUrl } from '../lib/format';
+import { formatReleaseDate, getThumbnailUrl } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
-import type { Track } from '../types/aether';
+import type { Track, TrackSource } from '../types/aether';
+import { FeedSourceSwitcher } from './FeedSourceSwitcher';
 
 interface PaletteItem {
   id: string;
   section: string;
   title: string;
   subtitle: string;
+  source?: TrackSource;
+  releaseDate?: string;
   artworkUrl?: string;
   icon?: React.ReactNode;
   onSelect: () => void;
@@ -45,6 +50,7 @@ export const QuickSearchModal: React.FC = () => {
   const setEqOpen = usePlayerStore((s) => s.setEqOpen);
   const toggleInterfaceTheme = usePlayerStore((s) => s.toggleInterfaceTheme);
   const toggleMiniplayer = usePlayerStore((s) => s.toggleMiniplayer);
+  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
 
   const [query, setQuery] = useState('');
   const [liveTracks, setLiveTracks] = useState<Track[]>([]);
@@ -59,7 +65,7 @@ export const QuickSearchModal: React.FC = () => {
     }
   }, [open]);
 
-  // Debounced live YouTube Music search
+  // Debounced unified search across Spotify Pathfinder + smart YouTube Music lyric search
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
@@ -69,30 +75,113 @@ export const QuickSearchModal: React.FC = () => {
       return;
     }
 
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
         const res = await api.unifiedSearch(trimmed, feedSource, 'songs');
-        setLiveTracks(res.slice(0, 6));
+        if (!cancelled) {
+          setLiveTracks(res.slice(0, 8));
+        }
       } catch {
-        setLiveTracks([]);
+        if (!cancelled) setLiveTracks([]);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    }, 280);
+    }, 260);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [query, open, feedSource]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
     const out: PaletteItem[] = [];
-
     const close = () => setQuickSearchOpen(false);
+
+    // Live Unified Tracks FIRST when typing a query so song/lyric matches are instant #1!
+    if (liveTracks.length > 0) {
+      liveTracks.forEach((t, idx) => {
+        out.push({
+          id: `live-${t.id}-${idx}`,
+          section: 'Tracks',
+          title: t.title,
+          subtitle: t.artist + (t.album ? ` · ${t.album}` : ''),
+          source: t.source,
+          releaseDate: formatReleaseDate(t.release_date),
+          artworkUrl: t.artwork_url,
+          icon: <Music className="h-4 w-4 text-white/55" />,
+          onSelect: () => {
+            void playTrack(t, liveTracks, idx);
+            close();
+          },
+        });
+      });
+    }
+
+    // Matching Liked Songs
+    if (q) {
+      favorites
+        .filter(
+          (t) =>
+            t.title.toLowerCase().includes(q) ||
+            t.artist.toLowerCase().includes(q)
+        )
+        .slice(0, 4)
+        .forEach((t) => {
+          out.push({
+            id: `fav-${t.id}`,
+            section: 'Liked Songs',
+            title: t.title,
+            subtitle: t.artist,
+            source: t.source,
+            releaseDate: formatReleaseDate(t.release_date),
+            artworkUrl: t.artwork_url,
+            icon: <Heart className="h-4 w-4 text-rose-400" />,
+            onSelect: () => {
+              void playTrack(t, favorites);
+              close();
+            },
+          });
+        });
+    }
+
+    // Matching Playlists
+    playlists
+      .filter((pl) => !q || pl.name.toLowerCase().includes(q))
+      .slice(0, q ? 3 : 4)
+      .forEach((pl) => {
+        out.push({
+          id: `pl-${pl.id}`,
+          section: 'Playlists',
+          title: pl.name,
+          subtitle: `${pl.track_count || pl.tracks.length} tracks`,
+          source: pl.source,
+          artworkUrl: pl.artwork_url || pl.tracks[0]?.artwork_url,
+          icon: <ListMusic className="h-4 w-4 text-white/55" />,
+          onSelect: () => {
+            openPlaylist(pl.id);
+            close();
+          },
+        });
+      });
 
     // Quick Commands
     const commands: PaletteItem[] = [
+      {
+        id: 'cmd-connect',
+        section: 'Commands',
+        title: 'Connect Chrome Accounts (Google & Spotify)',
+        subtitle: 'Sync your existing Chrome Spotify & YouTube Music sessions',
+        icon: <Chrome className="h-4 w-4 text-emerald-300" />,
+        onSelect: () => {
+          close();
+          openBrowserConnectModal();
+        },
+      },
       {
         id: 'cmd-lyrics',
         section: 'Commands',
@@ -168,71 +257,8 @@ export const QuickSearchModal: React.FC = () => {
           c.title.toLowerCase().includes(q) ||
           c.subtitle.toLowerCase().includes(q)
       )
-      .slice(0, q ? 3 : 6)
+      .slice(0, q ? 2 : 7)
       .forEach((c) => out.push(c));
-
-    // Matching Playlists
-    playlists
-      .filter((pl) => !q || pl.name.toLowerCase().includes(q))
-      .slice(0, 4)
-      .forEach((pl) => {
-        out.push({
-          id: `pl-${pl.id}`,
-          section: 'Playlists',
-          title: pl.name,
-          subtitle: `${pl.track_count || pl.tracks.length} tracks · ${pl.source.toUpperCase()}`,
-          artworkUrl: pl.artwork_url || pl.tracks[0]?.artwork_url,
-          icon: <ListMusic className="h-4 w-4 text-white/55" />,
-          onSelect: () => {
-            openPlaylist(pl.id);
-            close();
-          },
-        });
-      });
-
-    // Matching Liked Songs
-    if (q) {
-      favorites
-        .filter(
-          (t) =>
-            t.title.toLowerCase().includes(q) ||
-            t.artist.toLowerCase().includes(q)
-        )
-        .slice(0, 4)
-        .forEach((t) => {
-          const rel = formatReleaseDate(t.release_date);
-          out.push({
-            id: `fav-${t.id}`,
-            section: 'Liked Songs',
-            title: t.title,
-            subtitle: `${t.artist}${rel ? ` · ${rel}` : ''}`,
-            artworkUrl: t.artwork_url,
-            icon: <Heart className="h-4 w-4 text-rose-400" />,
-            onSelect: () => {
-              void playTrack(t, favorites);
-              close();
-            },
-          });
-        });
-    }
-
-    // Live Unified Tracks
-    liveTracks.forEach((t, idx) => {
-      const rel = formatReleaseDate(t.release_date);
-      const srcLabel = t.source === 'spotify' ? 'Spotify' : 'YT Music';
-      out.push({
-        id: `live-${t.id}-${idx}`,
-        section: 'Tracks',
-        title: t.title,
-        subtitle: `${t.artist} · ${srcLabel}${rel ? ` · ${rel}` : ''}`,
-        artworkUrl: t.artwork_url,
-        icon: <Music className="h-4 w-4 text-white/55" />,
-        onSelect: () => {
-          void playTrack(t, liveTracks, idx);
-          close();
-        },
-      });
-    });
 
     return out;
   }, [
@@ -247,6 +273,7 @@ export const QuickSearchModal: React.FC = () => {
     toggleMiniplayer,
     setEqOpen,
     toggleInterfaceTheme,
+    openBrowserConnectModal,
     openPlaylist,
     playTrack,
   ]);
@@ -276,12 +303,12 @@ export const QuickSearchModal: React.FC = () => {
   return (
     <div
       onClick={() => setQuickSearchOpen(false)}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 pt-[11vh] px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 pt-[9vh] px-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
-        className="glass-modal w-full max-w-xl overflow-hidden rounded-3xl animate-fade-up"
+        className="glass-modal w-full max-w-2xl overflow-hidden rounded-3xl animate-fade-up"
       >
         {/* Spotlight Input */}
         <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3.5">
@@ -290,7 +317,7 @@ export const QuickSearchModal: React.FC = () => {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search tracks, playlists, liked songs, or commands…"
+            placeholder="Search songs, lyrics, artists, playlists, or commands…"
             autoFocus
             className="w-full bg-transparent text-[15px] text-white placeholder:text-white/40 focus:outline-none"
           />
@@ -306,17 +333,25 @@ export const QuickSearchModal: React.FC = () => {
           </button>
         </div>
 
+        {/* Mini Source Filter Bar inside Spotlight */}
+        <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-black/20 px-4 py-2">
+          <span className="text-[11px] font-medium text-white/50">
+            Search source:
+          </span>
+          <FeedSourceSwitcher size="sm" />
+        </div>
+
         {/* Results */}
-        <div className="aether-scroll max-h-[420px] overflow-y-auto p-2 space-y-1">
+        <div className="aether-scroll max-h-[430px] overflow-y-auto p-2 space-y-1">
           {items.length === 0 ? (
             <div className="py-12 text-center text-xs text-white/45">
-              No matches found.
+              {loading ? 'Searching Spotify & YouTube Music…' : 'No matches found.'}
             </div>
           ) : (
             items.map((item, idx) => {
               const prevSection = idx > 0 ? items[idx - 1].section : null;
               const showHeading = item.section !== prevSection;
-              const art = getProxiedArtworkUrl(item.artworkUrl, proxyPort);
+              const art = getThumbnailUrl(item.artworkUrl, proxyPort, 'card');
               const isSelected = idx === selectedIdx;
 
               return (
@@ -332,27 +367,49 @@ export const QuickSearchModal: React.FC = () => {
                     onClick={item.onSelect}
                     className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2 text-left transition-colors ${
                       isSelected
-                        ? 'bg-white/[0.13] text-white'
+                        ? 'bg-white/[0.14] text-white'
                         : 'text-white/80 hover:bg-white/[0.07]'
                     }`}
                   >
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-white/[0.06]">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-white/[0.06]">
                       {art ? (
                         <img
                           src={art}
                           alt={item.title}
                           className="h-full w-full object-cover"
+                          loading="lazy"
+                          decoding="async"
                         />
                       ) : (
                         item.icon
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-white">
-                        {item.title}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="truncate text-sm font-semibold text-white">
+                          {item.title}
+                        </span>
+                        {item.source === 'spotify' && (
+                          <span className="shrink-0 rounded-full border border-emerald-400/35 bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-300">
+                            Spotify
+                          </span>
+                        )}
+                        {item.source === 'ytm' && (
+                          <span className="shrink-0 rounded-full border border-rose-400/35 bg-rose-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-rose-300">
+                            YT Music
+                          </span>
+                        )}
                       </div>
-                      <div className="truncate text-xs text-white/50">
-                        {item.subtitle}
+                      <div className="flex items-center gap-2 mt-0.5 min-w-0">
+                        <span className="truncate text-xs text-white/55">
+                          {item.subtitle}
+                        </span>
+                        {item.releaseDate && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-white/70">
+                            <Calendar className="h-2.5 w-2.5 text-[var(--aether-secondary)]" />
+                            {item.releaseDate}
+                          </span>
+                        )}
                       </div>
                     </div>
                     {isSelected && (
@@ -367,7 +424,7 @@ export const QuickSearchModal: React.FC = () => {
 
         {/* Footer Hints */}
         <div className="flex items-center justify-between border-t border-white/[0.08] bg-black/25 px-4 py-2 text-[10.5px] text-white/45">
-          <span>↑↓ Navigate · Enter Select</span>
+          <span>↑↓ Navigate · Enter Play / Select</span>
           <span>Esc Close</span>
         </div>
       </div>

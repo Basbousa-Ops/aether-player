@@ -325,6 +325,53 @@ async fn ytm_post(
         .map_err(|e| format!("YTM {endpoint} JSON decode failed: {e}"))
 }
 
+pub async fn ytm_save_browser_session(
+    db: &Database,
+    http: &Client,
+    cookies: String,
+    sapisid: String,
+) -> Result<YtmAuthStatus, String> {
+    let cookies = cookies.trim().to_string();
+    let sapisid = sapisid.trim().to_string();
+    if cookies.is_empty() || sapisid.is_empty() {
+        return Err("Missing YTM cookies or SAPISID".to_string());
+    }
+
+    let auth = YtmAuth {
+        cookies: cookies.clone(),
+        sapisid: sapisid.clone(),
+    };
+
+    let _ = db.set_setting(KEY_YTM_COOKIES, &cookies);
+    let _ = db.set_setting(KEY_YTM_SAPISID, &sapisid);
+
+    let (account_name, handle, avatar_url) = fetch_ytm_account_info(http, &auth).await;
+    let _ = db.set_setting(KEY_YTM_ACCOUNT_NAME, &account_name);
+    if let Some(ref h) = handle {
+        let _ = db.set_setting(KEY_YTM_HANDLE, h);
+    } else {
+        let _ = db.delete_setting(KEY_YTM_HANDLE);
+    }
+    if let Some(ref av) = avatar_url {
+        let _ = db.set_setting(KEY_YTM_AVATAR_URL, av);
+    } else {
+        let _ = db.delete_setting(KEY_YTM_AVATAR_URL);
+    }
+
+    tracing::info!(
+        "[YTM] Browser Connect saved Google session as '{}' (handle={:?})",
+        account_name,
+        handle
+    );
+
+    Ok(YtmAuthStatus {
+        connected: true,
+        account_name: Some(account_name),
+        handle,
+        avatar_url,
+    })
+}
+
 pub fn upscale_thumbnail(url: &str) -> String {
     if url.is_empty() {
         return String::new();
@@ -332,7 +379,7 @@ pub fn upscale_thumbnail(url: &str) -> String {
     if url.contains("googleusercontent.com") || url.contains("ggpht.com") {
         if GOOGLE_THUMB_RE.is_match(url) {
             return GOOGLE_THUMB_RE
-                .replace(url, "=w544-h544-l90-rj")
+                .replace(url, "=w256-h256-l85-rj")
                 .to_string();
         }
     }
@@ -738,6 +785,7 @@ fn extract_sections_from_contents(contents: &[Value]) -> Vec<HomeSection> {
                     },
                     source: "ytm".to_string(),
                     items,
+                    cards: Vec::new(),
                 });
             }
         } else if let Some(shelf) = sec.get("musicShelfRenderer") {
@@ -770,6 +818,7 @@ fn extract_sections_from_contents(contents: &[Value]) -> Vec<HomeSection> {
                     },
                     source: "ytm".to_string(),
                     items,
+                    cards: Vec::new(),
                 });
             }
         }
@@ -1020,8 +1069,165 @@ pub async fn ytm_search(
         }
     }
 
+    let has_direct_match = {
+        let q_words: Vec<String> = trimmed
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() >= 3)
+            .map(|w| w.to_string())
+            .collect();
+        if q_words.is_empty() {
+            true
+        } else {
+            tracks.iter().take(3).any(|t| {
+                let hay = format!("{} {}", t.title, t.artist).to_ascii_lowercase();
+                let hits = q_words.iter().filter(|w| hay.contains(w.as_str())).count();
+                hits >= q_words.len().min(2)
+            })
+        }
+    };
+
+    if tracks.len() < 3 || !has_direct_match {
+        if let Ok(web_tracks) = youtube_web_search_fallback(http, trimmed).await {
+            if !web_tracks.is_empty() {
+                tracing::info!(
+                    "[YTM] YouTube WEB fallback for '{}' returned {} tracks (merging)",
+                    trimmed,
+                    web_tracks.len()
+                );
+                let mut merged = Vec::with_capacity(web_tracks.len() + tracks.len());
+                if !has_direct_match {
+                    for wt in web_tracks {
+                        if seen.insert(wt.id.clone()) {
+                            merged.push(wt);
+                        }
+                    }
+                    merged.extend(tracks);
+                    tracks = merged;
+                } else {
+                    for wt in web_tracks {
+                        if seen.insert(wt.id.clone()) {
+                            tracks.push(wt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     tracing::info!("[YTM] Search '{}' returned {} tracks", trimmed, tracks.len());
     Ok(tracks)
+}
+
+async fn youtube_web_search_fallback(http: &Client, query: &str) -> Result<Vec<Track>, String> {
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20250101.00.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "query": query
+    });
+
+    let resp = http
+        .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("User-Agent", YTM_USER_AGENT)
+        .header("Origin", "https://www.youtube.com")
+        .header("Referer", "https://www.youtube.com/")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("YouTube WEB search failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("YouTube WEB search HTTP {}", resp.status()));
+    }
+
+    let data: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("YouTube WEB search JSON decode failed: {e}"))?;
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    let sections = data
+        .pointer("/contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents")
+        .and_then(|v| v.as_array());
+
+    if let Some(secs) = sections {
+        for sec in secs {
+            let Some(items) = sec
+                .pointer("/itemSectionRenderer/contents")
+                .and_then(|v| v.as_array())
+            else {
+                continue;
+            };
+            for entry in items {
+                let Some(vr) = entry.get("videoRenderer") else {
+                    continue;
+                };
+                let Some(vid) = vr.get("videoId").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if vid.is_empty() || !seen.insert(vid.to_string()) {
+                    continue;
+                }
+                let title = runs_text(vr.get("title"));
+                if title.is_empty() {
+                    continue;
+                }
+                let artist = {
+                    let a = runs_text(vr.get("ownerText"));
+                    if a.is_empty() {
+                        runs_text(vr.get("longBylineText"))
+                    } else {
+                        a
+                    }
+                };
+                let duration_text = vr
+                    .pointer("/lengthText/simpleText")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let duration_ms = parse_duration_ms(duration_text).unwrap_or(0);
+                // Skip livestreams or huge 1h+ compilations
+                if duration_ms == 0 || duration_ms > 15 * 60 * 1000 {
+                    continue;
+                }
+                let artwork_url = best_thumbnail(vr.pointer("/thumbnail/thumbnails"));
+                out.push(Track {
+                    id: format!("ytm:{vid}"),
+                    source: "ytm".to_string(),
+                    title,
+                    artist: if artist.is_empty() {
+                        "Unknown Artist".to_string()
+                    } else {
+                        artist
+                    },
+                    album: String::new(),
+                    album_id: None,
+                    duration_ms,
+                    artwork_url,
+                    release_date: None,
+                    ytm_video_id: Some(vid.to_string()),
+                    spotify_id: None,
+                    is_explicit: false,
+                    play_count_text: None,
+                });
+                if out.len() >= 10 {
+                    break;
+                }
+            }
+            if out.len() >= 10 {
+                break;
+            }
+        }
+    }
+
+    Ok(out)
 }
 
 fn parse_panel_video_renderer(item: &Value) -> Option<Track> {

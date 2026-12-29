@@ -81,6 +81,9 @@ interface PlayerStoreState {
   toastType: ToastType;
   miniplayerOpen: boolean;
   isImporting: boolean;
+  openingEntityUri: string | null;
+  browserConnectOpen: boolean;
+  extensionPath: string | null;
 
   // Actions
   init: () => Promise<void>;
@@ -96,6 +99,11 @@ interface PlayerStoreState {
   loginSpotify: () => Promise<void>;
   disconnectSpotify: () => Promise<void>;
   syncAllAccounts: (silent?: boolean) => Promise<void>;
+  openSpotifyEntity: (uri: string) => Promise<Playlist | null>;
+  openBrowserConnectModal: () => void;
+  closeBrowserConnectModal: () => void;
+  launchBrowserConnect: () => Promise<string | null>;
+  openExtensionFolder: () => Promise<void>;
 
   playTrack: (track: Track, newQueue?: Track[], startIndex?: number) => Promise<void>;
   playQueueIndex: (index: number) => Promise<void>;
@@ -284,6 +292,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   toastType: 'info',
   miniplayerOpen: false,
   isImporting: false,
+  openingEntityUri: null,
+  browserConnectOpen: false,
+  extensionPath: null,
 
   init: async () => {
     if (get().initialized) return;
@@ -377,6 +388,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         if (e.key === 'Escape') {
           const st = get();
           if (st.quickSearchOpen) set({ quickSearchOpen: false });
+          else if (st.browserConnectOpen) set({ browserConnectOpen: false });
           else if (st.swapSourceTrack) set({ swapSourceTrack: null });
           else if (st.eqOpen) set({ eqOpen: false });
           else if (st.queueOpen) set({ queueOpen: false });
@@ -745,6 +757,67 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       }
     } finally {
       set({ isSyncingAccounts: false });
+    }
+  },
+
+  openSpotifyEntity: async (uri) => {
+    if (!isTauriEnv() || !uri) return null;
+    set({ openingEntityUri: uri });
+    get().showToast('Opening Spotify mix…', 'info');
+    try {
+      const pl = await api.spotifyOpenEntity(uri);
+      await get().refreshLibrary();
+      set({
+        openingEntityUri: null,
+        activeView: 'playlist',
+        selectedPlaylistId: pl.id,
+      });
+      get().showToast(`Opened "${pl.name}" (${pl.tracks.length} tracks)`, 'success');
+      return pl;
+    } catch (err) {
+      set({ openingEntityUri: null });
+      get().showToast(
+        `Could not open Spotify mix: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+      return null;
+    }
+  },
+
+  openBrowserConnectModal: () => set({ browserConnectOpen: true }),
+  closeBrowserConnectModal: () => set({ browserConnectOpen: false }),
+
+  launchBrowserConnect: async () => {
+    if (!isTauriEnv()) return null;
+    try {
+      const extPath = await api.openBrowserConnect();
+      if (extPath) {
+        set({ extensionPath: extPath });
+      }
+      get().showToast(
+        'Opened Chrome Connect page — connect your existing Google & Spotify accounts!',
+        'info'
+      );
+      return extPath || null;
+    } catch (err) {
+      get().showToast(
+        `Could not open Chrome Connect: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+      return null;
+    }
+  },
+
+  openExtensionFolder: async () => {
+    if (!isTauriEnv()) return;
+    try {
+      await api.openExtensionFolder();
+      get().showToast('Opened Aether Chrome extension folder', 'info');
+    } catch (err) {
+      get().showToast(
+        `Could not open extension folder: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
     }
   },
 

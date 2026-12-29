@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
+  Chrome,
   Heart,
   Home,
   Library,
@@ -11,7 +12,7 @@ import {
   Search,
   Settings,
 } from 'lucide-react';
-import { getProxiedArtworkUrl } from '../lib/format';
+import { getThumbnailUrl } from '../lib/format';
 import { usePlayerStore, type ActiveView } from '../store/playerStore';
 
 export const Sidebar: React.FC = () => {
@@ -29,8 +30,7 @@ export const Sidebar: React.FC = () => {
   const ytmStatus = usePlayerStore((s) => s.ytmStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
 
-  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
-  const loginYtm = usePlayerStore((s) => s.loginYtm);
+  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
 
@@ -159,20 +159,33 @@ export const Sidebar: React.FC = () => {
             <span className="text-[10px] font-bold uppercase tracking-widest text-white/45">
               Accounts
             </span>
-            {anyConnected && (
-              <button
-                type="button"
-                disabled={isSyncingAccounts}
-                onClick={() => void syncAllAccounts()}
-                title="Sync Spotify & YouTube Music libraries"
-                className="flex items-center gap-1 rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] font-semibold text-white/75 hover:bg-white/15 hover:text-white transition-colors disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-2.5 w-2.5 ${isSyncingAccounts ? 'animate-spin' : ''}`}
-                />
-                <span>Sync</span>
-              </button>
-            )}
+            <div className="flex items-center gap-1">
+              {(!spotifyStatus?.connected || !ytmStatus?.connected) && (
+                <button
+                  type="button"
+                  onClick={openBrowserConnectModal}
+                  title="Connect via Google Chrome"
+                  className="flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold text-white/80 hover:bg-white/15 hover:text-white transition-colors"
+                >
+                  <Chrome className="h-2.5 w-2.5 text-[var(--aether-secondary)]" />
+                  <span>Chrome</span>
+                </button>
+              )}
+              {anyConnected && (
+                <button
+                  type="button"
+                  disabled={isSyncingAccounts}
+                  onClick={() => void syncAllAccounts()}
+                  title="Sync Spotify & YouTube Music libraries"
+                  className="flex items-center gap-1 rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] font-semibold text-white/75 hover:bg-white/15 hover:text-white transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-2.5 w-2.5 ${isSyncingAccounts ? 'animate-spin' : ''}`}
+                  />
+                  <span>Sync</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Spotify Account Row */}
@@ -198,7 +211,7 @@ export const Sidebar: React.FC = () => {
             ) : (
               <button
                 type="button"
-                onClick={() => void loginSpotify()}
+                onClick={openBrowserConnectModal}
                 className="shrink-0 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/30 hover:text-white transition-colors"
               >
                 Sign in
@@ -229,7 +242,7 @@ export const Sidebar: React.FC = () => {
             ) : (
               <button
                 type="button"
-                onClick={() => void loginYtm()}
+                onClick={openBrowserConnectModal}
                 className="shrink-0 rounded-full border border-rose-400/35 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/30 hover:text-white transition-colors"
               >
                 Sign in
@@ -316,9 +329,10 @@ export const Sidebar: React.FC = () => {
             filteredPlaylists.map((pl) => {
               const isSelected =
                 activeView === 'playlist' && selectedPlaylistId === pl.id;
-              const art = getProxiedArtworkUrl(
+              const art = getThumbnailUrl(
                 pl.artwork_url || pl.tracks[0]?.artwork_url,
-                proxyPort
+                proxyPort,
+                'card'
               );
               return (
                 <button
@@ -338,6 +352,7 @@ export const Sidebar: React.FC = () => {
                         alt={pl.name}
                         className="h-full w-full object-cover"
                         loading="lazy"
+                        decoding="async"
                       />
                     ) : (
                       <ListMusic className="h-3.5 w-3.5 text-white/40" />

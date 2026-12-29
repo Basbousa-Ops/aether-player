@@ -14,7 +14,7 @@ import {
 import {
   formatDurationLong,
   formatReleaseDate,
-  getProxiedArtworkUrl,
+  getThumbnailUrl,
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 
@@ -120,7 +120,7 @@ export const StatsView: React.FC = () => {
               {stats && stats.top_tracks.length > 0 ? (
                 <div className="space-y-3">
                   {stats.top_tracks.map((item, idx) => {
-                    const art = getProxiedArtworkUrl(item.artwork_url, proxyPort);
+                    const art = getThumbnailUrl(item.artwork_url, proxyPort, 'card');
                     const pct = Math.max(8, (item.play_count / maxTrackPlays) * 100);
                     return (
                       <div key={`${item.name}-${idx}`} className="space-y-1.5">
@@ -134,6 +134,8 @@ export const StatsView: React.FC = () => {
                                 src={art}
                                 alt={item.name}
                                 className="h-full w-full object-cover"
+                                loading="lazy"
+                                decoding="async"
                               />
                             ) : (
                               <div className="flex h-full w-full items-center justify-center">
@@ -185,7 +187,7 @@ export const StatsView: React.FC = () => {
               {stats && stats.top_artists.length > 0 ? (
                 <div className="space-y-3">
                   {stats.top_artists.map((artist, idx) => {
-                    const art = getProxiedArtworkUrl(artist.artwork_url, proxyPort);
+                    const art = getThumbnailUrl(artist.artwork_url, proxyPort, 'card');
                     const pct = Math.max(8, (artist.play_count / maxArtistPlays) * 100);
                     return (
                       <div key={`${artist.name}-${idx}`} className="space-y-1.5">
@@ -199,6 +201,8 @@ export const StatsView: React.FC = () => {
                                 src={art}
                                 alt={artist.name}
                                 className="h-full w-full object-cover"
+                                loading="lazy"
+                                decoding="async"
                               />
                             ) : (
                               <div className="flex h-full w-full items-center justify-center">
@@ -246,7 +250,7 @@ export const StatsView: React.FC = () => {
               <h2 className="text-base font-bold text-white">Recent Listening History</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {stats.recent_plays.map((track, idx) => {
-                  const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
+                  const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
                   const rel = formatReleaseDate(track.release_date);
                   return (
                     <button
@@ -261,6 +265,8 @@ export const StatsView: React.FC = () => {
                             src={art}
                             alt={track.title}
                             className="h-full w-full object-cover"
+                            loading="lazy"
+                            decoding="async"
                           />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center">

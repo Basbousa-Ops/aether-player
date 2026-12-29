@@ -26,7 +26,7 @@ import { audioEngine } from '../lib/audioEngine';
 import {
   extractReleaseYear,
   formatReleaseDate,
-  getProxiedArtworkUrl,
+  getThumbnailUrl,
   hexToRgb,
   isRtlText,
 } from '../lib/format';
@@ -397,7 +397,7 @@ export const CinemaMode: React.FC = () => {
 
   if (!cinemaOpen || !currentTrack) return null;
 
-  const artUrl = getProxiedArtworkUrl(currentTrack.artwork_url, proxyPort);
+  const artUrl = getThumbnailUrl(currentTrack.artwork_url, proxyPort, 'hero');
   const releaseLabel = formatReleaseDate(currentTrack.release_date);
   const releaseYear = extractReleaseYear(currentTrack.release_date) || 'NOW';
   const isFav = favorites.some((f) => f.id === currentTrack.id);

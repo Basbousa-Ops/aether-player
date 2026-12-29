@@ -76,11 +76,25 @@ pub struct Playlist {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeCard {
+    pub id: String,
+    pub kind: String,   // "track" | "playlist" | "album"
+    pub source: String, // "ytm" | "spotify"
+    pub title: String,
+    pub subtitle: String,
+    pub artwork_url: String,
+    pub uri: String,
+    pub track: Option<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomeSection {
     pub title: String,
     #[serde(default = "default_ytm_source")]
     pub source: String, // "ytm" | "spotify"
     pub items: Vec<Track>,
+    #[serde(default)]
+    pub cards: Vec<HomeCard>,
 }
 
 fn default_ytm_source() -> String {

@@ -8,7 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, isTauriEnv } from '../lib/tauri';
-import { formatTime, getProxiedArtworkUrl } from '../lib/format';
+import { formatTime, getThumbnailUrl } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../types/aether';
 
@@ -168,7 +168,7 @@ export const SwapSourceModal: React.FC = () => {
             </div>
           ) : (
             candidates.map((cand, idx) => {
-              const art = getProxiedArtworkUrl(cand.artwork_url, proxyPort);
+              const art = getThumbnailUrl(cand.artwork_url, proxyPort, 'card');
               const isCurrentOverride =
                 track.ytm_video_id &&
                 (cand.ytm_video_id === track.ytm_video_id ||
@@ -190,6 +190,8 @@ export const SwapSourceModal: React.FC = () => {
                         src={art}
                         alt={cand.title}
                         className="h-full w-full object-cover"
+                        loading="lazy"
+                        decoding="async"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center">

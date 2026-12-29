@@ -23,7 +23,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { formatReleaseDate, getProxiedArtworkUrl } from '../lib/format';
+import { formatReleaseDate, getThumbnailUrl } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import { LoopySeekbar } from './LoopySeekbar';
 
@@ -82,7 +82,7 @@ export const PlayerBar: React.FC = () => {
   }, [sleepTimerEndsAt]);
 
   const isFav = currentTrack ? favorites.some((f) => f.id === currentTrack.id) : false;
-  const artUrl = getProxiedArtworkUrl(currentTrack?.artwork_url, proxyPort);
+  const artUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'card');
   const releaseLabel = formatReleaseDate(currentTrack?.release_date);
 
   const sourceBadge =

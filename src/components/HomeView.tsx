@@ -1,7 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
   Calendar,
+  Chrome,
   Clock,
+  Disc3,
+  ListMusic,
+  Loader2,
   LogIn,
   Music,
   Play,
@@ -11,11 +15,11 @@ import {
 } from 'lucide-react';
 import {
   formatReleaseDate,
-  getProxiedArtworkUrl,
+  getThumbnailUrl,
   getTimeGreeting,
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
-import type { Track } from '../types/aether';
+import type { HomeCard, Track } from '../types/aether';
 import { FeedSourceSwitcher } from './FeedSourceSwitcher';
 
 export const HomeView: React.FC = () => {
@@ -30,11 +34,12 @@ export const HomeView: React.FC = () => {
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
   const ytmStatus = usePlayerStore((s) => s.ytmStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
+  const openingEntityUri = usePlayerStore((s) => s.openingEntityUri);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const refreshHome = usePlayerStore((s) => s.refreshHome);
-  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
-  const loginYtm = usePlayerStore((s) => s.loginYtm);
+  const openSpotifyEntity = usePlayerStore((s) => s.openSpotifyEntity);
+  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
 
   const [ytmBannerDismissed, setYtmBannerDismissed] = useState(false);
@@ -48,6 +53,7 @@ export const HomeView: React.FC = () => {
 
   const firstName = displayName ? displayName.trim().split(/\s+/)[0] : null;
   const anyConnected = Boolean(spotifyStatus?.connected || ytmStatus?.connected);
+  const bothConnected = Boolean(spotifyStatus?.connected && ytmStatus?.connected);
 
   const recentTracks = useMemo<Track[]>(() => {
     const base =
@@ -66,12 +72,38 @@ export const HomeView: React.FC = () => {
     return homeSections.filter((s) => s.source === feedSource);
   }, [homeSections, feedSource]);
 
+  const handleCardClick = (card: HomeCard, sectionCards: HomeCard[]) => {
+    if (card.kind === 'track') {
+      if (card.track) {
+        const trackQueue = sectionCards
+          .map((c) => c.track)
+          .filter((t): t is Track => Boolean(t));
+        const idx = trackQueue.findIndex((t) => t.id === card.track!.id);
+        void playTrack(
+          card.track,
+          trackQueue.length > 0 ? trackQueue : [card.track],
+          idx >= 0 ? idx : 0
+        );
+        return;
+      }
+      if (card.uri) {
+        void openSpotifyEntity(card.uri);
+      }
+      return;
+    }
+
+    // Playlist / Mix / Radio / Album card -> open via spotifyOpenEntity
+    if (card.uri) {
+      void openSpotifyEntity(card.uri);
+    }
+  };
+
   return (
     <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-7">
       {/* Consumer-Grade Personalized Home Header */}
       <section className="glass-panel relative overflow-hidden rounded-3xl p-6 sm:p-7">
         <div
-          className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full opacity-30"
+          className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full opacity-35"
           style={{
             background:
               'radial-gradient(circle, var(--aether-accent), var(--aether-secondary), transparent 70%)',
@@ -81,16 +113,26 @@ export const HomeView: React.FC = () => {
         <div className="relative z-10 flex flex-col gap-5">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="space-y-1">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-semibold text-white/80">
-                <Sparkles className="h-3 w-3 text-[var(--aether-secondary)]" />
-                <span>
-                  {feedSource === 'mixed'
-                    ? 'Unified Spotify & YouTube Music Feed'
-                    : feedSource === 'spotify'
-                      ? 'Spotify Personalized Feed'
-                      : 'YouTube Music Personalized Feed'}
-                </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-white/14 bg-white/[0.07] px-2.5 py-0.5 text-[11px] font-semibold text-white/85">
+                  <Sparkles className="h-3 w-3 text-[var(--aether-secondary)]" />
+                  <span>
+                    {feedSource === 'mixed'
+                      ? 'Unified Spotify & YouTube Music Feed'
+                      : feedSource === 'spotify'
+                        ? 'Spotify Personalized Feed'
+                        : 'YouTube Music Personalized Feed'}
+                  </span>
+                </div>
+
+                {isSyncingAccounts && (
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200 animate-pulse">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span>Syncing your Spotify library…</span>
+                  </div>
+                )}
               </div>
+
               <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
                 {getTimeGreeting()}
                 {firstName ? `, ${firstName}` : ''}
@@ -112,16 +154,26 @@ export const HomeView: React.FC = () => {
             </div>
           </div>
 
-          {/* 1-Click Account Sign-In & Sync Action Strip */}
+          {/* 1-Click Chrome Browser Connect & Account Strip */}
           <div className="flex flex-wrap items-center gap-2.5">
+            {!bothConnected && (
+              <button
+                type="button"
+                onClick={openBrowserConnectModal}
+                className="accent-glow-btn flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white"
+              >
+                <Chrome className="h-3.5 w-3.5" />
+                <span>Connect with Browser (Chrome)</span>
+              </button>
+            )}
+
             {!spotifyStatus?.connected && (
               <button
                 type="button"
-                onClick={() => void loginSpotify()}
-                className="flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/35 hover:text-white transition-all shadow-[0_0_20px_-6px_rgba(16,185,129,0.5)]"
+                onClick={openBrowserConnectModal}
+                className="flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-500/18 px-3.5 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/32 hover:text-white transition-all"
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]" />
-                <LogIn className="h-3.5 w-3.5" />
                 <span>Sign in with Spotify</span>
               </button>
             )}
@@ -129,11 +181,10 @@ export const HomeView: React.FC = () => {
             {!ytmStatus?.connected && (
               <button
                 type="button"
-                onClick={() => void loginYtm()}
-                className="flex items-center gap-2 rounded-full border border-rose-400/40 bg-rose-500/20 px-4 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/35 hover:text-white transition-all shadow-[0_0_20px_-6px_rgba(244,63,94,0.5)]"
+                onClick={openBrowserConnectModal}
+                className="flex items-center gap-2 rounded-full border border-rose-400/40 bg-rose-500/18 px-3.5 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/32 hover:text-white transition-all"
               >
                 <span className="h-2 w-2 rounded-full bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.95)]" />
-                <LogIn className="h-3.5 w-3.5" />
                 <span>Sign in with Google</span>
               </button>
             )}
@@ -168,16 +219,16 @@ export const HomeView: React.FC = () => {
               Sign in to load your Spotify world
             </h2>
             <p className="text-xs text-white/60 leading-relaxed">
-              Connect your Spotify account in 1 click to pull your Recently Played, On Repeat, Liked Songs, and personal playlists — streamed ad-free with Spicy Lyrics.
+              Connect via Chrome in 1 click to pull your Daily Mixes, Made For You, Discover Weekly, Radios, Liked Songs, and Playlists — streamed ad-free with Spicy Lyrics.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => void loginSpotify()}
+            onClick={openBrowserConnectModal}
             className="inline-flex items-center gap-2 rounded-full border border-emerald-300/50 bg-emerald-500 px-6 py-2.5 text-xs font-extrabold text-black hover:bg-emerald-400 transition-all shadow-[0_8px_24px_-6px_rgba(16,185,129,0.7)]"
           >
             <LogIn className="h-4 w-4" />
-            <span>Sign in with Spotify</span>
+            <span>Connect Spotify via Chrome</span>
           </button>
         </section>
       )}
@@ -188,16 +239,16 @@ export const HomeView: React.FC = () => {
           <div className="flex items-center gap-3 min-w-0">
             <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.95)]" />
             <div className="text-xs text-white/75">
-              <strong className="text-white">Personalize YouTube Music:</strong> Sign in with Google to load your Quick Picks, Supermix, Liked Songs & Playlists.
+              <strong className="text-white">Personalize YouTube Music:</strong> Connect your existing Chrome Google account to load your Quick Picks, Supermix, Liked Songs & Playlists.
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => void loginYtm()}
+              onClick={openBrowserConnectModal}
               className="rounded-full border border-rose-400/45 bg-rose-500/25 px-3.5 py-1.5 text-xs font-bold text-rose-100 hover:bg-rose-500/40 hover:text-white transition-colors"
             >
-              Sign in with Google
+              Connect Google
             </button>
             <button
               type="button"
@@ -223,7 +274,7 @@ export const HomeView: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
             {recentTracks.map((track, idx) => {
-              const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
+              const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
               const isCurrent = currentTrack?.id === track.id;
               const rel = formatReleaseDate(track.release_date);
               return (
@@ -232,7 +283,7 @@ export const HomeView: React.FC = () => {
                   type="button"
                   onClick={() => void playTrack(track, recentTracks, idx)}
                   className={`glass-card group flex items-center gap-3 rounded-2xl p-2.5 text-left ${
-                    isCurrent ? 'border-white/30 bg-white/[0.11]' : ''
+                    isCurrent ? 'border-white/30 bg-white/[0.14]' : ''
                   }`}
                 >
                   <div className="relative h-13 w-13 shrink-0 overflow-hidden rounded-xl bg-white/[0.06]">
@@ -242,6 +293,7 @@ export const HomeView: React.FC = () => {
                         alt={track.title}
                         className="h-full w-full object-cover"
                         loading="lazy"
+                        decoding="async"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center">
@@ -287,7 +339,7 @@ export const HomeView: React.FC = () => {
         </section>
       )}
 
-      {/* Personalized Shelves (Mixed / Spotify / YT Music) */}
+      {/* Personalized Shelves (Both `section.cards` for Spotify Mixes/Albums/Radios AND `section.items`) */}
       {homeLoading && visibleSections.length === 0 ? (
         <div className="space-y-6">
           {[0, 1].map((row) => (
@@ -308,8 +360,15 @@ export const HomeView: React.FC = () => {
       ) : visibleSections.length > 0 ? (
         visibleSections.map((section, sIdx) => {
           const isSpotifyShelf = section.source === 'spotify';
+          const hasCards = Boolean(section.cards && section.cards.length > 0);
+          const hasItems = Boolean(section.items && section.items.length > 0);
+          if (!hasCards && !hasItems) return null;
+
           return (
-            <section key={`${section.source}-${section.title}-${sIdx}`} className="space-y-3.5">
+            <section
+              key={`${section.source}-${section.title}-${sIdx}`}
+              className="space-y-3.5"
+            >
               <div className="flex items-center gap-2.5">
                 <h2 className="text-xl font-bold tracking-tight text-white">
                   {section.title}
@@ -330,61 +389,167 @@ export const HomeView: React.FC = () => {
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-                {section.items.map((track, tIdx) => {
-                  const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
-                  const isCurrent = currentTrack?.id === track.id;
-                  const rel = formatReleaseDate(track.release_date);
-                  return (
-                    <div
-                      key={`${track.id}-${tIdx}`}
-                      onClick={() => void playTrack(track, section.items, tIdx)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          void playTrack(track, section.items, tIdx);
-                        }
-                      }}
-                      className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-all hover:-translate-y-1 ${
-                        isCurrent ? 'border-white/30 bg-white/[0.11]' : ''
-                      }`}
-                    >
-                      <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.08]">
-                        {art ? (
-                          <img
-                            src={art}
-                            alt={track.title}
-                            className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                            loading="lazy"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center">
-                            <Music className="h-9 w-9 text-white/25" />
+              {/* Render Rich Entity Cards (Daily Mixes, Discover Weekly, Albums, Radios, Tracks) */}
+              {hasCards && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                  {section.cards!.map((card, cIdx) => {
+                    const art = getThumbnailUrl(card.artwork_url, proxyPort, 'card');
+                    const isOpening = openingEntityUri === card.uri;
+                    const isCurrent =
+                      card.kind === 'track' &&
+                      card.track &&
+                      currentTrack?.id === card.track.id;
+                    const rel =
+                      card.kind === 'track' && card.track
+                        ? formatReleaseDate(card.track.release_date)
+                        : '';
+                    const isEntity =
+                      card.kind === 'playlist' || card.kind === 'album';
+
+                    return (
+                      <div
+                        key={`${card.id}-${cIdx}`}
+                        onClick={() => handleCardClick(card, section.cards!)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleCardClick(card, section.cards!);
+                          }
+                        }}
+                        className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-all hover:-translate-y-1 ${
+                          isCurrent ? 'border-white/30 bg-white/[0.14]' : ''
+                        }`}
+                      >
+                        <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.09]">
+                          {art ? (
+                            <img
+                              src={art}
+                              alt={card.title}
+                              className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center">
+                              {card.kind === 'album' ? (
+                                <Disc3 className="h-9 w-9 text-white/25" />
+                              ) : card.kind === 'playlist' ? (
+                                <ListMusic className="h-9 w-9 text-white/25" />
+                              ) : (
+                                <Music className="h-9 w-9 text-white/25" />
+                              )}
+                            </div>
+                          )}
+
+                          {/* Subtle Kind Pill Badge for Mix/Playlist/Album */}
+                          {isEntity && (
+                            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/60 px-2 py-0.5 text-[9.5px] font-bold text-white/90 backdrop-blur-md">
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  card.source === 'spotify'
+                                    ? 'bg-emerald-400'
+                                    : 'bg-rose-400'
+                                }`}
+                              />
+                              {card.kind === 'album' ? 'Album' : 'Mix / Playlist'}
+                            </span>
+                          )}
+
+                          {/* Hover Play / Opening Spinner */}
+                          <div
+                            className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-all duration-200 shadow-xl ${
+                              isOpening
+                                ? 'opacity-100 translate-y-0'
+                                : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
+                            }`}
+                          >
+                            {isOpening ? (
+                              <Loader2 className="h-4.5 w-4.5 animate-spin text-white" />
+                            ) : (
+                              <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="truncate text-[13.5px] font-semibold text-white">
+                          {card.title}
+                        </div>
+                        <div className="mt-0.5 line-clamp-2 text-xs text-white/55">
+                          {card.subtitle || (card.kind === 'album' ? 'Album' : 'Spotify Mix')}
+                        </div>
+                        {rel && (
+                          <div className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] text-white/45">
+                            <Calendar className="h-2.5 w-2.5 text-[var(--aether-secondary)]" />
+                            <span className="truncate">{rel}</span>
                           </div>
                         )}
-                        <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 shadow-xl">
-                          <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
-                        </div>
                       </div>
+                    );
+                  })}
+                </div>
+              )}
 
-                      <div className="truncate text-[13.5px] font-semibold text-white">
-                        {track.title}
-                      </div>
-                      <div className="mt-0.5 truncate text-xs text-white/55">
-                        {track.artist}
-                      </div>
-                      {rel && (
-                        <div className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] text-white/45">
-                          <Calendar className="h-2.5 w-2.5 text-[var(--aether-secondary)]" />
-                          <span className="truncate">{rel}</span>
+              {/* Render Direct Track Items (when section uses `items[]` instead of `cards[]`, or has additional tracks) */}
+              {!hasCards && hasItems && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                  {section.items.map((track, tIdx) => {
+                    const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
+                    const isCurrent = currentTrack?.id === track.id;
+                    const rel = formatReleaseDate(track.release_date);
+                    return (
+                      <div
+                        key={`${track.id}-${tIdx}`}
+                        onClick={() => void playTrack(track, section.items, tIdx)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            void playTrack(track, section.items, tIdx);
+                          }
+                        }}
+                        className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-all hover:-translate-y-1 ${
+                          isCurrent ? 'border-white/30 bg-white/[0.14]' : ''
+                        }`}
+                      >
+                        <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.08]">
+                          {art ? (
+                            <img
+                              src={art}
+                              alt={track.title}
+                              className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center">
+                              <Music className="h-9 w-9 text-white/25" />
+                            </div>
+                          )}
+                          <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 shadow-xl">
+                            <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+
+                        <div className="truncate text-[13.5px] font-semibold text-white">
+                          {track.title}
+                        </div>
+                        <div className="mt-0.5 truncate text-xs text-white/55">
+                          {track.artist}
+                        </div>
+                        {rel && (
+                          <div className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] text-white/45">
+                            <Calendar className="h-2.5 w-2.5 text-[var(--aether-secondary)]" />
+                            <span className="truncate">{rel}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           );
         })
@@ -395,7 +560,7 @@ export const HomeView: React.FC = () => {
             No feed items available yet
           </div>
           <p className="text-xs text-white/50 max-w-md mx-auto">
-            Try refreshing the feed, switching sources above, or searching for your favorite artists.
+            Try refreshing the feed, switching sources above, or connecting your Chrome accounts.
           </p>
         </div>
       ) : null}

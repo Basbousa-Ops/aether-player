@@ -4,6 +4,7 @@ pub mod discord_rpc;
 pub mod lyrics;
 pub mod models;
 pub mod spotify;
+pub mod taskbar;
 pub mod ytm;
 
 use std::sync::{Arc, Mutex};
@@ -331,6 +332,61 @@ async fn spotify_search(
     query: String,
 ) -> Result<Vec<Track>, String> {
     spotify::spotify_search(&app_state.db, &app_state.http, &query).await
+}
+
+#[tauri::command]
+async fn spotify_open_entity(
+    app_state: State<'_, AppState>,
+    uri: String,
+) -> Result<Playlist, String> {
+    spotify::spotify_open_entity(&app_state.db, &app_state.http, &uri).await
+}
+
+#[tauri::command]
+async fn open_browser_connect(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+) -> Result<String, String> {
+    let url = format!("http://127.0.0.1:{}/connect", app_state.proxy_port);
+    let _ = tauri_plugin_opener::OpenerExt::opener(&app).open_url(&url, None::<&str>);
+    Ok(url)
+}
+
+#[tauri::command]
+async fn open_extension_folder(app: AppHandle) -> Result<(), String> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("chrome-extension"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("chrome-extension"));
+            if let Some(p1) = dir.parent() {
+                if let Some(p2) = p1.parent() {
+                    candidates.push(p2.join("chrome-extension"));
+                }
+            }
+        }
+    }
+    candidates.push(std::path::PathBuf::from("src-tauri/chrome-extension"));
+    candidates.push(std::path::PathBuf::from("chrome-extension"));
+
+    let target = candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .ok_or_else(|| "Chrome extension folder not found".to_string())?;
+
+    let path_str = target.to_string_lossy().to_string();
+    tauri_plugin_opener::OpenerExt::opener(&app)
+        .open_path(&path_str, None::<&str>)
+        .map_err(|e| format!("Failed to open extension folder: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_taskbar_playing(app: AppHandle, is_playing: bool) -> Result<(), String> {
+    taskbar::set_taskbar_playing(&app, is_playing);
+    Ok(())
 }
 
 #[tauri::command]
@@ -777,6 +833,8 @@ pub fn run() {
 
             let _tray = tray_builder.build(app)?;
 
+            taskbar::init_taskbar_controls(app.handle());
+
             tracing::info!(
                 "[Aether] Backend ready (version={}, proxy_port={})",
                 env!("CARGO_PKG_VERSION"),
@@ -806,6 +864,7 @@ pub fn run() {
             spotify_login_window,
             spotify_home,
             spotify_search,
+            spotify_open_entity,
             spotify_import_url,
             spotify_get_status,
             spotify_save_client_id,
@@ -813,6 +872,9 @@ pub fn run() {
             spotify_sync_library,
             spotify_disconnect,
             sync_all_accounts,
+            open_browser_connect,
+            open_extension_folder,
+            set_taskbar_playing,
             get_playlists,
             create_playlist,
             delete_playlist,

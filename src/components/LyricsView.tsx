@@ -13,7 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { audioEngine } from '../lib/audioEngine';
-import { formatReleaseDate, getProxiedArtworkUrl, isRtlText } from '../lib/format';
+import { formatReleaseDate, getThumbnailUrl, isRtlText } from '../lib/format';
 import {
   computeLineWords,
   findActiveLineIndex,
@@ -127,7 +127,7 @@ export const LyricsView: React.FC = () => {
     );
   }
 
-  const artUrl = getProxiedArtworkUrl(currentTrack.artwork_url, proxyPort);
+  const artUrl = getThumbnailUrl(currentTrack.artwork_url, proxyPort, 'hero');
   const releaseLabel = formatReleaseDate(currentTrack.release_date);
   const offsetMs = lyrics?.offset_ms ?? 0;
 

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Calendar, ListMusic, Music, Play, Trash2, X } from 'lucide-react';
-import { formatReleaseDate, formatTime, getProxiedArtworkUrl } from '../lib/format';
+import { formatReleaseDate, formatTime, getThumbnailUrl } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 
 export const QueueDrawer: React.FC = () => {
@@ -22,7 +22,7 @@ export const QueueDrawer: React.FC = () => {
     .map((track, idx) => ({ track, idx }))
     .filter(({ idx }) => idx > queueIndex);
 
-  const currentArt = getProxiedArtworkUrl(currentTrack?.artwork_url, proxyPort);
+  const currentArt = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'card');
   const currentRel = formatReleaseDate(currentTrack?.release_date);
 
   return (
@@ -122,7 +122,7 @@ export const QueueDrawer: React.FC = () => {
             ) : (
               <div className="space-y-1">
                 {upcoming.map(({ track, idx }) => {
-                  const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
+                  const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
                   const rel = formatReleaseDate(track.release_date);
                   return (
                     <div
@@ -137,6 +137,7 @@ export const QueueDrawer: React.FC = () => {
                             alt={track.title}
                             className="h-full w-full object-cover"
                             loading="lazy"
+                            decoding="async"
                           />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center">

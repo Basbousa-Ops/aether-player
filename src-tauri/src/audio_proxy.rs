@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, RwLock};
 use tower_http::cors::CorsLayer;
 
@@ -1015,18 +1015,136 @@ async fn artwork_handler(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+#[derive(Deserialize)]
+struct YtmBrowserConnectPayload {
+    cookies: String,
+    sapisid: String,
+}
+
+async fn auth_status_handler(State(state): State<Arc<ProxyState>>) -> Response {
+    let db = state.db.read().await.clone();
+    if let Some(db) = db {
+        let ytm_status = ytm::ytm_get_status(&db).ok();
+        let sp_status = spotify::spotify_get_status(&db).ok();
+        let ytm_connected = ytm_status.as_ref().map(|s| s.connected).unwrap_or(false);
+        let spotify_connected = sp_status.as_ref().map(|s| s.connected).unwrap_or(false);
+        (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "ytm_connected": ytm_connected,
+                "spotify_connected": spotify_connected,
+                "ytm": ytm_status,
+                "spotify": sp_status,
+            })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Backend not ready" })),
+        )
+            .into_response()
+    }
+}
+
+async fn ytm_browser_connect_handler(
+    State(state): State<Arc<ProxyState>>,
+    Json(payload): Json<YtmBrowserConnectPayload>,
+) -> Response {
+    let app = state.app_handle.read().await.clone();
+    let db = state.db.read().await.clone();
+    let http = state.http.clone();
+
+    let Some(db) = db else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Backend not ready" })),
+        )
+            .into_response();
+    };
+
+    match ytm::ytm_save_browser_session(&db, &http, payload.cookies, payload.sapisid).await {
+        Ok(status) => {
+            if let Some(app_handle) = app {
+                let _ = app_handle.emit(
+                    "aether://auth-updated",
+                    json!({ "provider": "ytm", "connected": true }),
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "account_name": status.account_name,
+                    "handle": status.handle,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn connect_page_handler() -> Html<&'static str> {
+    Html(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Aether Browser Connect</title>
+<style>
+  body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#09090d; color:#f4f4f8; display:flex; align-items:center; justify-content:center; min-height:100vh; }
+  .card { max-width:520px; padding:28px; border-radius:20px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.12); box-shadow:0 24px 64px rgba(0,0,0,0.6); }
+  h1 { margin:0 0 8px; font-size:22px; }
+  p { color:#b4b4c4; font-size:14px; line-height:1.55; }
+  ol { color:#d8d8e6; font-size:14px; line-height:1.7; padding-left:20px; }
+  code { background:rgba(255,255,255,0.1); padding:2px 6px; border-radius:6px; font-size:12px; }
+  .pill { display:inline-block; margin-top:12px; padding:6px 12px; border-radius:999px; background:rgba(34,197,94,0.16); color:#4ade80; font-size:12px; font-weight:600; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Aether Browser Connect</h1>
+    <p>Import your existing Chrome Spotify &amp; YouTube Music sessions into Aether with one click — no re-login required.</p>
+    <ol>
+      <li>Open <code>chrome://extensions</code> in Chrome and enable <b>Developer mode</b>.</li>
+      <li>Click <b>Load unpacked</b> and select Aether's <code>chrome-extension</code> folder.</li>
+      <li>Click the <b>Aether Connect</b> extension icon in Chrome and connect Spotify &amp; YouTube Music.</li>
+    </ol>
+    <div class="pill">Aether Local Bridge Active on 127.0.0.1:43825</div>
+  </div>
+</body>
+</html>"#,
+    )
+}
+
+pub const DEFAULT_PROXY_PORT: u16 = 43825;
+
 pub async fn start_proxy_server(state: Arc<ProxyState>) -> Result<u16, String> {
     let app = Router::new()
         .route("/health", get(health_handler))
+        .route("/connect", get(connect_page_handler))
         .route("/stream/{video_id}", get(stream_handler))
         .route("/artwork", get(artwork_handler))
+        .route("/auth/status", get(auth_status_handler))
         .route("/auth/spotify-capture", post(spotify_capture_handler))
+        .route("/auth/spotify-browser-connect", post(spotify_capture_handler))
+        .route("/auth/ytm-browser-connect", post(ytm_browser_connect_handler))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| format!("Failed to bind local audio proxy: {e}"))?;
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", DEFAULT_PROXY_PORT)).await {
+        Ok(l) => l,
+        Err(_) => tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("Failed to bind local audio proxy: {e}"))?,
+    };
 
     let port = listener
         .local_addr()

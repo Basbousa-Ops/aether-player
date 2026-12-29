@@ -69,10 +69,22 @@ export interface Playlist {
 
 export type FeedSourceFilter = 'mixed' | 'spotify' | 'ytm';
 
+export interface HomeCard {
+  id: string;
+  kind: 'track' | 'playlist' | 'album';
+  source: 'ytm' | 'spotify';
+  title: string;
+  subtitle: string;
+  artwork_url: string;
+  uri: string;
+  track?: Track | null;
+}
+
 export interface HomeSection {
   title: string;
   source: 'ytm' | 'spotify';
   items: Track[];
+  cards?: HomeCard[];
 }
 
 export interface TopItem {
