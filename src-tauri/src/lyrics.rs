@@ -634,12 +634,10 @@ async fn fetch_spotify_color_lyrics(
     if sid.is_empty() {
         return None;
     }
-    let token = db
-        .get_setting("spotify_access_token")
-        .ok()
-        .flatten()
-        .filter(|s| !s.trim().is_empty())?;
-    let client_token = db
+    let mut token = crate::spotify::ensure_fresh_spotify_token(db, http, false)
+        .await
+        .ok()?;
+    let mut client_token = db
         .get_setting("spotify_client_token")
         .ok()
         .flatten()
@@ -648,17 +646,37 @@ async fn fetch_spotify_color_lyrics(
     let url = format!(
         "https://spclient.wg.spotify.com/color-lyrics/v2/track/{sid}?format=json&vocalRemoval=false&market=from_token"
     );
-    let mut req = http
-        .get(&url)
-        .bearer_auth(token.trim())
-        .header("app-platform", "WebPlayer")
-        .header("User-Agent", BROWSER_UA)
-        .header("Accept", "application/json");
-    if let Some(ref ct) = client_token {
-        req = req.header("client-token", ct.trim());
+
+    let send_req = |tok: &str, ct: Option<&str>| {
+        let mut req = http
+            .get(&url)
+            .bearer_auth(tok.trim())
+            .header("app-platform", "WebPlayer")
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "application/json");
+        if let Some(c) = ct {
+            req = req.header("client-token", c.trim());
+        }
+        req
+    };
+
+    let mut resp = send_req(&token, client_token.as_deref()).send().await.ok()?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        tracing::warn!(
+            "[Lyrics] Spotify color-lyrics for {} returned 401; refreshing token & retrying once",
+            sid
+        );
+        if let Ok(fresh) = crate::spotify::ensure_fresh_spotify_token(db, http, true).await {
+            token = fresh;
+            client_token = db
+                .get_setting("spotify_client_token")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty());
+            resp = send_req(&token, client_token.as_deref()).send().await.ok()?;
+        }
     }
 
-    let resp = req.send().await.ok()?;
     if !resp.status().is_success() {
         tracing::info!(
             "[Lyrics] Spotify color-lyrics for {} returned HTTP {}",

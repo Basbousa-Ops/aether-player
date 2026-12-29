@@ -20,7 +20,6 @@ import {
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../types/aether';
-import { FeedSourceSwitcher } from './FeedSourceSwitcher';
 
 type SearchTab = 'songs' | 'videos' | 'all';
 
@@ -30,7 +29,8 @@ export const SearchView: React.FC = () => {
   const favorites = usePlayerStore((s) => s.favorites);
   const playlists = usePlayerStore((s) => s.playlists);
   const isImporting = usePlayerStore((s) => s.isImporting);
-  const feedSource = usePlayerStore((s) => s.feedSource);
+  const storeSearchQuery = usePlayerStore((s) => s.searchQuery);
+  const setStoreSearchQuery = usePlayerStore((s) => s.setSearchQuery);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
@@ -40,12 +40,18 @@ export const SearchView: React.FC = () => {
   const importSpotifyUrl = usePlayerStore((s) => s.importSpotifyUrl);
   const importYtmPlaylist = usePlayerStore((s) => s.importYtmPlaylist);
 
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(storeSearchQuery);
   const [tab, setTab] = useState<SearchTab>('songs');
   const [results, setResults] = useState<Track[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (storeSearchQuery && storeSearchQuery !== query) {
+      setQuery(storeSearchQuery);
+    }
+  }, [storeSearchQuery]);
 
   const detectedUrl = detectImportUrl(query);
 
@@ -64,7 +70,7 @@ export const SearchView: React.FC = () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
-        const tracks = await api.unifiedSearch(trimmed, feedSource, tab);
+        const tracks = await api.unifiedSearch(trimmed, 'spotify', tab);
         if (!cancelled) {
           setResults(tracks);
           setSearched(true);
@@ -74,18 +80,19 @@ export const SearchView: React.FC = () => {
       } finally {
         if (!cancelled) setLoading(false);
       }
-    }, 320);
+    }, 260);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, tab, feedSource, detectedUrl]);
+  }, [query, tab, detectedUrl]);
 
   const handleInstantSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) return;
+    setStoreSearchQuery(trimmed);
     if (detectedUrl === 'spotify') {
       await importSpotifyUrl(trimmed);
       return;
@@ -97,7 +104,7 @@ export const SearchView: React.FC = () => {
     if (!isTauriEnv()) return;
     setLoading(true);
     try {
-      const tracks = await api.unifiedSearch(trimmed, feedSource, tab);
+      const tracks = await api.unifiedSearch(trimmed, 'spotify', tab);
       setResults(tracks);
       setSearched(true);
     } finally {
@@ -107,7 +114,7 @@ export const SearchView: React.FC = () => {
 
   return (
     <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6">
-      {/* Search Bar & Source Switcher */}
+      {/* Search Bar */}
       <div className="space-y-4">
         <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3">
           <form onSubmit={(e) => void handleInstantSearch(e)} className="relative flex-1">
@@ -115,8 +122,11 @@ export const SearchView: React.FC = () => {
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search songs, artists, albums across Spotify & YouTube Music…"
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setStoreSearchQuery(e.target.value);
+              }}
+              placeholder="Search Spotify songs, artists, albums, or paste a Spotify URL…"
               autoFocus
               className="glass-input w-full rounded-2xl py-3.5 pl-12 pr-12 text-[15px] text-white placeholder:text-white/40"
             />
@@ -125,6 +135,7 @@ export const SearchView: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setQuery('');
+                  setStoreSearchQuery('');
                   setResults([]);
                   setSearched(false);
                 }}
@@ -134,8 +145,6 @@ export const SearchView: React.FC = () => {
               </button>
             )}
           </form>
-
-          <FeedSourceSwitcher className="self-start lg:self-auto shrink-0" />
         </div>
 
         {/* Auto-detected Spotify / YTM URL Import Banner */}
@@ -207,15 +216,7 @@ export const SearchView: React.FC = () => {
       {loading ? (
         <div className="flex flex-col items-center justify-center gap-3 py-16 text-white/60">
           <Loader2 className="h-7 w-7 animate-spin text-[var(--aether-secondary)]" />
-          <span className="text-sm">
-            Searching{' '}
-            {feedSource === 'mixed'
-              ? 'Spotify & YouTube Music'
-              : feedSource === 'spotify'
-                ? 'Spotify'
-                : 'YouTube Music'}
-            …
-          </span>
+          <span className="text-sm">Searching Spotify…</span>
         </div>
       ) : results.length > 0 ? (
         <div className="glass-panel rounded-3xl overflow-hidden">

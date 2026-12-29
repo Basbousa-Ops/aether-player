@@ -307,8 +307,8 @@ async fn pathfinder_query(
     default_hash: &str,
     variables: Value,
 ) -> Result<Value, String> {
-    let token = ensure_valid_access_token(db, http).await?;
-    let client_token = db.get_setting(KEY_CLIENT_TOKEN)?.filter(|s| !s.is_empty());
+    let mut token = ensure_fresh_spotify_token(db, http, false).await?;
+    let mut client_token = db.get_setting(KEY_CLIENT_TOKEN)?.filter(|s| !s.is_empty());
 
     let active_hash = {
         let cache = DYNAMIC_HASHES.read().await;
@@ -318,7 +318,7 @@ async fn pathfinder_query(
             .unwrap_or_else(|| default_hash.to_string())
     };
 
-    let data = pathfinder_post_once(
+    let data = match pathfinder_post_once(
         http,
         &token,
         client_token.as_deref(),
@@ -326,7 +326,28 @@ async fn pathfinder_query(
         &active_hash,
         &variables,
     )
-    .await?;
+    .await
+    {
+        Ok(v) => v,
+        Err(err) if err.contains("HTTP 401") => {
+            tracing::warn!(
+                "[Spotify] Pathfinder '{}' returned 401; forcing silent token refresh & retrying once",
+                operation_name
+            );
+            token = ensure_fresh_spotify_token(db, http, true).await?;
+            client_token = db.get_setting(KEY_CLIENT_TOKEN)?.filter(|s| !s.is_empty());
+            pathfinder_post_once(
+                http,
+                &token,
+                client_token.as_deref(),
+                operation_name,
+                &active_hash,
+                &variables,
+            )
+            .await?
+        }
+        Err(err) => return Err(err),
+    };
 
     if is_persisted_query_not_found(&data) {
         tracing::warn!(
@@ -599,39 +620,58 @@ async fn fetch_pathfinder_playlist(
     db: &Database,
     http: &Client,
     playlist_id: &str,
-    limit: usize,
+    max_tracks: usize,
 ) -> Result<Playlist, String> {
     let uri = format!("spotify:playlist:{playlist_id}");
-    let data = pathfinder_query(
-        db,
-        http,
-        "fetchPlaylist",
-        HASH_FETCH_PLAYLIST,
-        json!({
-            "uri": uri,
-            "offset": 0,
-            "limit": limit,
-            "enableWatchFeedEntrypoint": false
-        }),
-    )
-    .await?;
-
-    let pl = data
-        .pointer("/data/playlistV2")
-        .ok_or_else(|| format!("Pathfinder fetchPlaylist missing playlistV2 for {playlist_id}"))?;
-
-    let name = clean_nbsp(pl.get("name").and_then(|v| v.as_str()).unwrap_or(""));
-    let description = strip_html_tags(
-        pl.get("description")
-            .and_then(|v| v.as_str())
-            .unwrap_or(""),
-    );
-    let mut artwork_url = extract_playlist_card_artwork(pl);
-
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut artwork_url = String::new();
     let mut tracks = Vec::new();
     let mut seen = HashSet::new();
+    let mut offset = 0usize;
+    let mut total_count = 0usize;
 
-    if let Some(items) = pl.pointer("/content/items").and_then(|v| v.as_array()) {
+    while tracks.len() < max_tracks {
+        let page_limit = 100usize.min(max_tracks - tracks.len());
+        let data = pathfinder_query(
+            db,
+            http,
+            "fetchPlaylist",
+            HASH_FETCH_PLAYLIST,
+            json!({
+                "uri": uri,
+                "offset": offset,
+                "limit": page_limit,
+                "enableWatchFeedEntrypoint": false
+            }),
+        )
+        .await?;
+
+        let pl = data
+            .pointer("/data/playlistV2")
+            .ok_or_else(|| format!("Pathfinder fetchPlaylist missing playlistV2 for {playlist_id}"))?;
+
+        if offset == 0 {
+            name = clean_nbsp(pl.get("name").and_then(|v| v.as_str()).unwrap_or(""));
+            description = strip_html_tags(
+                pl.get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            );
+            artwork_url = extract_playlist_card_artwork(pl);
+            total_count = pl
+                .pointer("/content/totalCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+        }
+
+        let Some(items) = pl.pointer("/content/items").and_then(|v| v.as_array()) else {
+            break;
+        };
+        if items.is_empty() {
+            break;
+        }
+
         for entry in items {
             let Some(item_data) = entry.pointer("/itemV2/data") else {
                 continue;
@@ -648,6 +688,14 @@ async fn fetch_pathfinder_playlist(
                     tracks.push(track);
                 }
             }
+        }
+
+        offset += items.len();
+        if total_count > 0 && offset >= total_count {
+            break;
+        }
+        if items.len() < page_limit {
+            break;
         }
     }
 
@@ -1306,7 +1354,7 @@ pub async fn spotify_open_entity(
     tracing::info!("[Spotify] Opening entity {}:{}", kind, spotify_id);
 
     if kind == "playlist" && ensure_valid_access_token(db, http).await.is_ok() {
-        match fetch_pathfinder_playlist(db, http, &spotify_id, 100).await {
+        match fetch_pathfinder_playlist(db, http, &spotify_id, 5000).await {
             Ok(pl) if !pl.tracks.is_empty() => {
                 let saved = db.upsert_playlist_with_tracks(&pl)?;
                 tracing::info!(
@@ -1802,7 +1850,172 @@ p { margin:0; color:#a1a1b5; font-size:14px; }
     spotify_get_status(db)
 }
 
-async fn ensure_valid_access_token(db: &Database, http: &Client) -> Result<String, String> {
+async fn refresh_spotify_token_via_sp_dc(db: &Database, http: &Client) -> Result<String, String> {
+    let sp_dc = db
+        .get_setting(KEY_SP_DC)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "No saved spotify_sp_dc cookie for silent refresh".to_string())?;
+
+    let cookie_header = format!("sp_dc={sp_dc}");
+    tracing::info!("[Spotify] Attempting silent token refresh via saved sp_dc cookie");
+
+    let mut new_access_token: Option<String> = None;
+    let mut new_expires_at: i64 = Utc::now().timestamp() + 3000;
+    let mut client_id_opt: Option<String> = None;
+
+    // Strategy 1: Official web player get_access_token endpoint
+    if let Ok(resp) = http
+        .get("https://open.spotify.com/get_access_token?reason=transport&productType=web-player")
+        .header("Cookie", &cookie_header)
+        .header("User-Agent", BROWSER_UA)
+        .header("Accept", "application/json")
+        .header("App-Platform", "WebPlayer")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(data) = resp.json::<Value>().await {
+                let is_anon = data
+                    .get("isAnonymous")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !is_anon {
+                    if let Some(tok) = data
+                        .get("accessToken")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| s.len() > 40)
+                    {
+                        new_access_token = Some(tok.to_string());
+                        if let Some(exp_ms) = data
+                            .get("accessTokenExpirationTimestampMs")
+                            .and_then(|v| v.as_i64())
+                        {
+                            new_expires_at = (exp_ms / 1000).saturating_sub(60);
+                        }
+                        client_id_opt = data
+                            .get("clientId")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                    }
+                }
+            }
+        } else {
+            tracing::warn!(
+                "[Spotify] get_access_token returned HTTP {}; trying open.spotify.com session scrape",
+                resp.status()
+            );
+        }
+    }
+
+    // Strategy 2: Extract session JSON from https://open.spotify.com/ HTML with sp_dc cookie
+    if new_access_token.is_none() {
+        if let Ok(resp) = http
+            .get("https://open.spotify.com/")
+            .header("Cookie", &cookie_header)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "text/html,application/xhtml+xml")
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text().await {
+                    if let Some(start_idx) = html.find("id=\"session\"") {
+                        let tail = &html[start_idx..];
+                        if let Some(gt) = tail.find('>') {
+                            let after_gt = &tail[gt + 1..];
+                            if let Some(end_script) = after_gt.find("</script>") {
+                                let json_str = after_gt[..end_script].trim();
+                                if let Ok(sess) = serde_json::from_str::<Value>(json_str) {
+                                    let is_anon = sess
+                                        .get("isAnonymous")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
+                                    if !is_anon {
+                                        if let Some(tok) = sess
+                                            .get("accessToken")
+                                            .and_then(|v| v.as_str())
+                                            .filter(|s| s.len() > 40)
+                                        {
+                                            new_access_token = Some(tok.to_string());
+                                            if let Some(exp_ms) = sess
+                                                .get("accessTokenExpirationTimestampMs")
+                                                .and_then(|v| v.as_i64())
+                                            {
+                                                new_expires_at = (exp_ms / 1000).saturating_sub(60);
+                                            }
+                                            client_id_opt = sess
+                                                .get("clientId")
+                                                .and_then(|v| v.as_str())
+                                                .map(|s| s.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let token = new_access_token
+        .ok_or_else(|| "Silent sp_dc token refresh did not yield a valid accessToken".to_string())?;
+
+    db.set_setting(KEY_ACCESS_TOKEN, &token)?;
+    db.set_setting(KEY_EXPIRES_AT, &new_expires_at.to_string())?;
+
+    // Refresh client-token too if we have a clientId
+    if let Some(cid) = client_id_opt.filter(|s| !s.is_empty()) {
+        let ct_payload = json!({
+            "client_data": {
+                "client_version": "1.2.52.442.g0158585b",
+                "client_id": cid,
+                "js_sdk_data": {
+                    "device_brand": "unknown",
+                    "device_model": "unknown",
+                    "os": "windows",
+                    "os_version": "NT 10.0",
+                    "device_id": "aether-desktop-v2",
+                    "device_type": "computer"
+                }
+            }
+        });
+        if let Ok(ct_resp) = http
+            .post("https://clienttoken.spotify.com/v1/clienttoken")
+            .header("Accept", "application/json")
+            .header("User-Agent", BROWSER_UA)
+            .json(&ct_payload)
+            .send()
+            .await
+        {
+            if ct_resp.status().is_success() {
+                if let Ok(ct_json) = ct_resp.json::<Value>().await {
+                    if let Some(ct_tok) = ct_json
+                        .pointer("/granted_token/token")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        let _ = db.set_setting(KEY_CLIENT_TOKEN, ct_tok);
+                        tracing::info!("[Spotify] Silently refreshed spotify_client_token");
+                    }
+                }
+            }
+        }
+    }
+
+    tracing::info!(
+        "[Spotify] Silently refreshed spotify_access_token via sp_dc (expires_at={})",
+        new_expires_at
+    );
+    Ok(token)
+}
+
+pub async fn ensure_fresh_spotify_token(
+    db: &Database,
+    http: &Client,
+    force_refresh: bool,
+) -> Result<String, String> {
     let access_token = db.get_setting(KEY_ACCESS_TOKEN)?;
     let expires_at: i64 = db
         .get_setting(KEY_EXPIRES_AT)?
@@ -1810,13 +2023,21 @@ async fn ensure_valid_access_token(db: &Database, http: &Client) -> Result<Strin
         .unwrap_or(0);
 
     let now = Utc::now().timestamp();
-    if let Some(ref tok) = access_token {
-        if !tok.is_empty() && (expires_at == 0 || now < expires_at) {
-            return Ok(tok.clone());
-        }
+    // Consider token stale if within 15 minutes of expiry (i.e. >45 min old on a 60 min token) or force_refresh
+    let is_fresh = !force_refresh
+        && access_token.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+        && (expires_at == 0 || now < expires_at.saturating_sub(900));
+
+    if is_fresh {
+        return Ok(access_token.unwrap());
     }
 
-    // Try PKCE refresh token if available
+    // 1. Try silent web refresh via saved sp_dc cookie
+    if let Ok(refreshed) = refresh_spotify_token_via_sp_dc(db, http).await {
+        return Ok(refreshed);
+    }
+
+    // 2. Try PKCE refresh token if available
     if let (Some(refresh_token), Some(client_id)) = (
         db.get_setting(KEY_REFRESH_TOKEN)?.filter(|s| !s.is_empty()),
         db.get_setting(KEY_CLIENT_ID)?.filter(|s| !s.is_empty()),
@@ -1849,12 +2070,18 @@ async fn ensure_valid_access_token(db: &Database, http: &Client) -> Result<Strin
         }
     }
 
-    // If a web access token exists even slightly past local estimate, still allow Pathfinder to try it
-    if let Some(tok) = access_token.filter(|s| !s.is_empty()) {
-        return Ok(tok);
+    // 3. Fallback to existing token if not forced
+    if !force_refresh {
+        if let Some(tok) = access_token.filter(|s| !s.is_empty()) {
+            return Ok(tok);
+        }
     }
 
     Err("Spotify session expired — sign in with Spotify again to refresh.".to_string())
+}
+
+async fn ensure_valid_access_token(db: &Database, http: &Client) -> Result<String, String> {
+    ensure_fresh_spotify_token(db, http, false).await
 }
 
 fn parse_spotify_api_track(track_obj: &Value) -> Option<Track> {
@@ -1989,8 +2216,8 @@ async fn spotify_sync_library_pathfinder(
     let mut synced = Vec::new();
     let now = Utc::now().to_rfc3339();
 
-    // 1. Sync Liked Songs via Pathfinder fetchLibraryTracks (up to 200 tracks)
-    match fetch_pathfinder_liked_tracks(db, http, 200).await {
+    // 1. Sync ALL Liked Songs via Pathfinder fetchLibraryTracks (full pagination up to 10,000 tracks)
+    match fetch_pathfinder_liked_tracks(db, http, 10_000).await {
         Ok((liked_tracks, total_count)) if !liked_tracks.is_empty() => {
             if let Err(e) = db.add_favorites_batch(&liked_tracks) {
                 tracing::warn!("[Spotify] Failed to add liked songs to favorites: {e}");
@@ -2082,8 +2309,8 @@ async fn spotify_sync_library_pathfinder(
                     pl_ids.len()
                 );
 
-                for (pid, fb_name, fb_desc, fb_art) in pl_ids.into_iter().take(25) {
-                    match fetch_pathfinder_playlist(db, http, &pid, 100).await {
+                for (pid, fb_name, fb_desc, fb_art) in pl_ids.into_iter().take(50) {
+                    match fetch_pathfinder_playlist(db, http, &pid, 5000).await {
                         Ok(mut pl) => {
                             if pl.name == "Spotify Playlist" && !fb_name.is_empty() {
                                 pl.name = fb_name;
@@ -2136,7 +2363,7 @@ pub async fn spotify_sync_library(db: &Database, http: &Client) -> Result<Vec<Pl
         http,
         &token,
         "https://api.spotify.com/v1/me/tracks?limit=50",
-        300,
+        10_000,
     )
     .await
     {
@@ -2211,7 +2438,7 @@ pub async fn spotify_sync_library(db: &Database, http: &Client) -> Result<Vec<Pl
 
                 let tracks_url = format!("https://api.spotify.com/v1/playlists/{pid}/tracks?limit=100");
                 let tracks =
-                    match fetch_spotify_paginated_tracks(http, &token, &tracks_url, 300).await {
+                    match fetch_spotify_paginated_tracks(http, &token, &tracks_url, 5000).await {
                         Ok(t) => t,
                         Err(_) => continue,
                     };

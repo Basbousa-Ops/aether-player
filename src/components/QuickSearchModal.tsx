@@ -20,7 +20,6 @@ import { api, isTauriEnv } from '../lib/tauri';
 import { formatReleaseDate, getThumbnailUrl } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track, TrackSource } from '../types/aether';
-import { FeedSourceSwitcher } from './FeedSourceSwitcher';
 
 interface PaletteItem {
   id: string;
@@ -40,9 +39,9 @@ export const QuickSearchModal: React.FC = () => {
   const playlists = usePlayerStore((s) => s.playlists);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
-  const feedSource = usePlayerStore((s) => s.feedSource);
 
   const setQuickSearchOpen = usePlayerStore((s) => s.setQuickSearchOpen);
+  const navigateToSearch = usePlayerStore((s) => s.navigateToSearch);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const openPlaylist = usePlayerStore((s) => s.openPlaylist);
   const setActiveView = usePlayerStore((s) => s.setActiveView);
@@ -80,7 +79,7 @@ export const QuickSearchModal: React.FC = () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
-        const res = await api.unifiedSearch(trimmed, feedSource, 'songs');
+        const res = await api.unifiedSearch(trimmed, 'spotify', 'songs');
         if (!cancelled) {
           setLiveTracks(res.slice(0, 8));
         }
@@ -95,7 +94,7 @@ export const QuickSearchModal: React.FC = () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, open, feedSource]);
+  }, [query, open]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -291,9 +290,13 @@ export const QuickSearchModal: React.FC = () => {
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedIdx((i) => Math.max(0, i - 1));
-    } else if (e.key === 'Enter' && items[selectedIdx]) {
+    } else if (e.key === 'Enter') {
       e.preventDefault();
-      items[selectedIdx].onSelect();
+      if (query.trim().length > 0) {
+        navigateToSearch(query.trim());
+      } else if (items[selectedIdx]) {
+        items[selectedIdx].onSelect();
+      }
     } else if (e.key === 'Escape') {
       e.preventDefault();
       setQuickSearchOpen(false);
@@ -333,19 +336,11 @@ export const QuickSearchModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Mini Source Filter Bar inside Spotlight */}
-        <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-black/20 px-4 py-2">
-          <span className="text-[11px] font-medium text-white/50">
-            Search source:
-          </span>
-          <FeedSourceSwitcher size="sm" />
-        </div>
-
         {/* Results */}
         <div className="aether-scroll max-h-[430px] overflow-y-auto p-2 space-y-1">
           {items.length === 0 ? (
             <div className="py-12 text-center text-xs text-white/45">
-              {loading ? 'Searching Spotify & YouTube Music…' : 'No matches found.'}
+              {loading ? 'Searching Spotify…' : 'No matches found.'}
             </div>
           ) : (
             items.map((item, idx) => {
@@ -424,7 +419,7 @@ export const QuickSearchModal: React.FC = () => {
 
         {/* Footer Hints */}
         <div className="flex items-center justify-between border-t border-white/[0.08] bg-black/25 px-4 py-2 text-[10.5px] text-white/45">
-          <span>↑↓ Navigate · Enter Play / Select</span>
+          <span>↑↓ Navigate · Enter Full Search Results</span>
           <span>Esc Close</span>
         </div>
       </div>

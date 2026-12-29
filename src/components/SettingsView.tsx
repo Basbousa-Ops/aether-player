@@ -37,7 +37,6 @@ export const SettingsView: React.FC = () => {
   const proxyPort = appInfo?.proxy_port;
   const interfaceTheme = usePlayerStore((s) => s.interfaceTheme);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
-  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
   const discordRpcEnabled = usePlayerStore((s) => s.discordRpcEnabled);
   const crossfadeSec = usePlayerStore((s) => s.crossfadeSec);
@@ -53,8 +52,6 @@ export const SettingsView: React.FC = () => {
   const toggleMiniplayer = usePlayerStore((s) => s.toggleMiniplayer);
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
   const disconnectSpotify = usePlayerStore((s) => s.disconnectSpotify);
-  const loginYtm = usePlayerStore((s) => s.loginYtm);
-  const disconnectYtm = usePlayerStore((s) => s.disconnectYtm);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const refreshSpotifyStatus = usePlayerStore((s) => s.refreshSpotifyStatus);
   const refreshLibrary = usePlayerStore((s) => s.refreshLibrary);
@@ -64,7 +61,6 @@ export const SettingsView: React.FC = () => {
   const [savingClient, setSavingClient] = useState(false);
   const [connectingPkce, setConnectingPkce] = useState(false);
   const [syncingSp, setSyncingSp] = useState(false);
-  const [syncingYtm, setSyncingYtm] = useState(false);
 
   useEffect(() => {
     if (spotifyStatus?.client_id) {
@@ -126,26 +122,8 @@ export const SettingsView: React.FC = () => {
     }
   };
 
-  const handleSyncYtmOnly = async () => {
-    if (!isTauriEnv()) return;
-    setSyncingYtm(true);
-    try {
-      const playlists = await api.ytmSyncLibrary();
-      await refreshLibrary();
-      showToast(`Synced ${playlists.length} YouTube Music playlists & Liked Songs`, 'success');
-    } catch (err) {
-      showToast(
-        `YouTube Music sync failed: ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
-    } finally {
-      setSyncingYtm(false);
-    }
-  };
-
   const spAvatar = getThumbnailUrl(spotifyStatus?.avatar_url, proxyPort, 'card');
-  const ytmAvatar = getThumbnailUrl(ytmStatus?.avatar_url, proxyPort, 'card');
-  const anyConnected = Boolean(spotifyStatus?.connected || ytmStatus?.connected);
+  const anyConnected = Boolean(spotifyStatus?.connected);
 
   return (
     <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6 max-w-5xl">
@@ -154,17 +132,17 @@ export const SettingsView: React.FC = () => {
           Settings
         </h1>
         <p className="text-xs text-white/55 mt-0.5">
-          Manage your connected Google & Spotify accounts, Liquid Glass surfaces, audio DSP, and integrations.
+          Manage your connected Spotify account, Liquid Glass surfaces, audio DSP, and integrations.
         </p>
       </div>
 
-      {/* 1. CONNECTED ACCOUNTS (Primary Top Card) */}
+      {/* 1. CONNECTED ACCOUNT (Primary Top Card) */}
       <section className="glass-panel rounded-3xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-white">Connected Accounts</h2>
+            <h2 className="text-base font-bold text-white">Spotify Account</h2>
             <p className="text-xs text-white/55 mt-0.5">
-              Sign in directly inside Aether with your Google (YouTube Music) & Spotify accounts — no browser extension required.
+              Sign in directly inside Aether with your Spotify account — no browser extension required.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -178,88 +156,13 @@ export const SettingsView: React.FC = () => {
                 <RefreshCw
                   className={`h-3.5 w-3.5 text-[var(--aether-secondary)] ${isSyncingAccounts ? 'animate-spin' : ''}`}
                 />
-                <span>{isSyncingAccounts ? 'Syncing All…' : 'Sync All Accounts'}</span>
+                <span>{isSyncingAccounts ? 'Syncing…' : 'Sync Library'}</span>
               </button>
             )}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* YouTube Music (Google) Card */}
-          <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 flex flex-col justify-between gap-4">
-            <div className="flex items-center gap-3.5">
-              <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-full border border-rose-400/35 bg-rose-500/15 flex items-center justify-center">
-                {ytmAvatar ? (
-                  <img
-                    src={ytmAvatar}
-                    alt={ytmStatus?.account_name || 'Google'}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <User className="h-5 w-5 text-rose-300" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-white">
-                    YouTube Music
-                  </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      ytmStatus?.connected
-                        ? 'bg-rose-500/20 text-rose-200 border border-rose-400/35'
-                        : 'bg-white/10 text-white/50'
-                    }`}
-                  >
-                    {ytmStatus?.connected ? 'Connected' : 'Signed out'}
-                  </span>
-                </div>
-                <div className="truncate text-xs text-white/60 mt-0.5">
-                  {ytmStatus?.connected
-                    ? `${ytmStatus.account_name || 'Google Account'}${
-                        ytmStatus.handle ? ` · ${ytmStatus.handle}` : ''
-                      }`
-                    : 'Sign in with Google for personalized mixes & library'}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {ytmStatus?.connected ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={syncingYtm}
-                    onClick={() => void handleSyncYtmOnly()}
-                    className="glass-pill flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white/90 hover:text-white disabled:opacity-50"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 text-rose-300 ${syncingYtm ? 'animate-spin' : ''}`}
-                    />
-                    Sync Library
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void disconnectYtm()}
-                    className="glass-pill flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    Sign Out
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void loginYtm()}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-400/45 bg-rose-500/25 py-2.5 text-xs font-bold text-rose-100 hover:bg-rose-500/40 hover:text-white transition-all"
-                >
-                  <LogIn className="h-3.5 w-3.5" />
-                  Sign in with Google
-                </button>
-              )}
-            </div>
-          </div>
-
+        <div className="grid grid-cols-1 gap-4">
           {/* Spotify Card */}
           <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 flex flex-col justify-between gap-4">
             <div className="flex items-center gap-3.5">

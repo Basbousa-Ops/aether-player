@@ -82,44 +82,20 @@ export const TitleBar: React.FC = () => {
       {/* Left: Brand Emblem */}
       <div
         data-tauri-drag-region
-        className="flex items-center gap-2.5 min-w-[160px]"
+        className="flex items-center gap-2.5 min-w-[140px]"
       >
-        <div
-          className="relative flex h-7 w-7 items-center justify-center rounded-xl shadow-lg"
-          style={{
-            background:
-              'linear-gradient(135deg, var(--aether-accent), var(--aether-secondary))',
-            boxShadow:
-              '0 0 18px color-mix(in srgb, var(--aether-accent) 60%, transparent)',
-          }}
+        <img
+          src="/aether-logo.png"
+          alt="Aether"
+          data-tauri-drag-region
+          className="h-7 w-7 rounded-xl object-contain shadow-lg"
+        />
+        <span
+          data-tauri-drag-region
+          className="text-[15px] font-bold tracking-tight text-white"
         >
-          <svg
-            viewBox="0 0 24 24"
-            className="h-4 w-4 text-white drop-shadow"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M12 3L4.5 19.5h3.2l1.6-3.8h5.4l1.6 3.8h3.2L12 3z" />
-            <circle cx="12" cy="11.5" r="1.4" fill="currentColor" stroke="none" />
-          </svg>
-        </div>
-        <div data-tauri-drag-region className="flex items-baseline gap-2">
-          <span
-            data-tauri-drag-region
-            className="text-[15px] font-bold tracking-tight text-white"
-          >
-            Aether
-          </span>
-          <span
-            data-tauri-drag-region
-            className="hidden sm:inline-block rounded-full border border-white/10 bg-white/[0.05] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-widest text-white/55"
-          >
-            Overglow
-          </span>
-        </div>
+          Aether
+        </span>
       </div>
 
       {/* Center: Command Search Pill */}

@@ -147,6 +147,30 @@ impl Database {
             ",
         )
         .map_err(|e| format!("Failed to initialize database schema: {e}"))?;
+
+        // One-time v2.0.0 migration: clear stale non-override audio_matches cache
+        let cleared: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'v2_match_cache_cleared'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if cleared.as_deref() != Some("1") {
+            let deleted = conn
+                .execute("DELETE FROM audio_matches WHERE is_override = 0", [])
+                .unwrap_or(0);
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('v2_match_cache_cleared', '1')",
+                [],
+            );
+            tracing::info!(
+                "[DB] v2.0.0 migration cleared {} stale audio_matches rows",
+                deleted
+            );
+        }
+
         Ok(())
     }
 

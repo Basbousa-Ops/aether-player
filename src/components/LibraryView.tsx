@@ -26,7 +26,6 @@ import {
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../types/aether';
-import { FeedSourceSwitcher } from './FeedSourceSwitcher';
 
 export const LibraryView: React.FC = () => {
   const activeView = usePlayerStore((s) => s.activeView);
@@ -35,9 +34,7 @@ export const LibraryView: React.FC = () => {
   const favorites = usePlayerStore((s) => s.favorites);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
-  const feedSource = usePlayerStore((s) => s.feedSource);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
-  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
   const isImporting = usePlayerStore((s) => s.isImporting);
 
@@ -62,16 +59,14 @@ export const LibraryView: React.FC = () => {
   const [urlInput, setUrlInput] = useState('');
 
   const filteredFavorites = useMemo(() => {
-    if (feedSource === 'mixed') return favorites;
-    return favorites.filter((t) => t.source === feedSource || t.source === 'local');
-  }, [favorites, feedSource]);
+    return favorites.filter((t) => t.source === 'spotify' || t.source === 'local');
+  }, [favorites]);
 
   const filteredPlaylists = useMemo(() => {
-    if (feedSource === 'mixed') return playlists;
-    return playlists.filter((p) => p.source === feedSource || p.source === 'local');
-  }, [playlists, feedSource]);
+    return playlists.filter((p) => p.source === 'spotify' || p.source === 'local');
+  }, [playlists]);
 
-  const anyConnected = Boolean(spotifyStatus?.connected || ytmStatus?.connected);
+  const anyConnected = Boolean(spotifyStatus?.connected);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,7 +117,7 @@ export const LibraryView: React.FC = () => {
 
     const title = isFavoritesView ? 'Liked Songs' : playlist?.name || 'Playlist';
     const description = isFavoritesView
-      ? 'Your personal collection of saved tracks across Spotify & YouTube Music'
+      ? 'Your personal collection of Spotify Liked Songs'
       : playlist?.description || '';
     const tracks: Track[] = isFavoritesView ? filteredFavorites : playlist?.tracks ?? [];
     const totalMs = tracks.reduce((acc, t) => acc + (t.duration_ms || 0), 0);
@@ -145,8 +140,6 @@ export const LibraryView: React.FC = () => {
             <ArrowLeft className="h-3.5 w-3.5" />
             Back to Library
           </button>
-
-          {isFavoritesView && <FeedSourceSwitcher size="sm" />}
         </div>
 
         {/* Playlist Hero Banner */}
@@ -385,23 +378,10 @@ export const LibraryView: React.FC = () => {
               {filteredPlaylists.length} playlists · {filteredFavorites.length} liked songs
             </p>
           </div>
-
-          <FeedSourceSwitcher />
         </div>
 
         {/* Action Toolbar */}
         <div className="flex flex-wrap items-center gap-2.5">
-          {(!spotifyStatus?.connected || !ytmStatus?.connected) && (
-            <button
-              type="button"
-              onClick={openBrowserConnectModal}
-              className="accent-glow-btn flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white"
-            >
-              <Chrome className="h-3.5 w-3.5" />
-              <span>Connect Browser (Chrome)</span>
-            </button>
-          )}
-
           {!spotifyStatus?.connected && (
             <button
               type="button"
@@ -410,17 +390,6 @@ export const LibraryView: React.FC = () => {
             >
               <LogIn className="h-3.5 w-3.5" />
               <span>Sign in with Spotify</span>
-            </button>
-          )}
-
-          {!ytmStatus?.connected && (
-            <button
-              type="button"
-              onClick={openBrowserConnectModal}
-              className="flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/20 px-4 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/35 hover:text-white transition-all"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              <span>Sign in with Google (YT Music)</span>
             </button>
           )}
 

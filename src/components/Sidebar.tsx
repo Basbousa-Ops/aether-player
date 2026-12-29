@@ -24,13 +24,10 @@ export const Sidebar: React.FC = () => {
   const lyrics = usePlayerStore((s) => s.lyrics);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
-  const feedSource = usePlayerStore((s) => s.feedSource);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
-  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
 
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
-  const loginYtm = usePlayerStore((s) => s.loginYtm);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
 
@@ -38,14 +35,12 @@ export const Sidebar: React.FC = () => {
   const [newPlName, setNewPlName] = useState('');
 
   const filteredFavorites = useMemo(() => {
-    if (feedSource === 'mixed') return favorites;
-    return favorites.filter((t) => t.source === feedSource || t.source === 'local');
-  }, [favorites, feedSource]);
+    return favorites.filter((t) => t.source === 'spotify' || t.source === 'local');
+  }, [favorites]);
 
   const filteredPlaylists = useMemo(() => {
-    if (feedSource === 'mixed') return playlists;
-    return playlists.filter((p) => p.source === feedSource || p.source === 'local');
-  }, [playlists, feedSource]);
+    return playlists.filter((p) => p.source === 'spotify' || p.source === 'local');
+  }, [playlists]);
 
   const navItems: { id: ActiveView; label: string; icon: React.ReactNode; badge?: boolean }[] = [
     { id: 'home', label: 'Home', icon: <Home className="h-4 w-4" /> },
@@ -97,7 +92,7 @@ export const Sidebar: React.FC = () => {
     );
   };
 
-  const anyConnected = Boolean(spotifyStatus?.connected || ytmStatus?.connected);
+  const anyConnected = Boolean(spotifyStatus?.connected);
 
   return (
     <aside className="glass-panel ml-3 mt-3 mb-2 flex w-60 shrink-0 flex-col rounded-2xl overflow-hidden">
@@ -152,12 +147,12 @@ export const Sidebar: React.FC = () => {
         })}
       </nav>
 
-      {/* Accounts Status Strip (Spotify & YouTube Music) */}
+      {/* Account Status Strip (Spotify) */}
       <div className="px-2.5 pb-2.5">
         <div className="rounded-xl border border-white/[0.09] bg-white/[0.035] p-2.5 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-bold uppercase tracking-widest text-white/45">
-              Accounts
+              Account
             </span>
             <div className="flex items-center gap-1">
               {anyConnected && (
@@ -165,7 +160,7 @@ export const Sidebar: React.FC = () => {
                   type="button"
                   disabled={isSyncingAccounts}
                   onClick={() => void syncAllAccounts()}
-                  title="Sync Spotify & YouTube Music libraries"
+                  title="Sync Spotify library"
                   className="flex items-center gap-1 rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] font-semibold text-white/75 hover:bg-white/15 hover:text-white transition-colors disabled:opacity-50"
                 >
                   <RefreshCw
@@ -207,37 +202,6 @@ export const Sidebar: React.FC = () => {
               </button>
             )}
           </div>
-
-          {/* YouTube Music (Google) Account Row */}
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  ytmStatus?.connected
-                    ? 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]'
-                    : 'bg-rose-400/35'
-                }`}
-              />
-              <span className="truncate text-[11.5px] font-medium text-white/80">
-                {ytmStatus?.connected
-                  ? ytmStatus.account_name || 'YT Music'
-                  : 'YouTube Music'}
-              </span>
-            </div>
-            {ytmStatus?.connected ? (
-              <span className="shrink-0 rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-bold text-rose-300">
-                Live
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void loginYtm()}
-                className="shrink-0 rounded-full border border-rose-400/35 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/30 hover:text-white transition-colors"
-              >
-                Sign in
-              </button>
-            )}
-          </div>
         </div>
       </div>
 
@@ -262,11 +226,6 @@ export const Sidebar: React.FC = () => {
             <div className="text-[11px] text-white/45">
               {filteredFavorites.length}{' '}
               {filteredFavorites.length === 1 ? 'track' : 'tracks'}
-              {feedSource !== 'mixed' && (
-                <span className="ml-1 text-white/35">
-                  ({feedSource === 'spotify' ? 'Spotify' : 'YT Music'})
-                </span>
-              )}
             </div>
           </div>
         </button>

@@ -73,6 +73,7 @@ interface PlayerStoreState {
   stats: ListeningStats | null;
   statsLoading: boolean;
   feedSource: FeedSourceFilter;
+  searchQuery: string;
   spotifyStatus: SpotifyAuthStatus | null;
   ytmStatus: YtmAuthStatus | null;
   isSyncingAccounts: boolean;
@@ -94,6 +95,8 @@ interface PlayerStoreState {
   refreshYtmStatus: () => Promise<void>;
 
   setFeedSource: (source: FeedSourceFilter) => Promise<void>;
+  setSearchQuery: (q: string) => void;
+  navigateToSearch: (q: string) => void;
   loginYtm: () => Promise<void>;
   disconnectYtm: () => Promise<void>;
   loginSpotify: () => Promise<void>;
@@ -283,7 +286,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   homeLoading: false,
   stats: null,
   statsLoading: false,
-  feedSource: 'mixed',
+  feedSource: 'spotify',
+  searchQuery: '',
   spotifyStatus: null,
   ytmStatus: null,
   isSyncingAccounts: false,
@@ -605,13 +609,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     broadcastState(get(), true);
   },
 
-  refreshHome: async (sourceOverride) => {
+  setSearchQuery: (q) => set({ searchQuery: q }),
+
+  navigateToSearch: (q) => {
+    set({
+      searchQuery: q.trim(),
+      activeView: 'search',
+      quickSearchOpen: false,
+    });
+  },
+
+  refreshHome: async (_sourceOverride) => {
     if (!isTauriEnv()) return;
     const reqId = ++homeRequestId;
-    const source = sourceOverride ?? get().feedSource;
     set({ homeLoading: true });
     try {
-      const homeSections = await api.unifiedHome(source);
+      const homeSections = await api.unifiedHome('spotify');
       if (reqId !== homeRequestId) return;
       set({ homeSections, homeLoading: false });
     } catch {

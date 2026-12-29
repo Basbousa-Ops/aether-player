@@ -590,36 +590,44 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
             .next()
             .unwrap_or(&orig.artist),
     );
+    let primary_first_token = primary_artist.split_whitespace().next().unwrap_or("");
     let artist_sim = token_jaccard(&orig_artist_norm, &cand_artist_norm);
     score += artist_sim * 30.0;
 
+    let artist_token_matched = !primary_first_token.is_empty()
+        && (cand_artist_norm.contains(primary_first_token)
+            || cand_title_norm.contains(primary_first_token));
+
     if !primary_artist.is_empty() && cand_artist_norm.contains(&primary_artist) {
-        score += 15.0;
+        score += 22.0;
     } else if !primary_artist.is_empty() && cand_title_norm.contains(&primary_artist) {
-        score += 6.0;
+        score += 10.0;
+    } else if !artist_token_matched && !primary_first_token.is_empty() {
+        // Strictly penalize candidates that don't even contain the primary artist's first token
+        score -= 55.0;
     }
 
     if orig.duration_ms > 0 && cand.duration_ms > 0 {
         let diff_sec = (orig.duration_ms - cand.duration_ms).abs() as f64 / 1000.0;
         if diff_sec <= 5.0 {
-            score += 32.0;
+            score += 36.0;
         } else if diff_sec <= 12.0 {
-            score += 20.0;
+            score += 24.0;
         } else if diff_sec <= 20.0 {
-            score += 4.0;
+            score += 2.0;
         } else if diff_sec > 60.0 {
-            score -= 60.0;
+            score -= 70.0;
         } else if diff_sec > 30.0 {
-            score -= 40.0;
+            score -= 48.0;
         } else {
-            score -= 15.0;
+            score -= 22.0;
         }
     }
 
     // Prefer official Topic / studio audio tracks over random music videos
     let cand_artist_lower = cand.artist.to_ascii_lowercase();
     if cand_artist_lower.ends_with(" - topic") || cand_artist_lower.contains("topic") {
-        score += 12.0;
+        score += 14.0;
     }
     if cand.album.trim().len() > 1 && !cand.album.eq_ignore_ascii_case("single") {
         score += 6.0;
@@ -631,7 +639,7 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
         let in_orig = orig_lower.contains(kw);
         let in_cand = cand_lower.contains(kw);
         if in_cand && !in_orig {
-            score -= 45.0;
+            score -= 60.0;
         } else if in_cand && in_orig {
             score += 14.0;
         }
@@ -687,17 +695,27 @@ pub async fn match_track_to_ytm(
         .next()
         .unwrap_or(&track.artist)
         .trim();
-    let query = format!("{} {}", strip_title_extras(&track.title), primary_artist);
+    let cleaned_title = strip_title_extras(&track.title);
+    let primary_query = format!("{primary_artist} {cleaned_title} official audio");
     tracing::info!(
         "[Matcher] Searching YTM studio match for '{}' by '{}' (query='{}')",
         track.title,
         track.artist,
-        query
+        primary_query
     );
 
-    let mut candidates = ytm::ytm_search(db, http, &query, "songs").await?;
+    let mut candidates = ytm::ytm_search(db, http, &primary_query, "songs")
+        .await
+        .unwrap_or_default();
     if candidates.is_empty() {
-        candidates = ytm::ytm_search(db, http, &query, "all").await?;
+        let fallback_query = format!("{primary_artist} {cleaned_title}");
+        candidates = ytm::ytm_search(db, http, &fallback_query, "songs")
+            .await
+            .unwrap_or_default();
+    }
+    if candidates.is_empty() {
+        let fallback_query = format!("{primary_artist} {cleaned_title}");
+        candidates = ytm::ytm_search(db, http, &fallback_query, "all").await?;
     }
 
     let best = candidates

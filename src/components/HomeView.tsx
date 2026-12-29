@@ -19,7 +19,6 @@ import {
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { HomeCard, Track } from '../types/aether';
-import { FeedSourceSwitcher } from './FeedSourceSwitcher';
 
 export const HomeView: React.FC = () => {
   const homeSections = usePlayerStore((s) => s.homeSections);
@@ -29,9 +28,7 @@ export const HomeView: React.FC = () => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
-  const feedSource = usePlayerStore((s) => s.feedSource);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
-  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
   const openingEntityUri = usePlayerStore((s) => s.openingEntityUri);
 
@@ -39,37 +36,25 @@ export const HomeView: React.FC = () => {
   const refreshHome = usePlayerStore((s) => s.refreshHome);
   const openSpotifyEntity = usePlayerStore((s) => s.openSpotifyEntity);
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
-  const loginYtm = usePlayerStore((s) => s.loginYtm);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
 
-  const [ytmBannerDismissed, setYtmBannerDismissed] = useState(false);
-
-  const displayName =
-    (feedSource === 'spotify'
-      ? spotifyStatus?.display_name
-      : feedSource === 'ytm'
-        ? ytmStatus?.account_name
-        : spotifyStatus?.display_name || ytmStatus?.account_name) || null;
-
+  const displayName = spotifyStatus?.display_name || null;
   const firstName = displayName ? displayName.trim().split(/\s+/)[0] : null;
-  const anyConnected = Boolean(spotifyStatus?.connected || ytmStatus?.connected);
+  const anyConnected = Boolean(spotifyStatus?.connected);
 
   const recentTracks = useMemo<Track[]>(() => {
     const base =
       stats?.recent_plays && stats.recent_plays.length > 0
         ? stats.recent_plays
         : favorites;
-    const filtered =
-      feedSource === 'mixed'
-        ? base
-        : base.filter((t) => t.source === feedSource || t.source === 'local');
-    return filtered.slice(0, 6);
-  }, [stats, favorites, feedSource]);
+    return base
+      .filter((t) => t.source === 'spotify' || t.source === 'local')
+      .slice(0, 6);
+  }, [stats, favorites]);
 
   const visibleSections = useMemo(() => {
-    if (feedSource === 'mixed') return homeSections;
-    return homeSections.filter((s) => s.source === feedSource);
-  }, [homeSections, feedSource]);
+    return homeSections.filter((s) => s.source === 'spotify');
+  }, [homeSections]);
 
   const handleCardClick = (card: HomeCard, sectionCards: HomeCard[]) => {
     if (card.kind === 'track') {
@@ -115,13 +100,7 @@ export const HomeView: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-white/14 bg-white/[0.07] px-2.5 py-0.5 text-[11px] font-semibold text-white/85">
                   <Sparkles className="h-3 w-3 text-[var(--aether-secondary)]" />
-                  <span>
-                    {feedSource === 'mixed'
-                      ? 'Unified Spotify & YouTube Music Feed'
-                      : feedSource === 'spotify'
-                        ? 'Spotify Personalized Feed'
-                        : 'YouTube Music Personalized Feed'}
-                  </span>
+                  <span>Spotify Personalized Feed</span>
                 </div>
 
                 {isSyncingAccounts && (
@@ -138,9 +117,8 @@ export const HomeView: React.FC = () => {
               </h1>
             </div>
 
-            {/* Source Switcher Front & Center */}
+            {/* Refresh Button */}
             <div className="flex flex-wrap items-center gap-2.5">
-              <FeedSourceSwitcher />
               <button
                 type="button"
                 onClick={() => void refreshHome()}
@@ -153,7 +131,7 @@ export const HomeView: React.FC = () => {
             </div>
           </div>
 
-          {/* 1-Click Native In-App Account Sign-In Strip */}
+          {/* 1-Click Native In-App Spotify Sign-In Strip */}
           <div className="flex flex-wrap items-center gap-2.5">
             {!spotifyStatus?.connected && (
               <button
@@ -163,17 +141,6 @@ export const HomeView: React.FC = () => {
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]" />
                 <span>Sign in with Spotify</span>
-              </button>
-            )}
-
-            {!ytmStatus?.connected && (
-              <button
-                type="button"
-                onClick={() => void loginYtm()}
-                className="flex items-center gap-2 rounded-full border border-rose-400/40 bg-rose-500/18 px-3.5 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/32 hover:text-white transition-all"
-              >
-                <span className="h-2 w-2 rounded-full bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.95)]" />
-                <span>Sign in with Google</span>
               </button>
             )}
 
@@ -196,8 +163,8 @@ export const HomeView: React.FC = () => {
         </div>
       </section>
 
-      {/* Spotify-Only Sign-In Invite when Spotify selected & disconnected */}
-      {feedSource === 'spotify' && !spotifyStatus?.connected && (
+      {/* Spotify Sign-In Invite when disconnected */}
+      {!spotifyStatus?.connected && (
         <section className="glass-panel rounded-3xl p-8 text-center space-y-4 border-emerald-400/25 animate-fade-up">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/15">
             <span className="h-4 w-4 rounded-full bg-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.95)]" />
@@ -218,35 +185,6 @@ export const HomeView: React.FC = () => {
             <LogIn className="h-4 w-4" />
             <span>Sign in with Spotify</span>
           </button>
-        </section>
-      )}
-
-      {/* Subtle Dismissible Google Sign-In Banner when YouTube Music selected & disconnected */}
-      {feedSource === 'ytm' && !ytmStatus?.connected && !ytmBannerDismissed && (
-        <section className="glass-panel flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-2xl border-rose-400/25 px-5 py-3.5 animate-fade-up">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.95)]" />
-            <div className="text-xs text-white/75">
-              <strong className="text-white">Personalize YouTube Music:</strong> Sign in with your Google account directly inside Aether to load your Quick Picks, Supermix, Liked Songs & Playlists.
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void loginYtm()}
-              className="rounded-full border border-rose-400/45 bg-rose-500/25 px-3.5 py-1.5 text-xs font-bold text-rose-100 hover:bg-rose-500/40 hover:text-white transition-colors"
-            >
-              Sign in with Google
-            </button>
-            <button
-              type="button"
-              onClick={() => setYtmBannerDismissed(true)}
-              aria-label="Dismiss banner"
-              className="rounded-full p-1 text-white/45 hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
         </section>
       )}
 
@@ -541,14 +479,14 @@ export const HomeView: React.FC = () => {
             </section>
           );
         })
-      ) : !(feedSource === 'spotify' && !spotifyStatus?.connected) ? (
+      ) : spotifyStatus?.connected ? (
         <div className="glass-panel rounded-3xl p-10 text-center space-y-2">
           <Music className="mx-auto h-10 w-10 text-white/30" />
           <div className="text-base font-semibold text-white/80">
             No feed items available yet
           </div>
           <p className="text-xs text-white/50 max-w-md mx-auto">
-            Try refreshing the feed, switching sources above, or connecting your Chrome accounts.
+            Try refreshing the feed or syncing your Spotify library.
           </p>
         </div>
       ) : null}

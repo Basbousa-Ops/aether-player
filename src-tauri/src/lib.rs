@@ -75,51 +75,23 @@ fn interleave_vecs<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
 #[tauri::command]
 async fn unified_home(
     app_state: State<'_, AppState>,
-    source: Option<String>,
+    _source: Option<String>,
 ) -> Result<Vec<HomeSection>, String> {
-    let mode = source.unwrap_or_else(|| "mixed".to_string()).to_ascii_lowercase();
-    match mode.as_str() {
-        "spotify" => spotify::spotify_home(&app_state.db, &app_state.http).await,
-        "ytm" => ytm::ytm_home(&app_state.db, &app_state.http).await,
-        _ => {
-            let (sp_res, ytm_res) = tokio::join!(
-                spotify::spotify_home(&app_state.db, &app_state.http),
-                ytm::ytm_home(&app_state.db, &app_state.http),
-            );
-            let sp = sp_res.unwrap_or_default();
-            let ytm_secs = ytm_res.unwrap_or_default();
-            Ok(interleave_vecs(sp, ytm_secs))
-        }
-    }
+    spotify::spotify_home(&app_state.db, &app_state.http).await
 }
 
 #[tauri::command]
 async fn unified_search(
     app_state: State<'_, AppState>,
     query: String,
-    source: Option<String>,
-    filter: Option<String>,
+    _source: Option<String>,
+    _filter: Option<String>,
 ) -> Result<Vec<Track>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let mode = source.unwrap_or_else(|| "mixed".to_string()).to_ascii_lowercase();
-    let f = filter.unwrap_or_else(|| "songs".to_string());
-
-    match mode.as_str() {
-        "spotify" => spotify::spotify_search(&app_state.db, &app_state.http, trimmed).await,
-        "ytm" => ytm::ytm_search(&app_state.db, &app_state.http, trimmed, &f).await,
-        _ => {
-            let (sp_res, ytm_res) = tokio::join!(
-                spotify::spotify_search(&app_state.db, &app_state.http, trimmed),
-                ytm::ytm_search(&app_state.db, &app_state.http, trimmed, &f),
-            );
-            let sp = sp_res.unwrap_or_default();
-            let yt = ytm_res.unwrap_or_default();
-            Ok(interleave_vecs(sp, yt))
-        }
-    }
+    spotify::spotify_search(&app_state.db, &app_state.http, trimmed).await
 }
 
 // ─── YouTube Music Commands ───────────────────────────────────────────────────
