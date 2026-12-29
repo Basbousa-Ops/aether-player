@@ -1,0 +1,40 @@
+name: Build Dev Shell (Fast, No LTO/NSIS)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-dev-shell:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri -> target'
+
+      - name: Create yt-dlp sidecar placeholder for tauri-build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Set-Content -Path src-tauri/binaries/yt-dlp-x86_64-pc-windows-msvc.exe -Value '' -NoNewline
+
+      - name: Build lightweight Tauri dev shell binary
+        working-directory: src-tauri
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: cargo build --no-default-features
+
+      - name: Upload dev shell binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: aether-dev-shell-debug
+          path: src-tauri/target/debug/aether-player.exe
+          if-no-files-found: error
+          retention-days: 14
