@@ -296,6 +296,37 @@ pub async fn spotify_import_url(
             });
         }
 
+        // Spotify album embeds omit top-level releaseDate; grab it once from track #1's embed
+        let resolved_album_date = if kind == "album" && entity_release_date.is_none() {
+            if let Some(first_sid) = tracks.first().and_then(|t| t.spotify_id.as_deref()) {
+                let track_embed = format!("https://open.spotify.com/embed/track/{first_sid}");
+                match http.get(&track_embed).header("User-Agent", BROWSER_UA).send().await {
+                    Ok(r) if r.status().is_success() => r
+                        .text()
+                        .await
+                        .ok()
+                        .and_then(|body| NEXT_DATA_RE.captures(&body).and_then(|c| c.get(1)).map(|m| m.as_str().to_string()))
+                        .and_then(|js| serde_json::from_str::<Value>(&js).ok())
+                        .and_then(|val| val.pointer("/props/pageProps/state/data/entity").and_then(extract_iso_date)),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            entity_release_date.clone()
+        };
+
+        if let Some(ref album_date) = resolved_album_date {
+            if kind == "album" {
+                for t in &mut tracks {
+                    if t.release_date.is_none() {
+                        t.release_date = Some(album_date.clone());
+                    }
+                }
+            }
+        }
+
         let track_count = tracks.len();
         Playlist {
             id: format!("spotify:{kind}:{spotify_id}"),

@@ -612,11 +612,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     audioEngine.setLoopyConfig(null);
+    audioEngine.pause();
+    audioEngine.seek(0);
 
     set({
       currentTrack: track,
       queue: nextQueue,
       queueIndex: nextIndex,
+      isPlaying: false,
       isLoadingStream: true,
       streamError: null,
       positionMs: 0,

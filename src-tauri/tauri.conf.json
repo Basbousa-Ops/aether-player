@@ -23,6 +23,22 @@
         "center": true,
         "resizable": true,
         "additionalBrowserArgs": "--disable-background-timer-throttling --autoplay-policy=no-user-gesture-required"
+      },
+      {
+        "label": "miniplayer",
+        "title": "Aether Miniplayer",
+        "url": "index.html?window=miniplayer",
+        "width": 400,
+        "height": 280,
+        "minWidth": 300,
+        "minHeight": 150,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "resizable": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "additionalBrowserArgs": "--disable-background-timer-throttling --autoplay-policy=no-user-gesture-required"
       }
     ],
     "security": {

@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio_proxy::ProxyState;
 use crate::db::{AudioMatchRecord, Database};
@@ -374,35 +374,27 @@ fn toggle_miniplayer_inner(app: &AppHandle) -> Result<bool, String> {
             Ok(false)
         } else {
             let _ = win.unminimize();
+            let _ = win.set_always_on_top(true);
             win.show()
                 .map_err(|e| format!("Failed to show miniplayer: {e}"))?;
             let _ = win.set_focus();
+            if let Some(state) = app.try_state::<AppState>() {
+                if let Ok(guard) = state.latest_player_state.lock() {
+                    if let Some(ref ps) = *guard {
+                        let _ = win.emit("aether://player-state", ps);
+                    }
+                }
+            }
             tracing::info!("[Window] Miniplayer shown");
             Ok(true)
         }
     } else {
-        WebviewWindowBuilder::new(
-            app,
-            "miniplayer",
-            WebviewUrl::App("index.html?window=miniplayer".into()),
-        )
-        .title("Aether Miniplayer")
-        .inner_size(390.0, 260.0)
-        .min_inner_size(300.0, 140.0)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .resizable(true)
-        .skip_taskbar(true)
-        .build()
-        .map_err(|e| format!("Failed to create miniplayer window: {e}"))?;
-        tracing::info!("[Window] Created miniplayer window");
-        Ok(true)
+        Err("Miniplayer window is not initialized".to_string())
     }
 }
 
 #[tauri::command]
-async fn toggle_miniplayer(app: AppHandle) -> Result<bool, String> {
+fn toggle_miniplayer(app: AppHandle) -> Result<bool, String> {
     toggle_miniplayer_inner(&app)
 }
 
@@ -493,6 +485,17 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "miniplayer" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    tracing::info!("[Window] Miniplayer close intercepted -> hidden");
+                } else if window.label() == "main" {
+                    window.app_handle().exit(0);
+                }
+            }
+        })
         .setup(|app| {
             let app_data_dir = app
                 .path()

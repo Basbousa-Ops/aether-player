@@ -47,6 +47,7 @@ pub struct CachedStream {
     pub url: String,
     pub mime_type: String,
     pub duration_ms: i64,
+    pub user_agent: String,
     pub fetched_at: Instant,
 }
 
@@ -144,7 +145,7 @@ impl ProxyState {
             "-f",
             "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
             "--print",
-            "%(ext)s|%(duration)s|%(url)s",
+            "%(ext)s|%(duration)s|%(http_headers.User-Agent)s|%(url)s",
             &watch_url,
         ]);
 
@@ -183,10 +184,17 @@ impl ProxyState {
                 )
             })?;
 
-        let mut parts = line.splitn(3, '|');
+        let mut parts = line.splitn(4, '|');
         let ext = parts.next().unwrap_or("webm").trim().to_ascii_lowercase();
         let dur_str = parts.next().unwrap_or("0").trim();
+        let raw_ua = parts.next().unwrap_or("").trim();
         let stream_url = parts.next().unwrap_or("").trim().to_string();
+
+        let user_agent = if !raw_ua.is_empty() && raw_ua != "NA" && raw_ua != "None" {
+            raw_ua.to_string()
+        } else {
+            BROWSER_UA.to_string()
+        };
 
         if !stream_url.starts_with("http") {
             return Err(format!("Invalid stream URL returned by yt-dlp for {video_id}"));
@@ -212,6 +220,7 @@ impl ProxyState {
             url: stream_url,
             mime_type,
             duration_ms,
+            user_agent,
             fetched_at: Instant::now(),
         };
 
@@ -529,13 +538,13 @@ async fn health_handler() -> Json<serde_json::Value> {
 async fn fetch_upstream_stream(
     http: &Client,
     url: &str,
+    user_agent: &str,
     range_header: Option<&HeaderValue>,
 ) -> Result<reqwest::Response, String> {
     let mut req = http
         .get(url)
-        .header("User-Agent", BROWSER_UA)
-        .header("Origin", "https://music.youtube.com")
-        .header("Referer", "https://music.youtube.com/");
+        .header("User-Agent", user_agent)
+        .header("Accept", "*/*");
 
     if let Some(range) = range_header {
         if let Ok(r_str) = range.to_str() {
@@ -563,7 +572,7 @@ async fn stream_handler(
         }
     };
 
-    let mut upstream = match fetch_upstream_stream(&state.http, &cached.url, range).await {
+    let mut upstream = match fetch_upstream_stream(&state.http, &cached.url, &cached.user_agent, range).await {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("[AudioProxy] /stream/{} fetch failed: {}", video_id, e);
@@ -584,7 +593,7 @@ async fn stream_handler(
         match state.resolve_video_stream(&video_id).await {
             Ok(fresh) => {
                 cached = fresh;
-                match fetch_upstream_stream(&state.http, &cached.url, range).await {
+                match fetch_upstream_stream(&state.http, &cached.url, &cached.user_agent, range).await {
                     Ok(r) => upstream = r,
                     Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
                 }
