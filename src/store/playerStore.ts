@@ -7,6 +7,7 @@ import { extractColorsFromImage } from '../lib/format';
 import type {
   AppInfo,
   CinemaStyle,
+  FeedSourceFilter,
   HomeSection,
   InterfaceTheme,
   ListeningStats,
@@ -17,6 +18,7 @@ import type {
   RepeatMode,
   SpotifyAuthStatus,
   Track,
+  YtmAuthStatus,
 } from '../types/aether';
 
 export type ActiveView =
@@ -70,7 +72,10 @@ interface PlayerStoreState {
   homeLoading: boolean;
   stats: ListeningStats | null;
   statsLoading: boolean;
+  feedSource: FeedSourceFilter;
   spotifyStatus: SpotifyAuthStatus | null;
+  ytmStatus: YtmAuthStatus | null;
+  isSyncingAccounts: boolean;
   discordRpcEnabled: boolean;
   toastMessage: string | null;
   toastType: ToastType;
@@ -79,10 +84,18 @@ interface PlayerStoreState {
 
   // Actions
   init: () => Promise<void>;
-  refreshHome: () => Promise<void>;
+  refreshHome: (sourceOverride?: FeedSourceFilter) => Promise<void>;
   refreshLibrary: () => Promise<void>;
   refreshStats: () => Promise<void>;
   refreshSpotifyStatus: () => Promise<void>;
+  refreshYtmStatus: () => Promise<void>;
+
+  setFeedSource: (source: FeedSourceFilter) => Promise<void>;
+  loginYtm: () => Promise<void>;
+  disconnectYtm: () => Promise<void>;
+  loginSpotify: () => Promise<void>;
+  disconnectSpotify: () => Promise<void>;
+  syncAllAccounts: (silent?: boolean) => Promise<void>;
 
   playTrack: (track: Track, newQueue?: Track[], startIndex?: number) => Promise<void>;
   playQueueIndex: (index: number) => Promise<void>;
@@ -140,15 +153,15 @@ interface PlayerStoreState {
   clearToast: () => void;
 }
 
-// Module-level coordination refs (outside Zustand state for zero re-render overhead)
 let playRequestId = 0;
+let homeRequestId = 0;
 let lastBroadcastAt = 0;
 let toastTimer: number | null = null;
 let sleepInterval: number | null = null;
 let unlistenMiniplayer: (() => void) | null = null;
+let unlistenAuth: (() => void) | null = null;
 let keydownBound = false;
 
-// Afterglow play tracking
 let playTracker: {
   track: Track | null;
   startedAt: number;
@@ -193,7 +206,7 @@ function buildSyncState(state: PlayerStoreState): PlayerSyncState {
 function broadcastState(state: PlayerStoreState, force = false) {
   if (!isTauriEnv()) return;
   const now = performance.now();
-  if (!force && now - lastBroadcastAt < 180) return;
+  if (!force && now - lastBroadcastAt < 250) return;
   lastBroadcastAt = now;
   void api.broadcastPlayerState(buildSyncState(state)).catch(() => {});
 }
@@ -262,7 +275,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   homeLoading: false,
   stats: null,
   statsLoading: false,
+  feedSource: 'mixed',
   spotifyStatus: null,
+  ytmStatus: null,
+  isSyncingAccounts: false,
   discordRpcEnabled: true,
   toastMessage: null,
   toastType: 'info',
@@ -275,14 +291,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     applyAccentCssVars(get().accentColor, get().secondaryColor);
     applyThemeAttribute(get().interfaceTheme);
 
-    // Wire audioEngine callbacks
     audioEngine.setCallbacks({
       onTimeUpdate: (posMs, durMs) => {
         const prev = get();
         const nextDur = durMs > 0 ? durMs : prev.durationMs;
         set({ positionMs: posMs, durationMs: nextDur });
 
-        // Accumulate Afterglow listening time while playing
         if (prev.isPlaying && playTracker.track) {
           const now = Date.now();
           const delta = Math.min(1000, Math.max(0, now - playTracker.lastTickAt));
@@ -343,7 +357,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       },
     });
 
-    // Global keyboard shortcuts
     if (!keydownBound && typeof window !== 'undefined') {
       keydownBound = true;
       window.addEventListener('keydown', (e) => {
@@ -398,7 +411,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       });
     }
 
-    // Sleep timer interval
     if (sleepInterval === null && typeof window !== 'undefined') {
       sleepInterval = window.setInterval(() => {
         const endsAt = get().sleepTimerEndsAt;
@@ -465,19 +477,66 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         }
       );
     } catch {
-      // Ignore event listener failure outside Tauri
+      // ignore outside Tauri
     }
 
-    // Hydrate backend state & saved settings in parallel
+    // Listen to Google / Spotify Auth Completion events
+    try {
+      if (unlistenAuth) unlistenAuth();
+      unlistenAuth = await listen<{ provider?: 'ytm' | 'spotify'; connected?: boolean }>(
+        'aether://auth-updated',
+        (event) => {
+          const { provider, connected } = event.payload ?? {};
+          void (async () => {
+            await Promise.allSettled([
+              get().refreshYtmStatus(),
+              get().refreshSpotifyStatus(),
+            ]);
+
+            if (connected) {
+              const label =
+                provider === 'spotify'
+                  ? 'Spotify'
+                  : provider === 'ytm'
+                    ? 'YouTube Music'
+                    : 'your account';
+              get().showToast(`Signed in to ${label} — syncing your library…`, 'info');
+              await get().syncAllAccounts(false);
+            } else {
+              await Promise.allSettled([
+                get().refreshLibrary(),
+                get().refreshHome(),
+              ]);
+            }
+          })();
+        }
+      );
+    } catch {
+      // ignore outside Tauri
+    }
+
+    // Load saved feed_source before unifiedHome so we fetch the user's preferred feed immediately
+    let savedFeed: FeedSourceFilter = 'mixed';
+    try {
+      const f = await api.getSetting('feed_source');
+      if (f === 'mixed' || f === 'spotify' || f === 'ytm') {
+        savedFeed = f;
+        set({ feedSource: f });
+      }
+    } catch {
+      // default mixed
+    }
+
     set({ homeLoading: true });
     await Promise.allSettled([
       api.getAppInfo().then((appInfo) => set({ appInfo })),
       api.getPlaylists().then((playlists) => set({ playlists })),
       api.getFavorites().then((favorites) => set({ favorites })),
       api.spotifyGetStatus().then((spotifyStatus) => set({ spotifyStatus })),
+      api.ytmGetStatus().then((ytmStatus) => set({ ytmStatus })),
       api.getStats().then((stats) => set({ stats })),
       api
-        .ytmHome()
+        .unifiedHome(savedFeed)
         .then((homeSections) => set({ homeSections, homeLoading: false }))
         .catch(() => set({ homeLoading: false })),
       api.getSetting('theme').then((val) => {
@@ -503,7 +562,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           set({ eqEnabled: enabled, eqPreset: preset, eqBands: bands });
           audioEngine.setEqBands(bands, enabled);
         } catch {
-          // ignore malformed eq setting
+          // ignore
         }
       }),
       api.getSetting('crossfade').then((val) => {
@@ -534,13 +593,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     broadcastState(get(), true);
   },
 
-  refreshHome: async () => {
+  refreshHome: async (sourceOverride) => {
     if (!isTauriEnv()) return;
+    const reqId = ++homeRequestId;
+    const source = sourceOverride ?? get().feedSource;
     set({ homeLoading: true });
     try {
-      const homeSections = await api.ytmHome();
+      const homeSections = await api.unifiedHome(source);
+      if (reqId !== homeRequestId) return;
       set({ homeSections, homeLoading: false });
     } catch {
+      if (reqId !== homeRequestId) return;
       set({ homeLoading: false });
     }
   },
@@ -576,10 +639,118 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
   },
 
+  refreshYtmStatus: async () => {
+    if (!isTauriEnv()) return;
+    try {
+      const ytmStatus = await api.ytmGetStatus();
+      set({ ytmStatus });
+    } catch {
+      // ignore
+    }
+  },
+
+  setFeedSource: async (source) => {
+    set({ feedSource: source });
+    if (isTauriEnv()) {
+      void api.setSetting('feed_source', source).catch(() => {});
+      await get().refreshHome(source);
+    }
+  },
+
+  loginYtm: async () => {
+    if (!isTauriEnv()) return;
+    try {
+      await api.ytmLoginWindow();
+      get().showToast(
+        'Sign in with your Google account in the popup window',
+        'info'
+      );
+    } catch (err) {
+      get().showToast(
+        `Could not open Google sign-in: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  },
+
+  disconnectYtm: async () => {
+    if (!isTauriEnv()) return;
+    try {
+      await api.ytmDisconnect();
+      await Promise.allSettled([
+        get().refreshYtmStatus(),
+        get().refreshLibrary(),
+        get().refreshHome(),
+      ]);
+      get().showToast('Signed out of YouTube Music', 'info');
+    } catch (err) {
+      get().showToast(
+        `Could not sign out of YouTube Music: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  },
+
+  loginSpotify: async () => {
+    if (!isTauriEnv()) return;
+    try {
+      await api.spotifyLoginWindow();
+      get().showToast('Sign in to Spotify in the popup window', 'info');
+    } catch (err) {
+      get().showToast(
+        `Could not open Spotify sign-in: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  },
+
+  disconnectSpotify: async () => {
+    if (!isTauriEnv()) return;
+    try {
+      await api.spotifyDisconnect();
+      await Promise.allSettled([
+        get().refreshSpotifyStatus(),
+        get().refreshLibrary(),
+        get().refreshHome(),
+      ]);
+      get().showToast('Signed out of Spotify', 'info');
+    } catch (err) {
+      get().showToast(
+        `Could not sign out of Spotify: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  },
+
+  syncAllAccounts: async (silent = false) => {
+    if (!isTauriEnv() || get().isSyncingAccounts) return;
+    set({ isSyncingAccounts: true });
+    try {
+      await api.syncAllAccounts();
+      await Promise.allSettled([
+        get().refreshSpotifyStatus(),
+        get().refreshYtmStatus(),
+        get().refreshLibrary(),
+        get().refreshHome(),
+      ]);
+      if (!silent) {
+        get().showToast('Synced your Liked Songs, Playlists & Home feed!', 'success');
+      }
+    } catch (err) {
+      if (!silent) {
+        get().showToast(
+          `Sync failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
+    } finally {
+      set({ isSyncingAccounts: false });
+    }
+  },
+
   playTrack: async (track, newQueue, startIndex) => {
     const reqId = ++playRequestId;
 
-    // Record previous track's play if qualified
     flushPlayRecord(15000);
     playTracker = {
       track,
@@ -589,7 +760,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       recorded: false,
     };
 
-    // Determine queue & index
     let nextQueue = get().queue;
     let nextIndex = get().queueIndex;
 
@@ -612,14 +782,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     audioEngine.setLoopyConfig(null);
-    audioEngine.pause();
-    audioEngine.seek(0);
 
     set({
       currentTrack: track,
       queue: nextQueue,
       queueIndex: nextIndex,
-      isPlaying: false,
       isLoadingStream: true,
       streamError: null,
       positionMs: 0,
@@ -632,7 +799,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     broadcastState(get(), true);
     audioEngine.updateMediaSession(track, false, 0, track.duration_ms || 0);
 
-    // 1. Dynamic Album-Art Color Extraction
     const proxyPort = get().appInfo?.proxy_port;
     void extractColorsFromImage(track.artwork_url, proxyPort).then(({ accent, secondary }) => {
       if (reqId !== playRequestId) return;
@@ -646,7 +812,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return;
     }
 
-    // 2. Load Loopy Loop config in parallel
     void api
       .getLoopy(track.id)
       .then((cfg) => {
@@ -668,7 +833,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         audioEngine.setLoopyConfig(blank);
       });
 
-    // 3. Load Spicy Lyrics in parallel
     void api
       .getLyrics(track, false)
       .then((lyricsData) => {
@@ -681,7 +845,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         set({ lyricsLoading: false });
       });
 
-    // 4. Enrich Release Date in parallel if missing
     if (!track.release_date) {
       void api
         .enrichReleaseDate(track)
@@ -708,7 +871,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         .catch(() => {});
     }
 
-    // 5. Resolve ad-free audio stream & start playback
     try {
       const resolution = await api.resolveStream(track);
       if (reqId !== playRequestId) return;
@@ -716,7 +878,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       const resolvedDuration =
         resolution.duration_ms > 0 ? resolution.duration_ms : track.duration_ms;
 
-      // Keep resolved ytm_video_id on current track
       set((st) => ({
         durationMs: resolvedDuration,
         currentTrack:
@@ -735,7 +896,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       broadcastState(get(), true);
       syncDiscordRpc(get());
 
-      // 6. Auto-populate Radio Up Next if single-track queue
       const currentQueue = get().queue;
       const currentIdx = get().queueIndex;
       const videoId = track.ytm_video_id || resolution.ytm_video_id;
@@ -750,13 +910,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
               set((st) => ({
                 queue: [...st.queue, ...filtered],
               }));
-              // Prefetch first radio track
               void api.prefetchStream(filtered[0]).catch(() => {});
             }
           })
           .catch(() => {});
       } else if (currentIdx + 1 < currentQueue.length) {
-        // 7. Prefetch next track in queue
         void api.prefetchStream(currentQueue[currentIdx + 1]).catch(() => {});
       }
     } catch (err) {
@@ -811,7 +969,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       try {
         await audioEngine.play();
       } catch {
-        // If audio element has no src loaded yet (e.g., error recovery), retry playTrack
         if (st.streamError) {
           await get().playTrack(st.currentTrack, st.queue, st.queueIndex);
         }
@@ -924,7 +1081,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       track_id: track.id,
     };
 
-    // Ensure valid ordering if both A and B are set
     if (
       next.start_sec != null &&
       next.end_sec != null &&
@@ -1018,7 +1174,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       }
     }
 
-    // Update ytm_video_id across store
     set((st) => ({
       swapSourceTrack: null,
       currentTrack:
@@ -1032,7 +1187,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     get().showToast(`Swapped audio to "${newYtmTrack.title}"`, 'success');
 
-    // If currently playing this track, seamlessly hot-swap stream preserving position
     const current = get().currentTrack;
     if (current && current.id === track.id && isTauriEnv()) {
       const resumeSec = audioEngine.getCurrentTimeMs() / 1000;
@@ -1110,7 +1264,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   toggleFavorite: async (track) => {
     const already = get().favorites.some((f) => f.id === track.id);
-    // Optimistic update
     set((st) => ({
       favorites: already
         ? st.favorites.filter((f) => f.id !== track.id)
@@ -1125,7 +1278,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           'info'
         );
       } catch {
-        // revert on error
         await get().refreshLibrary();
       }
     }
@@ -1287,7 +1439,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       const opened = await api.toggleMiniplayer();
       set({ miniplayerOpen: opened });
       if (opened) {
-        // Broadcast twice (immediately + shortly after window mount) so hydration is rock-solid
         broadcastState(get(), true);
         window.setTimeout(() => broadcastState(get(), true), 350);
       }

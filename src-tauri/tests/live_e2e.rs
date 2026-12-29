@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aether_player_lib::audio_proxy::{self, ProxyState};
 use aether_player_lib::db::Database;
@@ -21,14 +21,22 @@ async fn live_backend_e2e_smoke() {
         .build()
         .expect("build http client");
 
-    // 1. YTM Home
-    let sections = ytm::ytm_home(&http).await.expect("ytm_home");
+    // 0. Auth status checks on fresh DB
+    let ytm_status = ytm::ytm_get_status(&db).expect("ytm_get_status");
+    assert!(!ytm_status.connected);
+    let sp_status = spotify::spotify_get_status(&db).expect("spotify_get_status");
+    assert!(!sp_status.connected);
+    assert!(sp_status.avatar_url.is_none());
+
+    // 1. YTM Home (anonymous fallback tagged source="ytm")
+    let sections = ytm::ytm_home(&db, &http).await.expect("ytm_home");
     assert!(!sections.is_empty(), "ytm_home should return playable sections");
+    assert!(sections.iter().all(|s| s.source == "ytm"));
     let total_home_tracks: usize = sections.iter().map(|s| s.items.len()).sum();
     assert!(total_home_tracks > 0, "ytm_home should contain playable tracks");
 
     // 2. YTM Search
-    let results = ytm::ytm_search(&http, "Blinding Lights The Weeknd", "songs")
+    let results = ytm::ytm_search(&db, &http, "Blinding Lights The Weeknd", "songs")
         .await
         .expect("ytm_search");
     assert!(!results.is_empty(), "ytm_search should return songs");
@@ -42,14 +50,13 @@ async fn live_backend_e2e_smoke() {
     );
 
     // 3. YTM Up Next
-    let up_next = ytm::ytm_up_next(&http, first.ytm_video_id.as_deref().unwrap())
+    let up_next = ytm::ytm_up_next(&db, &http, first.ytm_video_id.as_deref().unwrap())
         .await
         .expect("ytm_up_next");
     assert!(up_next.len() >= 5, "ytm_up_next should return radio queue");
 
-    // 4. Audio Proxy + yt-dlp stream resolution + Range streaming + Artwork CORS proxy
+    // 4. Instant <1.5s InnerTube IOS Audio Resolution + Range Streaming + Artwork CORS proxy
     let proxy_state = Arc::new(ProxyState::new(http.clone()));
-    assert!(proxy_state.is_yt_dlp_ready().await, "yt-dlp sidecar must be detected");
     let port = audio_proxy::start_proxy_server(proxy_state.clone())
         .await
         .expect("start axum proxy");
@@ -61,10 +68,20 @@ async fn live_backend_e2e_smoke() {
         .expect("GET /health");
     assert!(health.status().is_success());
 
+    let resolve_start = Instant::now();
     let resolved = audio_proxy::resolve_track_stream(&db, &proxy_state, port, &first)
         .await
         .expect("resolve_track_stream");
-    assert!(resolved.proxy_url.starts_with(&format!("http://127.0.0.1:{port}/stream/")));
+    let resolve_ms = resolve_start.elapsed().as_millis();
+    tracing::info!("[E2E] Stream resolved in {}ms -> {}", resolve_ms, resolved.proxy_url);
+    assert!(
+        resolve_ms < 2000,
+        "Expected InnerTube IOS fast resolve (<2000ms), took {}ms",
+        resolve_ms
+    );
+    assert!(resolved
+        .proxy_url
+        .starts_with(&format!("http://127.0.0.1:{port}/stream/")));
 
     let stream_resp = http
         .get(&resolved.proxy_url)
@@ -72,7 +89,11 @@ async fn live_backend_e2e_smoke() {
         .send()
         .await
         .expect("GET /stream with Range");
-    assert_eq!(stream_resp.status().as_u16(), 206, "Range request must return 206 Partial Content");
+    assert_eq!(
+        stream_resp.status().as_u16(),
+        206,
+        "Range request must return 206 Partial Content"
+    );
     assert_eq!(
         stream_resp
             .headers()
@@ -102,12 +123,20 @@ async fn live_backend_e2e_smoke() {
     assert!(art_resp.bytes().await.unwrap().len() > 1000);
 
     // 5. Lyrics Waterfall (word-sync) + Offset preservation across refresh
-    db.set_lyrics_offset(&first.id, -250).expect("set_lyrics_offset");
+    db.set_lyrics_offset(&first.id, -250)
+        .expect("set_lyrics_offset");
     let lyr = lyrics::get_lyrics(&db, &http, &first, true)
         .await
         .expect("get_lyrics");
-    assert_eq!(lyr.sync_type, "word", "expected word-synced lyrics, got {} ({})", lyr.sync_type, lyr.provider);
-    assert_eq!(lyr.offset_ms, -250, "offset_ms must be preserved across refresh");
+    assert_eq!(
+        lyr.sync_type, "word",
+        "expected word-synced lyrics, got {} ({})",
+        lyr.sync_type, lyr.provider
+    );
+    assert_eq!(
+        lyr.offset_ms, -250,
+        "offset_ms must be preserved across refresh"
+    );
     assert!(!lyr.lines.is_empty());
 
     // 6. Release Date Enrichment
@@ -125,7 +154,10 @@ async fn live_backend_e2e_smoke() {
     )
     .await
     .expect("spotify_import_url album");
-    assert!(!sp_album.tracks.is_empty(), "Spotify album import must extract tracks");
+    assert!(
+        !sp_album.tracks.is_empty(),
+        "Spotify album import must extract tracks"
+    );
     let sp_track: Track = sp_album.tracks[0].clone();
     assert!(!sp_track.artist.contains('\u{00a0}'), "NBSP should be cleaned");
 
@@ -134,10 +166,14 @@ async fn live_backend_e2e_smoke() {
         .expect("match spotify track to ytm");
     assert!(!matched.ytm_video_id.is_empty());
 
-    // 8. SQLite CRUD: Playlists, Favorites, Loopy, Stats, Settings
-    let local_pl = db.create_playlist("E2E Mix", "Test").expect("create_playlist");
-    db.add_track_to_playlist(&local_pl.id, &first).expect("add track");
-    assert!(db.toggle_favorite(&first).expect("fav on"));
+    // 8. SQLite CRUD: Playlists, idempotent add_favorite, Loopy, Stats
+    let local_pl = db
+        .create_playlist("E2E Mix", "Test")
+        .expect("create_playlist");
+    db.add_track_to_playlist(&local_pl.id, &first)
+        .expect("add track");
+    db.add_favorite(&first).expect("add_favorite 1");
+    db.add_favorite(&first).expect("add_favorite 2 idempotent");
     assert_eq!(db.get_favorites().expect("get_favorites").len(), 1);
 
     db.save_loopy(&LoopyConfig {

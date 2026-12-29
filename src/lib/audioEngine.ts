@@ -47,6 +47,7 @@ class AudioEngine {
   private callbacks: AudioEngineCallbacks = {};
   private timeSubscribers = new Set<TimeSubscriber>();
   private rafId: number | null = null;
+  private lastSubEmitAt = 0;
   private lastStoreEmitAt = 0;
   private dspAttached = false;
 
@@ -62,12 +63,27 @@ class AudioEngine {
     });
 
     this.audio.addEventListener('pause', () => {
+      this.stopMonitor();
       this.callbacks.onPlayingChange?.(false);
     });
 
     this.audio.addEventListener('ended', () => {
+      this.stopMonitor();
       this.callbacks.onPlayingChange?.(false);
       this.callbacks.onEnded?.();
+    });
+
+    // Background fallback: enforce Loopy & store sync when window is minimized/hidden
+    this.audio.addEventListener('timeupdate', () => {
+      if (this.audio.paused) return;
+      const now = performance.now();
+      this.enforceLoopy(now);
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (now - this.lastStoreEmitAt >= 250) {
+          this.lastStoreEmitAt = now;
+          this.callbacks.onTimeUpdate?.(this.getCurrentTimeMs(), this.getDurationMs());
+        }
+      }
     });
 
     this.audio.addEventListener('loadedmetadata', () => {
@@ -76,6 +92,7 @@ class AudioEngine {
     });
 
     this.audio.addEventListener('error', () => {
+      this.stopMonitor();
       const code = this.audio.error?.code;
       const reason =
         code === 1
@@ -89,6 +106,16 @@ class AudioEngine {
                 : 'Audio playback error';
       this.callbacks.onError?.(reason);
     });
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          this.stopMonitor();
+        } else if (!this.audio.paused) {
+          this.startMonitor();
+        }
+      });
+    }
 
     this.setupMediaSessionHandlers();
   }
@@ -132,7 +159,6 @@ class AudioEngine {
       const gain = ctx.createGain();
       gain.gain.value = this.muted ? 0 : this.volume;
 
-      // Wire chain: source -> filters[0..9] -> analyser -> gain -> destination
       let prev: AudioNode = source;
       for (const f of filters) {
         prev.connect(f);
@@ -148,14 +174,13 @@ class AudioEngine {
       this.analyser = analyser;
       this.gainNode = gain;
       this.freqData = new Uint8Array(analyser.frequencyBinCount);
-      this.audio.volume = 1; // GainNode now controls master volume
+      this.audio.volume = 1;
       this.dspAttached = true;
 
       if (ctx.state === 'suspended') {
         void ctx.resume().catch(() => {});
       }
     } catch {
-      // Fallback gracefully to direct HTMLAudioElement volume control
       this.dspAttached = false;
       this.audio.volume = this.muted ? 0 : this.volume;
     }
@@ -209,7 +234,6 @@ class AudioEngine {
   async loadUrl(url: string, autoplay: boolean, startAtSec = 0): Promise<void> {
     this.ensureAudioGraph();
 
-    // Smooth fade-out if crossfade enabled and currently playing
     if (this.crossfadeSec > 0 && !this.audio.paused && this.ctx && this.gainNode) {
       const fade = Math.min(this.crossfadeSec * 0.35, 0.6);
       const now = this.ctx.currentTime;
@@ -219,6 +243,7 @@ class AudioEngine {
       await new Promise((r) => window.setTimeout(r, fade * 1000));
     }
 
+    this.stopMonitor();
     this.audio.pause();
     this.audio.src = url;
     this.audio.load();
@@ -276,6 +301,7 @@ class AudioEngine {
   }
 
   pause(): void {
+    this.stopMonitor();
     this.audio.pause();
   }
 
@@ -315,7 +341,6 @@ class AudioEngine {
   getBassEnergy(): number {
     if (!this.analyser || this.audio.paused) return 0;
     this.analyser.getByteFrequencyData(this.freqData);
-    // Average lower frequency bins (sub-bass + punchy bass)
     let sum = 0;
     const bins = Math.min(10, this.freqData.length);
     for (let i = 0; i < bins; i++) {
@@ -333,7 +358,6 @@ class AudioEngine {
     const len = this.freqData.length;
     const out: number[] = new Array(count);
 
-    // Log-ish curve so lower and mid musical frequencies fill nicely
     for (let i = 0; i < count; i++) {
       const t0 = i / count;
       const t1 = (i + 1) / count;
@@ -348,64 +372,82 @@ class AudioEngine {
     return out;
   }
 
+  private enforceLoopy(now: number): void {
+    const loopy = this.loopy;
+    if (!loopy || now - this.lastJumpAt <= 120) return;
+    if (!Number.isFinite(this.audio.currentTime)) return;
+    const currentSec = this.audio.currentTime;
+
+    let jumped = false;
+    if (loopy.skip_zones && loopy.skip_zones.length > 0) {
+      for (const zone of loopy.skip_zones) {
+        if (
+          zone.end_sec > zone.start_sec + 0.1 &&
+          currentSec >= zone.start_sec &&
+          currentSec < zone.end_sec - 0.1
+        ) {
+          const dur = Number.isFinite(this.audio.duration) ? this.audio.duration : zone.end_sec;
+          this.audio.currentTime = Math.min(zone.end_sec, Math.max(0, dur - 0.05));
+          this.lastJumpAt = now;
+          jumped = true;
+          break;
+        }
+      }
+    }
+
+    if (
+      !jumped &&
+      loopy.loop_enabled &&
+      loopy.start_sec != null &&
+      loopy.end_sec != null &&
+      loopy.end_sec > loopy.start_sec + 0.2 &&
+      currentSec >= loopy.end_sec
+    ) {
+      this.audio.currentTime = loopy.start_sec;
+      this.lastJumpAt = now;
+    }
+  }
+
+  private stopMonitor(): void {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
   private startMonitor(): void {
     if (this.rafId !== null) return;
+    if (this.audio.paused) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+
     const tick = (now: number) => {
       this.rafId = null;
 
-      if (!this.audio.paused && Number.isFinite(this.audio.currentTime)) {
-        const currentSec = this.audio.currentTime;
-        const loopy = this.loopy;
+      if (this.audio.paused || (typeof document !== 'undefined' && document.hidden)) {
+        return;
+      }
 
-        // Enforce Loopy Loop & Skip Zones with frame-level precision
-        if (loopy && now - this.lastJumpAt > 120) {
-          // 1. Check Skip Zones first
-          let jumped = false;
-          if (loopy.skip_zones && loopy.skip_zones.length > 0) {
-            for (const zone of loopy.skip_zones) {
-              if (
-                zone.end_sec > zone.start_sec + 0.1 &&
-                currentSec >= zone.start_sec &&
-                currentSec < zone.end_sec - 0.1
-              ) {
-                const dur = Number.isFinite(this.audio.duration) ? this.audio.duration : zone.end_sec;
-                this.audio.currentTime = Math.min(zone.end_sec, Math.max(0, dur - 0.05));
-                this.lastJumpAt = now;
-                jumped = true;
-                break;
-              }
-            }
-          }
-
-          // 2. Check A-B Loop
-          if (
-            !jumped &&
-            loopy.loop_enabled &&
-            loopy.start_sec != null &&
-            loopy.end_sec != null &&
-            loopy.end_sec > loopy.start_sec + 0.2 &&
-            currentSec >= loopy.end_sec
-          ) {
-            this.audio.currentTime = loopy.start_sec;
-            this.lastJumpAt = now;
-          }
-        }
+      if (Number.isFinite(this.audio.currentTime)) {
+        this.enforceLoopy(now);
 
         const posMs = this.audio.currentTime * 1000;
-        const durMs = this.getDurationMs();
 
-        // Notify 60fps subscribers (LyricsView, LoopySeekbar, CinemaMode)
-        this.timeSubscribers.forEach((fn) => fn(posMs));
-
-        // Throttled store update (~140ms) to keep React tree fast
-        if (now - this.lastStoreEmitAt >= 140) {
-          this.lastStoreEmitAt = now;
-          this.callbacks.onTimeUpdate?.(posMs, durMs);
+        // 20Hz (50ms) subscriber updates for silky lyrics/seekbar without 60fps React thrashing
+        if (now - this.lastSubEmitAt >= 50) {
+          this.lastSubEmitAt = now;
+          this.timeSubscribers.forEach((fn) => fn(posMs));
         }
 
-        this.rafId = window.requestAnimationFrame(tick);
+        // 4Hz (250ms) store updates
+        if (now - this.lastStoreEmitAt >= 250) {
+          this.lastStoreEmitAt = now;
+          this.callbacks.onTimeUpdate?.(posMs, this.getDurationMs());
+        }
       }
+
+      this.rafId = window.requestAnimationFrame(tick);
     };
+
     this.rafId = window.requestAnimationFrame(tick);
   }
 
@@ -439,7 +481,7 @@ class AudioEngine {
         this.seek(this.audio.currentTime + offset);
       });
     } catch {
-      // Some handlers may be unsupported on older runtimes
+      // Ignore unsupported handlers
     }
   }
 

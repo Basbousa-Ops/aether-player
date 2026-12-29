@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AppInfo,
+  FeedSourceFilter,
   HomeSection,
   ListeningStats,
   LoopyConfig,
@@ -10,6 +11,7 @@ import type {
   SpotifyAuthStatus,
   StreamResolution,
   Track,
+  YtmAuthStatus,
 } from '../types/aether';
 
 export const isTauriEnv = (): boolean =>
@@ -18,7 +20,21 @@ export const isTauriEnv = (): boolean =>
 export const api = {
   getAppInfo: () => invoke<AppInfo>('get_app_info'),
 
-  // YouTube Music
+  // Unified Multi-Source Feed & Search
+  unifiedHome: (source?: FeedSourceFilter) =>
+    invoke<HomeSection[]>('unified_home', { source: source ?? 'mixed' }),
+  unifiedSearch: (query: string, source?: FeedSourceFilter, filter?: string) =>
+    invoke<Track[]>('unified_search', {
+      query,
+      source: source ?? 'mixed',
+      filter: filter ?? 'songs',
+    }),
+
+  // YouTube Music (Google Account + InnerTube)
+  ytmGetStatus: () => invoke<YtmAuthStatus>('ytm_get_status'),
+  ytmLoginWindow: () => invoke<void>('ytm_login_window'),
+  ytmDisconnect: () => invoke<void>('ytm_disconnect'),
+  ytmSyncLibrary: () => invoke<Playlist[]>('ytm_sync_library'),
   ytmHome: () => invoke<HomeSection[]>('ytm_home'),
   ytmSearch: (query: string, filter?: string) =>
     invoke<Track[]>('ytm_search', { query, filter: filter ?? 'songs' }),
@@ -41,7 +57,10 @@ export const api = {
   enrichReleaseDate: (track: Track) =>
     invoke<string | null>('enrich_release_date', { track }),
 
-  // Spotify
+  // Spotify (Normal Login + Web API Feed/Library + URL Fallback)
+  spotifyLoginWindow: () => invoke<void>('spotify_login_window'),
+  spotifyHome: () => invoke<HomeSection[]>('spotify_home'),
+  spotifySearch: (query: string) => invoke<Track[]>('spotify_search', { query }),
   spotifyImportUrl: (url: string) => invoke<Playlist>('spotify_import_url', { url }),
   spotifyGetStatus: () => invoke<SpotifyAuthStatus>('spotify_get_status'),
   spotifySaveClientId: (clientId: string) =>
@@ -49,6 +68,7 @@ export const api = {
   spotifyStartOauth: () => invoke<SpotifyAuthStatus>('spotify_start_oauth'),
   spotifySyncLibrary: () => invoke<Playlist[]>('spotify_sync_library'),
   spotifyDisconnect: () => invoke<void>('spotify_disconnect'),
+  syncAllAccounts: () => invoke<void>('sync_all_accounts'),
 
   // Playlists & Favorites
   getPlaylists: () => invoke<Playlist[]>('get_playlists'),
@@ -75,6 +95,7 @@ export const api = {
 
   // Miniplayer & Discord RPC
   toggleMiniplayer: () => invoke<boolean>('toggle_miniplayer'),
+  expandFromMiniplayer: () => invoke<void>('expand_from_miniplayer'),
   setMiniplayerAlwaysOnTop: (enabled: boolean) =>
     invoke<void>('set_miniplayer_always_on_top', { enabled }),
   broadcastPlayerState: (state: PlayerSyncState) =>

@@ -51,10 +51,11 @@ const STYLE_OPTIONS: { id: CinemaStyle; label: string; icon: React.ReactNode }[]
   { id: 'orbit', label: 'Orbit', icon: <Orbit className="h-3.5 w-3.5" /> },
 ];
 
-const StageVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = ({
-  accent,
-  secondary,
-}) => {
+const StageVisualizerCanvas: React.FC<{
+  accent: string;
+  secondary: string;
+  active: boolean;
+}> = ({ accent, secondary, active }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -63,7 +64,7 @@ const StageVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = (
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let rafId = 0;
+    let rafId: number | null = null;
     const smoothed = new Float32Array(48);
 
     const resize = () => {
@@ -76,12 +77,12 @@ const StageVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = (
     resize();
     window.addEventListener('resize', resize);
 
-    const render = () => {
+    const drawFrame = () => {
       const w = canvas.clientWidth || 800;
       const h = canvas.clientHeight || 220;
       ctx.clearRect(0, 0, w, h);
 
-      const spec = audioEngine.getSpectrum(48);
+      const spec = active ? audioEngine.getSpectrum(48) : new Array<number>(48).fill(0);
       const barCount = spec.length;
       const gap = 5;
       const barW = Math.max(3, (w - gap * (barCount - 1)) / barCount);
@@ -92,14 +93,13 @@ const StageVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = (
       grad.addColorStop(1, '#ffffff');
 
       for (let i = 0; i < barCount; i++) {
-        // Mirror from center outwards for symphonic stage feel
         const distFromCenter = Math.abs(i - (barCount - 1) / 2) / ((barCount - 1) / 2);
         const specIdx = Math.min(
           barCount - 1,
           Math.floor(distFromCenter * (barCount - 1))
         );
         const target = spec[specIdx] ?? 0;
-        smoothed[i] += (target - smoothed[i]) * 0.24;
+        smoothed[i] = active ? smoothed[i] + (target - smoothed[i]) * 0.24 : 0;
 
         const barH = Math.max(4, smoothed[i] * (h * 0.88));
         const x = i * (barW + gap);
@@ -107,29 +107,53 @@ const StageVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = (
 
         ctx.fillStyle = grad;
         ctx.shadowColor = accent;
-        ctx.shadowBlur = 14;
+        ctx.shadowBlur = 12;
         ctx.beginPath();
         ctx.roundRect(x, y, barW, barH, [barW / 2, barW / 2, 2, 2]);
         ctx.fill();
       }
       ctx.shadowBlur = 0;
+    };
+
+    const render = () => {
+      rafId = null;
+      if (!active || document.hidden) return;
+      drawFrame();
       rafId = window.requestAnimationFrame(render);
     };
 
-    rafId = window.requestAnimationFrame(render);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', resize);
+    drawFrame();
+    if (active && !document.hidden) {
+      rafId = window.requestAnimationFrame(render);
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      } else if (active && rafId === null) {
+        rafId = window.requestAnimationFrame(render);
+      }
     };
-  }, [accent, secondary]);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [accent, secondary, active]);
 
   return <canvas ref={canvasRef} className="h-44 w-full max-w-4xl" />;
 };
 
-const OrbitVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = ({
-  accent,
-  secondary,
-}) => {
+const OrbitVisualizerCanvas: React.FC<{
+  accent: string;
+  secondary: string;
+  active: boolean;
+}> = ({ accent, secondary, active }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -138,7 +162,7 @@ const OrbitVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = (
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let rafId = 0;
+    let rafId: number | null = null;
     const start = performance.now();
     const smoothSpec = new Float32Array(64);
     const [ar, ag, ab] = hexToRgb(accent);
@@ -154,7 +178,7 @@ const OrbitVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = (
     resize();
     window.addEventListener('resize', resize);
 
-    const render = (now: number) => {
+    const drawFrame = (now: number) => {
       const t = (now - start) * 0.001;
       const w = canvas.clientWidth || 700;
       const h = canvas.clientHeight || 500;
@@ -163,14 +187,15 @@ const OrbitVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = (
       const cx = w / 2;
       const cy = h / 2;
       const baseR = Math.min(w, h) * 0.23;
-      const bass = audioEngine.getBassEnergy();
-      const spec = audioEngine.getSpectrum(64);
+      const bass = active ? audioEngine.getBassEnergy() : 0;
+      const spec = active ? audioEngine.getSpectrum(64) : new Array<number>(64).fill(0);
 
       for (let i = 0; i < 64; i++) {
-        smoothSpec[i] += ((spec[i] ?? 0) - smoothSpec[i]) * 0.22;
+        smoothSpec[i] = active
+          ? smoothSpec[i] + ((spec[i] ?? 0) - smoothSpec[i]) * 0.22
+          : 0;
       }
 
-      // Concentric glowing orbital rings
       for (let rIdx = 0; rIdx < 4; rIdx++) {
         const radius = baseR + 36 + rIdx * 36 + bass * (16 + rIdx * 8);
         ctx.save();
@@ -183,21 +208,19 @@ const OrbitVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = (
         ctx.arc(cx, cy, radius, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Orbiting luminous satellite node
         const speed = (rIdx % 2 === 0 ? 1 : -1) * (0.35 + rIdx * 0.14);
         const angle = t * speed + rIdx * 1.7;
         const px = cx + Math.cos(angle) * radius;
         const py = cy + Math.sin(angle) * radius;
         ctx.fillStyle = '#ffffff';
         ctx.shadowColor = rIdx % 2 === 0 ? accent : secondary;
-        ctx.shadowBlur = 16;
+        ctx.shadowBlur = 14;
         ctx.beginPath();
         ctx.arc(px, py, 3.2 + bass * 2.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
 
-      // Radial audio-reactive spectrum halo around the center cover
       ctx.save();
       for (let i = 0; i < 64; i++) {
         const angle = (i / 64) * Math.PI * 2 + t * 0.18;
@@ -223,16 +246,38 @@ const OrbitVisualizerCanvas: React.FC<{ accent: string; secondary: string }> = (
         ctx.stroke();
       }
       ctx.restore();
+    };
 
+    const render = (now: number) => {
+      rafId = null;
+      if (!active || document.hidden) return;
+      drawFrame(now);
       rafId = window.requestAnimationFrame(render);
     };
 
-    rafId = window.requestAnimationFrame(render);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', resize);
+    drawFrame(performance.now());
+    if (active && !document.hidden) {
+      rafId = window.requestAnimationFrame(render);
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      } else if (active && rafId === null) {
+        rafId = window.requestAnimationFrame(render);
+      }
     };
-  }, [accent, secondary]);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [accent, secondary, active]);
 
   return (
     <canvas
@@ -277,24 +322,53 @@ export const CinemaMode: React.FC = () => {
     setLivePosMs(storePositionMs);
   }, [storePositionMs]);
 
-  // 60fps time + gentle bass energy sampling while Cinema Mode is open
+  // Subscribe time while open; sample bass energy ONLY while playing & visible (~20Hz)
   useEffect(() => {
     if (!cinemaOpen) return;
     const unsub = audioEngine.subscribeTime((ms) => setLivePosMs(ms));
-    let rafId = 0;
+    if (!isPlaying) {
+      setBassEnergy(0);
+      return unsub;
+    }
+
+    let rafId: number | null = null;
     let smooth = 0;
-    const loop = () => {
-      const target = audioEngine.getBassEnergy();
-      smooth += (target - smooth) * 0.16;
-      setBassEnergy(smooth);
+    let lastEmit = 0;
+
+    const loop = (now: number) => {
+      rafId = null;
+      if (document.hidden) return;
+      if (now - lastEmit >= 50) {
+        lastEmit = now;
+        const target = audioEngine.getBassEnergy();
+        smooth += (target - smooth) * 0.2;
+        setBassEnergy(smooth);
+      }
       rafId = window.requestAnimationFrame(loop);
     };
-    rafId = window.requestAnimationFrame(loop);
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      } else if (rafId === null) {
+        rafId = window.requestAnimationFrame(loop);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    if (!document.hidden) {
+      rafId = window.requestAnimationFrame(loop);
+    }
+
     return () => {
       unsub();
-      window.cancelAnimationFrame(rafId);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [cinemaOpen]);
+  }, [cinemaOpen, isPlaying]);
 
   // Live clock ticker for Big Clock style
   useEffect(() => {
@@ -617,6 +691,7 @@ export const CinemaMode: React.FC = () => {
               <StageVisualizerCanvas
                 accent={accentColor}
                 secondary={secondaryColor}
+                active={cinemaOpen && isPlaying}
               />
             </div>
           </div>
@@ -880,6 +955,7 @@ export const CinemaMode: React.FC = () => {
             <OrbitVisualizerCanvas
               accent={accentColor}
               secondary={secondaryColor}
+              active={cinemaOpen && isPlaying}
             />
 
             <div className="relative z-10 flex flex-col items-center gap-6 text-center">

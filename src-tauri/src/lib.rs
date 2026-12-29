@@ -12,14 +12,14 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::audio_proxy::ProxyState;
 use crate::db::{AudioMatchRecord, Database};
 use crate::discord_rpc::DiscordRpcManager;
 use crate::models::{
     AppInfo, HomeSection, ListeningStats, LoopyConfig, LyricsData, PlayerSyncState, Playlist,
-    SpotifyAuthStatus, StreamResolution, Track,
+    SpotifyAuthStatus, StreamResolution, Track, YtmAuthStatus,
 };
 
 pub struct AppState {
@@ -43,11 +43,109 @@ async fn get_app_info(app_state: State<'_, AppState>) -> Result<AppInfo, String>
     })
 }
 
+// ─── Unified Multi-Source Feed & Search ───────────────────────────────────────
+
+fn interleave_vecs<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let mut ia = a.into_iter();
+    let mut ib = b.into_iter();
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(x), Some(y)) => {
+                out.push(x);
+                out.push(y);
+            }
+            (Some(x), None) => {
+                out.push(x);
+                out.extend(ia);
+                break;
+            }
+            (None, Some(y)) => {
+                out.push(y);
+                out.extend(ib);
+                break;
+            }
+            (None, None) => break,
+        }
+    }
+    out
+}
+
+#[tauri::command]
+async fn unified_home(
+    app_state: State<'_, AppState>,
+    source: Option<String>,
+) -> Result<Vec<HomeSection>, String> {
+    let mode = source.unwrap_or_else(|| "mixed".to_string()).to_ascii_lowercase();
+    match mode.as_str() {
+        "spotify" => spotify::spotify_home(&app_state.db, &app_state.http).await,
+        "ytm" => ytm::ytm_home(&app_state.db, &app_state.http).await,
+        _ => {
+            let (sp_res, ytm_res) = tokio::join!(
+                spotify::spotify_home(&app_state.db, &app_state.http),
+                ytm::ytm_home(&app_state.db, &app_state.http),
+            );
+            let sp = sp_res.unwrap_or_default();
+            let ytm_secs = ytm_res.unwrap_or_default();
+            Ok(interleave_vecs(sp, ytm_secs))
+        }
+    }
+}
+
+#[tauri::command]
+async fn unified_search(
+    app_state: State<'_, AppState>,
+    query: String,
+    source: Option<String>,
+    filter: Option<String>,
+) -> Result<Vec<Track>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mode = source.unwrap_or_else(|| "mixed".to_string()).to_ascii_lowercase();
+    let f = filter.unwrap_or_else(|| "songs".to_string());
+
+    match mode.as_str() {
+        "spotify" => spotify::spotify_search(&app_state.db, &app_state.http, trimmed).await,
+        "ytm" => ytm::ytm_search(&app_state.db, &app_state.http, trimmed, &f).await,
+        _ => {
+            let (sp_res, ytm_res) = tokio::join!(
+                spotify::spotify_search(&app_state.db, &app_state.http, trimmed),
+                ytm::ytm_search(&app_state.db, &app_state.http, trimmed, &f),
+            );
+            let sp = sp_res.unwrap_or_default();
+            let yt = ytm_res.unwrap_or_default();
+            Ok(interleave_vecs(sp, yt))
+        }
+    }
+}
+
 // ─── YouTube Music Commands ───────────────────────────────────────────────────
 
 #[tauri::command]
+async fn ytm_get_status(app_state: State<'_, AppState>) -> Result<YtmAuthStatus, String> {
+    ytm::ytm_get_status(&app_state.db)
+}
+
+#[tauri::command]
+async fn ytm_login_window(app: AppHandle, app_state: State<'_, AppState>) -> Result<(), String> {
+    ytm::ytm_login_window(&app, app_state.db.clone(), app_state.http.clone())
+}
+
+#[tauri::command]
+async fn ytm_disconnect(app_state: State<'_, AppState>) -> Result<(), String> {
+    ytm::ytm_disconnect(&app_state.db)
+}
+
+#[tauri::command]
+async fn ytm_sync_library(app_state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
+    ytm::ytm_sync_library(&app_state.db, &app_state.http).await
+}
+
+#[tauri::command]
 async fn ytm_home(app_state: State<'_, AppState>) -> Result<Vec<HomeSection>, String> {
-    ytm::ytm_home(&app_state.http).await
+    ytm::ytm_home(&app_state.db, &app_state.http).await
 }
 
 #[tauri::command]
@@ -57,7 +155,7 @@ async fn ytm_search(
     filter: Option<String>,
 ) -> Result<Vec<Track>, String> {
     let f = filter.unwrap_or_else(|| "songs".to_string());
-    ytm::ytm_search(&app_state.http, &query, &f).await
+    ytm::ytm_search(&app_state.db, &app_state.http, &query, &f).await
 }
 
 #[tauri::command]
@@ -65,7 +163,7 @@ async fn ytm_up_next(
     app_state: State<'_, AppState>,
     video_id: String,
 ) -> Result<Vec<Track>, String> {
-    ytm::ytm_up_next(&app_state.http, &video_id).await
+    ytm::ytm_up_next(&app_state.db, &app_state.http, &video_id).await
 }
 
 #[tauri::command]
@@ -73,7 +171,7 @@ async fn ytm_playlist(
     app_state: State<'_, AppState>,
     playlist_id_or_url: String,
 ) -> Result<Playlist, String> {
-    let playlist = ytm::ytm_playlist(&app_state.http, &playlist_id_or_url).await?;
+    let playlist = ytm::ytm_playlist(&app_state.db, &app_state.http, &playlist_id_or_url).await?;
     app_state.db.upsert_playlist_with_tracks(&playlist)
 }
 
@@ -132,11 +230,11 @@ async fn search_audio_matches(
         query
     );
 
-    let mut songs = ytm::ytm_search(&app_state.http, &query, "songs")
+    let mut songs = ytm::ytm_search(&app_state.db, &app_state.http, &query, "songs")
         .await
         .unwrap_or_default();
     if songs.len() < 5 {
-        if let Ok(all) = ytm::ytm_search(&app_state.http, &query, "all").await {
+        if let Ok(all) = ytm::ytm_search(&app_state.db, &app_state.http, &query, "all").await {
             for t in all {
                 if !songs.iter().any(|existing| existing.id == t.id) {
                     songs.push(t);
@@ -166,7 +264,6 @@ async fn set_track_audio_override(
         duration_ms: 0,
         is_override: true,
     })?;
-    // Warm up the newly selected video ID asynchronously
     let proxy = app_state.proxy_state.clone();
     tauri::async_runtime::spawn(async move {
         let _ = proxy.resolve_video_stream(&ytm_video_id).await;
@@ -216,6 +313,27 @@ async fn enrich_release_date(
 // ─── Spotify Commands ─────────────────────────────────────────────────────────
 
 #[tauri::command]
+async fn spotify_login_window(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+) -> Result<(), String> {
+    spotify::spotify_login_window(&app, app_state.proxy_port)
+}
+
+#[tauri::command]
+async fn spotify_home(app_state: State<'_, AppState>) -> Result<Vec<HomeSection>, String> {
+    spotify::spotify_home(&app_state.db, &app_state.http).await
+}
+
+#[tauri::command]
+async fn spotify_search(
+    app_state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<Track>, String> {
+    spotify::spotify_search(&app_state.db, &app_state.http, &query).await
+}
+
+#[tauri::command]
 async fn spotify_import_url(
     app_state: State<'_, AppState>,
     url: String,
@@ -252,6 +370,57 @@ async fn spotify_sync_library(app_state: State<'_, AppState>) -> Result<Vec<Play
 #[tauri::command]
 async fn spotify_disconnect(app_state: State<'_, AppState>) -> Result<(), String> {
     spotify::spotify_disconnect(&app_state.db)
+}
+
+#[tauri::command]
+async fn sync_all_accounts(app: AppHandle, app_state: State<'_, AppState>) -> Result<(), String> {
+    let sp_connected = spotify::spotify_get_status(&app_state.db)
+        .map(|s| s.connected)
+        .unwrap_or(false);
+    let ytm_connected = ytm::ytm_get_status(&app_state.db)
+        .map(|s| s.connected)
+        .unwrap_or(false);
+
+    tracing::info!(
+        "[Sync] sync_all_accounts started (spotify={}, ytm={})",
+        sp_connected,
+        ytm_connected
+    );
+
+    let db_sp = app_state.db.clone();
+    let http_sp = app_state.http.clone();
+    let db_ytm = app_state.db.clone();
+    let http_ytm = app_state.http.clone();
+
+    let (sp_res, ytm_res) = tokio::join!(
+        async move {
+            if sp_connected {
+                Some(spotify::spotify_sync_library(&db_sp, &http_sp).await)
+            } else {
+                None
+            }
+        },
+        async move {
+            if ytm_connected {
+                Some(ytm::ytm_sync_library(&db_ytm, &http_ytm).await)
+            } else {
+                None
+            }
+        }
+    );
+
+    if let Some(Err(e)) = sp_res {
+        tracing::warn!("[Sync] Spotify sync error: {e}");
+    }
+    if let Some(Err(e)) = ytm_res {
+        tracing::warn!("[Sync] YTM sync error: {e}");
+    }
+
+    let _ = app.emit(
+        "aether://auth-updated",
+        json!({ "provider": "all", "synced": true }),
+    );
+    Ok(())
 }
 
 // ─── Playlists & Favorites Commands ───────────────────────────────────────────
@@ -362,40 +531,66 @@ async fn set_setting(
     Ok(())
 }
 
-// ─── Miniplayer & Discord RPC Commands ────────────────────────────────────────
+// ─── On-Demand Miniplayer & Discord RPC Commands ──────────────────────────────
 
 fn toggle_miniplayer_inner(app: &AppHandle) -> Result<bool, String> {
     if let Some(win) = app.get_webview_window("miniplayer") {
-        let visible = win.is_visible().unwrap_or(false);
-        if visible {
-            win.hide()
-                .map_err(|e| format!("Failed to hide miniplayer: {e}"))?;
-            tracing::info!("[Window] Miniplayer hidden");
-            Ok(false)
-        } else {
-            let _ = win.unminimize();
-            let _ = win.set_always_on_top(true);
-            win.show()
-                .map_err(|e| format!("Failed to show miniplayer: {e}"))?;
-            let _ = win.set_focus();
-            if let Some(state) = app.try_state::<AppState>() {
-                if let Ok(guard) = state.latest_player_state.lock() {
-                    if let Some(ref ps) = *guard {
-                        let _ = win.emit("aether://player-state", ps);
-                    }
+        // Close & destroy miniplayer WebView2 completely to free idle RAM!
+        win.close()
+            .map_err(|e| format!("Failed to close miniplayer: {e}"))?;
+        tracing::info!("[Window] Miniplayer closed & destroyed (RAM freed)");
+        Ok(false)
+    } else {
+        // Create on-demand matching main's WebView2 args (no custom additional_browser_args!)
+        let win = WebviewWindowBuilder::new(
+            app,
+            "miniplayer",
+            WebviewUrl::App("index.html?window=miniplayer".into()),
+        )
+        .title("Aether Miniplayer")
+        .inner_size(400.0, 270.0)
+        .min_inner_size(300.0, 140.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .resizable(true)
+        .skip_taskbar(true)
+        .build()
+        .map_err(|e| format!("Failed to create miniplayer window: {e}"))?;
+
+        if let Some(state) = app.try_state::<AppState>() {
+            if let Ok(guard) = state.latest_player_state.lock() {
+                if let Some(ref ps) = *guard {
+                    let _ = win.emit("aether://player-state", ps);
                 }
             }
-            tracing::info!("[Window] Miniplayer shown");
-            Ok(true)
         }
-    } else {
-        Err("Miniplayer window is not initialized".to_string())
+        tracing::info!("[Window] Created miniplayer window on-demand");
+        Ok(true)
     }
 }
 
+fn expand_from_miniplayer_inner(app: &AppHandle) -> Result<(), String> {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    if let Some(mini_win) = app.get_webview_window("miniplayer") {
+        let _ = mini_win.close();
+    }
+    tracing::info!("[Window] Expanded back to main window and closed miniplayer");
+    Ok(())
+}
+
 #[tauri::command]
-fn toggle_miniplayer(app: AppHandle) -> Result<bool, String> {
+async fn toggle_miniplayer(app: AppHandle) -> Result<bool, String> {
     toggle_miniplayer_inner(&app)
+}
+
+#[tauri::command]
+async fn expand_from_miniplayer(app: AppHandle) -> Result<(), String> {
+    expand_from_miniplayer_inner(&app)
 }
 
 #[tauri::command]
@@ -438,6 +633,9 @@ async fn send_miniplayer_command(
     action: String,
     payload: Option<Value>,
 ) -> Result<(), String> {
+    if action == "open-main" {
+        return expand_from_miniplayer_inner(&app);
+    }
     let msg = json!({
         "action": action,
         "payload": payload,
@@ -486,12 +684,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "miniplayer" {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    tracing::info!("[Window] Miniplayer close intercepted -> hidden");
-                } else if window.label() == "main" {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if window.label() == "main" {
                     window.app_handle().exit(0);
                 }
             }
@@ -512,9 +706,11 @@ pub fn run() {
                 .map_err(|e| format!("Failed to build reqwest client: {e}"))?;
 
             let proxy_state = Arc::new(ProxyState::new(http.clone()));
-            let proxy_port = tauri::async_runtime::block_on(audio_proxy::start_proxy_server(
-                proxy_state.clone(),
-            ))?;
+            let app_handle = app.handle().clone();
+            let proxy_port = tauri::async_runtime::block_on(async {
+                proxy_state.set_app_context(app_handle, db.clone()).await;
+                audio_proxy::start_proxy_server(proxy_state.clone()).await
+            })?;
 
             let discord_rpc = DiscordRpcManager::new();
 
@@ -547,9 +743,12 @@ pub fn run() {
                         }
                     }
                     "miniplayer" => {
-                        if let Err(e) = toggle_miniplayer_inner(app) {
-                            tracing::warn!("[Tray] toggle_miniplayer failed: {e}");
-                        }
+                        let app_clone = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(e) = toggle_miniplayer_inner(&app_clone) {
+                                tracing::warn!("[Tray] toggle_miniplayer failed: {e}");
+                            }
+                        });
                     }
                     "quit" => {
                         app.exit(0);
@@ -587,6 +786,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_app_info,
+            unified_home,
+            unified_search,
+            ytm_get_status,
+            ytm_login_window,
+            ytm_disconnect,
+            ytm_sync_library,
             ytm_home,
             ytm_search,
             ytm_up_next,
@@ -598,12 +803,16 @@ pub fn run() {
             get_lyrics,
             set_lyrics_offset,
             enrich_release_date,
+            spotify_login_window,
+            spotify_home,
+            spotify_search,
             spotify_import_url,
             spotify_get_status,
             spotify_save_client_id,
             spotify_start_oauth,
             spotify_sync_library,
             spotify_disconnect,
+            sync_all_accounts,
             get_playlists,
             create_playlist,
             delete_playlist,
@@ -618,6 +827,7 @@ pub fn run() {
             get_setting,
             set_setting,
             toggle_miniplayer,
+            expand_from_miniplayer,
             set_miniplayer_always_on_top,
             broadcast_player_state,
             get_player_state,

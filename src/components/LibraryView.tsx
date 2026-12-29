@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -7,6 +7,7 @@ import {
   Link2,
   ListMusic,
   Loader2,
+  LogIn,
   Music,
   Play,
   Plus,
@@ -15,7 +16,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, isTauriEnv } from '../lib/tauri';
 import {
   detectImportUrl,
   formatDurationLong,
@@ -25,6 +25,7 @@ import {
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../types/aether';
+import { FeedSourceSwitcher } from './FeedSourceSwitcher';
 
 export const LibraryView: React.FC = () => {
   const activeView = usePlayerStore((s) => s.activeView);
@@ -33,7 +34,10 @@ export const LibraryView: React.FC = () => {
   const favorites = usePlayerStore((s) => s.favorites);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
+  const feedSource = usePlayerStore((s) => s.feedSource);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
+  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
+  const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
   const isImporting = usePlayerStore((s) => s.isImporting);
 
   const setActiveView = usePlayerStore((s) => s.setActiveView);
@@ -46,14 +50,28 @@ export const LibraryView: React.FC = () => {
   const setSwapSourceTrack = usePlayerStore((s) => s.setSwapSourceTrack);
   const importSpotifyUrl = usePlayerStore((s) => s.importSpotifyUrl);
   const importYtmPlaylist = usePlayerStore((s) => s.importYtmPlaylist);
-  const refreshLibrary = usePlayerStore((s) => s.refreshLibrary);
+  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
+  const loginYtm = usePlayerStore((s) => s.loginYtm);
+  const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const showToast = usePlayerStore((s) => s.showToast);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const [importPopoverOpen, setImportPopoverOpen] = useState(false);
   const [urlInput, setUrlInput] = useState('');
-  const [syncingSpotify, setSyncingSpotify] = useState(false);
+
+  const filteredFavorites = useMemo(() => {
+    if (feedSource === 'mixed') return favorites;
+    return favorites.filter((t) => t.source === feedSource || t.source === 'local');
+  }, [favorites, feedSource]);
+
+  const filteredPlaylists = useMemo(() => {
+    if (feedSource === 'mixed') return playlists;
+    return playlists.filter((p) => p.source === feedSource || p.source === 'local');
+  }, [playlists, feedSource]);
+
+  const anyConnected = Boolean(spotifyStatus?.connected || ytmStatus?.connected);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,29 +90,18 @@ export const LibraryView: React.FC = () => {
     const kind = detectImportUrl(urlInput);
     if (kind === 'spotify') {
       const pl = await importSpotifyUrl(urlInput);
-      if (pl) setUrlInput('');
+      if (pl) {
+        setUrlInput('');
+        setImportPopoverOpen(false);
+      }
     } else if (kind === 'ytm') {
       const pl = await importYtmPlaylist(urlInput);
-      if (pl) setUrlInput('');
+      if (pl) {
+        setUrlInput('');
+        setImportPopoverOpen(false);
+      }
     } else {
       showToast('Paste a Spotify or YouTube Music playlist URL', 'error');
-    }
-  };
-
-  const handleSyncSpotify = async () => {
-    if (!isTauriEnv()) return;
-    setSyncingSpotify(true);
-    try {
-      const synced = await api.spotifySyncLibrary();
-      await refreshLibrary();
-      showToast(`Synced ${synced.length} playlists from Spotify`, 'success');
-    } catch (err) {
-      showToast(
-        `Spotify sync failed: ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
-    } finally {
-      setSyncingSpotify(false);
     }
   };
 
@@ -117,7 +124,7 @@ export const LibraryView: React.FC = () => {
     const description = isFavoritesView
       ? 'Your personal collection of saved tracks across Spotify & YouTube Music'
       : playlist?.description || '';
-    const tracks: Track[] = isFavoritesView ? favorites : playlist?.tracks ?? [];
+    const tracks: Track[] = isFavoritesView ? filteredFavorites : playlist?.tracks ?? [];
     const totalMs = tracks.reduce((acc, t) => acc + (t.duration_ms || 0), 0);
     const coverArt = isFavoritesView
       ? ''
@@ -125,14 +132,18 @@ export const LibraryView: React.FC = () => {
 
     return (
       <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6">
-        <button
-          type="button"
-          onClick={() => setActiveView('library')}
-          className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-white/75 hover:text-white"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Library
-        </button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveView('library')}
+            className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-white/75 hover:text-white"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Library
+          </button>
+
+          {isFavoritesView && <FeedSourceSwitcher size="sm" />}
+        </div>
 
         {/* Playlist Hero Banner */}
         <div className="glass-panel relative overflow-hidden rounded-3xl p-6 flex flex-col sm:flex-row items-start sm:items-end gap-6">
@@ -215,7 +226,7 @@ export const LibraryView: React.FC = () => {
         {/* Track Table with Release Date Column */}
         {tracks.length === 0 ? (
           <div className="glass-panel rounded-3xl py-14 text-center text-sm text-white/50">
-            This playlist has no tracks yet. Add songs from Search or Home!
+            No tracks here yet. Sign in to Spotify or YouTube Music, or add songs from Search!
           </div>
         ) : (
           <div className="glass-panel rounded-3xl overflow-hidden">
@@ -273,13 +284,13 @@ export const LibraryView: React.FC = () => {
                             {track.title}
                           </span>
                           <span
-                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
                               track.source === 'spotify'
-                                ? 'bg-emerald-500/15 text-emerald-300'
-                                : 'bg-rose-500/15 text-rose-300'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-rose-500/20 text-rose-300'
                             }`}
                           >
-                            {track.source === 'spotify' ? 'SP' : 'YT'}
+                            {track.source === 'spotify' ? 'SP' : 'YTM'}
                           </span>
                         </div>
                         <div className="truncate text-xs text-white/55">
@@ -357,105 +368,125 @@ export const LibraryView: React.FC = () => {
   // MAIN LIBRARY HUB
   // ========================
   return (
-    <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-7">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-white">
-            Your Library
-          </h1>
-          <p className="text-xs text-white/55 mt-0.5">
-            {playlists.length} playlists · {favorites.length} liked songs
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setCreateModalOpen(true)}
-          className="accent-glow-btn flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white"
-        >
-          <Plus className="h-4 w-4" />
-          New Playlist
-        </button>
-      </div>
-
-      {/* Zero-Login URL Import + Spotify Connect Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <form
-          onSubmit={(e) => void handleImportUrl(e)}
-          className="glass-panel rounded-3xl p-5 space-y-3"
-        >
-          <div className="flex items-center gap-2 text-sm font-bold text-white">
-            <Link2 className="h-4 w-4 text-[var(--aether-secondary)]" />
-            <span>Zero-Login Spotify / YouTube Music Import</span>
-          </div>
-          <p className="text-xs text-white/55">
-            Paste any public Spotify or YT Music playlist link to import every track & release date instantly.
-          </p>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="https://open.spotify.com/playlist/…"
-              className="glass-input min-w-0 flex-1 rounded-xl px-3 py-2 text-xs text-white placeholder:text-white/35"
-            />
-            <button
-              type="submit"
-              disabled={isImporting || !urlInput.trim()}
-              className="accent-glow-btn rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-45 shrink-0"
-            >
-              {isImporting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                'Import'
-              )}
-            </button>
-          </div>
-        </form>
-
-        <div className="glass-panel rounded-3xl p-5 flex flex-col justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-white">Spotify Account</span>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                  spotifyStatus?.connected
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
-                    : 'bg-white/10 text-white/55'
-                }`}
-              >
-                {spotifyStatus?.connected
-                  ? `Connected · ${spotifyStatus.display_name || 'Spotify'}`
-                  : 'Optional OAuth'}
-              </span>
-            </div>
-            <p className="text-xs text-white/55">
-              {spotifyStatus?.connected
-                ? 'Sync your private Spotify playlists & liked songs anytime.'
-                : 'Connect your Spotify PKCE Client ID in Settings to sync private playlists, or use Zero-Login URL import above!'}
+    <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6">
+      {/* Header + Source Switcher + Account Login / Sync + Secondary URL Importer */}
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-extrabold tracking-tight text-white">
+              Your Library
+            </h1>
+            <p className="text-xs text-white/55 mt-0.5">
+              {filteredPlaylists.length} playlists · {filteredFavorites.length} liked songs
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            {spotifyStatus?.connected ? (
-              <button
-                type="button"
-                disabled={syncingSpotify}
-                onClick={() => void handleSyncSpotify()}
-                className="glass-pill flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-emerald-200 hover:text-white"
+
+          <FeedSourceSwitcher />
+        </div>
+
+        {/* Action Toolbar */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!spotifyStatus?.connected && (
+            <button
+              type="button"
+              onClick={() => void loginSpotify()}
+              className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/35 hover:text-white transition-all"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>Sign in with Spotify</span>
+            </button>
+          )}
+
+          {!ytmStatus?.connected && (
+            <button
+              type="button"
+              onClick={() => void loginYtm()}
+              className="flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/20 px-4 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/35 hover:text-white transition-all"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>Sign in with Google (YT Music)</span>
+            </button>
+          )}
+
+          {anyConnected && (
+            <button
+              type="button"
+              disabled={isSyncingAccounts}
+              onClick={() => void syncAllAccounts()}
+              className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white/90 hover:text-white disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[var(--aether-secondary)] ${
+                  isSyncingAccounts ? 'animate-spin' : ''
+                }`}
+              />
+              <span>{isSyncingAccounts ? 'Syncing…' : 'Sync All Accounts'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setCreateModalOpen(true)}
+            className="accent-glow-btn flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white"
+          >
+            <Plus className="h-4 w-4" />
+            New Playlist
+          </button>
+
+          {/* Secondary Import URL Popover Button */}
+          <div className="relative ml-auto">
+            <button
+              type="button"
+              onClick={() => setImportPopoverOpen((v) => !v)}
+              className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-white/70 hover:text-white"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              <span>Import URL</span>
+            </button>
+
+            {importPopoverOpen && (
+              <form
+                onSubmit={(e) => void handleImportUrl(e)}
+                className="glass-modal absolute right-0 top-11 z-40 w-80 rounded-2xl p-4 space-y-2.5 animate-fade-up"
               >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${syncingSpotify ? 'animate-spin' : ''}`}
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">
+                    Import Playlist by URL
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setImportPopoverOpen(false)}
+                    className="rounded-md p-0.5 text-white/50 hover:bg-white/10 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <p className="text-[11px] text-white/50">
+                  Paste any public Spotify or YouTube Music playlist/album URL.
+                </p>
+                <input
+                  type="text"
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  placeholder="https://open.spotify.com/playlist/…"
+                  autoFocus
+                  className="glass-input w-full rounded-xl px-3 py-2 text-xs text-white placeholder:text-white/35"
                 />
-                Sync Library
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setActiveView('settings')}
-                className="glass-pill rounded-xl px-4 py-2 text-xs font-semibold text-white/85 hover:text-white"
-              >
-                Configure in Settings
-              </button>
+                <button
+                  type="submit"
+                  disabled={isImporting || !urlInput.trim()}
+                  className="accent-glow-btn flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold text-white disabled:opacity-45"
+                >
+                  {isImporting ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Importing…
+                    </>
+                  ) : (
+                    'Import Playlist'
+                  )}
+                </button>
+              </form>
             )}
           </div>
         </div>
@@ -475,18 +506,19 @@ export const LibraryView: React.FC = () => {
         >
           <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-gradient-to-br from-rose-500 via-fuchsia-500 to-violet-600 flex items-center justify-center shadow-lg">
             <Heart className="h-12 w-12 fill-white text-white" />
-            <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-black/45 backdrop-blur-md opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all">
+            <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-black/50 opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all">
               <Play className="h-4 w-4 fill-white text-white translate-x-[1px]" />
             </div>
           </div>
           <div className="text-sm font-bold text-white">Liked Songs</div>
           <div className="text-xs text-white/65">
-            {favorites.length} {favorites.length === 1 ? 'track' : 'tracks'}
+            {filteredFavorites.length}{' '}
+            {filteredFavorites.length === 1 ? 'track' : 'tracks'}
           </div>
         </div>
 
-        {/* User & Imported Playlists */}
-        {playlists.map((pl) => {
+        {/* User & Synced Playlists */}
+        {filteredPlaylists.map((pl) => {
           const art = getProxiedArtworkUrl(
             pl.artwork_url || pl.tracks[0]?.artwork_url,
             proxyPort
@@ -516,12 +548,12 @@ export const LibraryView: React.FC = () => {
                   </div>
                 )}
                 <span
-                  className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[9.5px] font-bold backdrop-blur-md ${
+                  className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
                     pl.source === 'spotify'
-                      ? 'bg-emerald-500/75 text-white'
+                      ? 'bg-emerald-500/85 text-white'
                       : pl.source === 'ytm'
-                        ? 'bg-rose-500/75 text-white'
-                        : 'bg-black/60 text-white/85'
+                        ? 'bg-rose-500/85 text-white'
+                        : 'bg-black/70 text-white/85'
                   }`}
                 >
                   {pl.source === 'spotify'
@@ -544,7 +576,7 @@ export const LibraryView: React.FC = () => {
       {createModalOpen && (
         <div
           onClick={() => setCreateModalOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
         >
           <form
             onClick={(e) => e.stopPropagation()}

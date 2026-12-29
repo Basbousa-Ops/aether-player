@@ -807,7 +807,7 @@ pub async fn get_lyrics(
     });
 
     if let Some(vid) = ytm_vid {
-        if let Ok(Some(ytm_text)) = ytm::ytm_lyrics(http, &vid).await {
+        if let Ok(Some(ytm_text)) = ytm::ytm_lyrics(db, http, &vid).await {
             let lines = plain_text_to_lines(&ytm_text);
             if !lines.is_empty() {
                 let data = LyricsData {

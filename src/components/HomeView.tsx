@@ -1,22 +1,22 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Calendar,
   Clock,
-  Link2,
-  Loader2,
+  LogIn,
   Music,
   Play,
   RefreshCw,
   Sparkles,
+  X,
 } from 'lucide-react';
 import {
-  detectImportUrl,
   formatReleaseDate,
   getProxiedArtworkUrl,
   getTimeGreeting,
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../types/aether';
+import { FeedSourceSwitcher } from './FeedSourceSwitcher';
 
 export const HomeView: React.FC = () => {
   const homeSections = usePlayerStore((s) => s.homeSections);
@@ -26,135 +26,203 @@ export const HomeView: React.FC = () => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
-  const isImporting = usePlayerStore((s) => s.isImporting);
+  const feedSource = usePlayerStore((s) => s.feedSource);
+  const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
+  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
+  const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const refreshHome = usePlayerStore((s) => s.refreshHome);
-  const importSpotifyUrl = usePlayerStore((s) => s.importSpotifyUrl);
-  const importYtmPlaylist = usePlayerStore((s) => s.importYtmPlaylist);
-  const showToast = usePlayerStore((s) => s.showToast);
+  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
+  const loginYtm = usePlayerStore((s) => s.loginYtm);
+  const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
 
-  const [heroUrl, setHeroUrl] = useState('');
+  const [ytmBannerDismissed, setYtmBannerDismissed] = useState(false);
 
-  const recentTracks: Track[] =
-    stats?.recent_plays && stats.recent_plays.length > 0
-      ? stats.recent_plays.slice(0, 10)
-      : favorites.slice(0, 10);
+  const displayName =
+    (feedSource === 'spotify'
+      ? spotifyStatus?.display_name
+      : feedSource === 'ytm'
+        ? ytmStatus?.account_name
+        : spotifyStatus?.display_name || ytmStatus?.account_name) || null;
 
-  const handleHeroImport = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = heroUrl.trim();
-    if (!trimmed) return;
-    const kind = detectImportUrl(trimmed);
-    if (kind === 'spotify') {
-      const pl = await importSpotifyUrl(trimmed);
-      if (pl) setHeroUrl('');
-    } else if (kind === 'ytm') {
-      const pl = await importYtmPlaylist(trimmed);
-      if (pl) setHeroUrl('');
-    } else {
-      showToast(
-        'Paste a valid Spotify playlist/album/track or YouTube Music playlist URL',
-        'error'
-      );
-    }
-  };
+  const firstName = displayName ? displayName.trim().split(/\s+/)[0] : null;
+  const anyConnected = Boolean(spotifyStatus?.connected || ytmStatus?.connected);
 
-  const detectedKind = detectImportUrl(heroUrl);
+  const recentTracks = useMemo<Track[]>(() => {
+    const base =
+      stats?.recent_plays && stats.recent_plays.length > 0
+        ? stats.recent_plays
+        : favorites;
+    const filtered =
+      feedSource === 'mixed'
+        ? base
+        : base.filter((t) => t.source === feedSource || t.source === 'local');
+    return filtered.slice(0, 6);
+  }, [stats, favorites, feedSource]);
+
+  const visibleSections = useMemo(() => {
+    if (feedSource === 'mixed') return homeSections;
+    return homeSections.filter((s) => s.source === feedSource);
+  }, [homeSections, feedSource]);
 
   return (
-    <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-8">
-      {/* Greeting & Zero-Login Spotify / YT Music Hero */}
+    <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-7">
+      {/* Consumer-Grade Personalized Home Header */}
       <section className="glass-panel relative overflow-hidden rounded-3xl p-6 sm:p-7">
         <div
-          className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full opacity-35 blur-3xl"
+          className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full opacity-30"
           style={{
             background:
               'radial-gradient(circle, var(--aether-accent), var(--aether-secondary), transparent 70%)',
           }}
         />
-        <div className="relative z-10 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-semibold text-white/80">
-              <Sparkles className="h-3 w-3 text-[var(--aether-secondary)]" />
-              <span>Ad-Free Lossless-Feel Playback · Overglow Engine</span>
+
+        <div className="relative z-10 flex flex-col gap-5">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-semibold text-white/80">
+                <Sparkles className="h-3 w-3 text-[var(--aether-secondary)]" />
+                <span>
+                  {feedSource === 'mixed'
+                    ? 'Unified Spotify & YouTube Music Feed'
+                    : feedSource === 'spotify'
+                      ? 'Spotify Personalized Feed'
+                      : 'YouTube Music Personalized Feed'}
+                </span>
+              </div>
+              <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
+                {getTimeGreeting()}
+                {firstName ? `, ${firstName}` : ''}
+              </h1>
             </div>
-            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-              {getTimeGreeting()}
-            </h1>
-            <p className="max-w-xl text-sm text-white/60">
-              Paste any Spotify or YouTube Music playlist URL below for instant zero-login import — complete with word-synced Spicy Lyrics & exact release dates.
+
+            {/* Source Switcher Front & Center */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <FeedSourceSwitcher />
+              <button
+                type="button"
+                onClick={() => void refreshHome()}
+                disabled={homeLoading}
+                title="Refresh Home Feed"
+                className="glass-pill flex h-9 w-9 items-center justify-center rounded-full text-white/75 hover:text-white disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${homeLoading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {/* 1-Click Account Sign-In & Sync Action Strip */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!spotifyStatus?.connected && (
+              <button
+                type="button"
+                onClick={() => void loginSpotify()}
+                className="flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/35 hover:text-white transition-all shadow-[0_0_20px_-6px_rgba(16,185,129,0.5)]"
+              >
+                <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]" />
+                <LogIn className="h-3.5 w-3.5" />
+                <span>Sign in with Spotify</span>
+              </button>
+            )}
+
+            {!ytmStatus?.connected && (
+              <button
+                type="button"
+                onClick={() => void loginYtm()}
+                className="flex items-center gap-2 rounded-full border border-rose-400/40 bg-rose-500/20 px-4 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/35 hover:text-white transition-all shadow-[0_0_20px_-6px_rgba(244,63,94,0.5)]"
+              >
+                <span className="h-2 w-2 rounded-full bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.95)]" />
+                <LogIn className="h-3.5 w-3.5" />
+                <span>Sign in with Google</span>
+              </button>
+            )}
+
+            {anyConnected && (
+              <button
+                type="button"
+                disabled={isSyncingAccounts}
+                onClick={() => void syncAllAccounts()}
+                className="glass-pill flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-white/85 hover:text-white disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[var(--aether-secondary)] ${
+                    isSyncingAccounts ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>{isSyncingAccounts ? 'Syncing Library…' : 'Sync Library'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Spotify-Only Sign-In Invite when Spotify selected & disconnected */}
+      {feedSource === 'spotify' && !spotifyStatus?.connected && (
+        <section className="glass-panel rounded-3xl p-8 text-center space-y-4 border-emerald-400/25 animate-fade-up">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/15">
+            <span className="h-4 w-4 rounded-full bg-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.95)]" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h2 className="text-xl font-bold text-white">
+              Sign in to load your Spotify world
+            </h2>
+            <p className="text-xs text-white/60 leading-relaxed">
+              Connect your Spotify account in 1 click to pull your Recently Played, On Repeat, Liked Songs, and personal playlists — streamed ad-free with Spicy Lyrics.
             </p>
           </div>
-
           <button
             type="button"
-            onClick={() => void refreshHome()}
-            disabled={homeLoading}
-            className="glass-pill self-start lg:self-auto flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/80 hover:text-white disabled:opacity-50"
+            onClick={() => void loginSpotify()}
+            className="inline-flex items-center gap-2 rounded-full border border-emerald-300/50 bg-emerald-500 px-6 py-2.5 text-xs font-extrabold text-black hover:bg-emerald-400 transition-all shadow-[0_8px_24px_-6px_rgba(16,185,129,0.7)]"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${homeLoading ? 'animate-spin' : ''}`} />
-            <span>Refresh Feed</span>
+            <LogIn className="h-4 w-4" />
+            <span>Sign in with Spotify</span>
           </button>
-        </div>
+        </section>
+      )}
 
-        {/* Hero Instant Import Bar */}
-        <form
-          onSubmit={(e) => void handleHeroImport(e)}
-          className="relative z-10 mt-5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
-        >
-          <div className="relative flex-1">
-            <Link2 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-white/45" />
-            <input
-              type="text"
-              value={heroUrl}
-              onChange={(e) => setHeroUrl(e.target.value)}
-              placeholder="Paste Spotify playlist/album URL or YouTube Music playlist URL…"
-              className="glass-input w-full rounded-2xl py-3 pl-10 pr-28 text-sm text-white placeholder:text-white/40"
-            />
-            {detectedKind && (
-              <span
-                className={`pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                  detectedKind === 'spotify'
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
-                    : 'bg-rose-500/20 text-rose-300 border border-rose-400/35'
-                }`}
-              >
-                {detectedKind === 'spotify' ? 'Spotify' : 'YT Music'}
-              </span>
-            )}
+      {/* Subtle Dismissible Google Sign-In Banner when YouTube Music selected & disconnected */}
+      {feedSource === 'ytm' && !ytmStatus?.connected && !ytmBannerDismissed && (
+        <section className="glass-panel flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-2xl border-rose-400/25 px-5 py-3.5 animate-fade-up">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.95)]" />
+            <div className="text-xs text-white/75">
+              <strong className="text-white">Personalize YouTube Music:</strong> Sign in with Google to load your Quick Picks, Supermix, Liked Songs & Playlists.
+            </div>
           </div>
-          <button
-            type="submit"
-            disabled={isImporting || !heroUrl.trim()}
-            className="accent-glow-btn flex items-center justify-center gap-2 rounded-2xl px-6 py-3 text-sm font-bold text-white disabled:opacity-45 shrink-0"
-          >
-            {isImporting ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Importing…</span>
-              </>
-            ) : (
-              <span>Import Instant</span>
-            )}
-          </button>
-        </form>
-      </section>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void loginYtm()}
+              className="rounded-full border border-rose-400/45 bg-rose-500/25 px-3.5 py-1.5 text-xs font-bold text-rose-100 hover:bg-rose-500/40 hover:text-white transition-colors"
+            >
+              Sign in with Google
+            </button>
+            <button
+              type="button"
+              onClick={() => setYtmBannerDismissed(true)}
+              aria-label="Dismiss banner"
+              className="rounded-full p-1 text-white/45 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Recently Played Strip */}
       {recentTracks.length > 0 && (
         <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-[var(--aether-secondary)]" />
-              <h2 className="text-lg font-bold tracking-tight text-white">
-                {stats?.recent_plays?.length ? 'Recently Played' : 'Quick Picks from Liked'}
-              </h2>
-            </div>
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-[var(--aether-secondary)]" />
+            <h2 className="text-lg font-bold tracking-tight text-white">
+              {stats?.recent_plays?.length ? 'Jump Back In' : 'Quick Picks from Liked'}
+            </h2>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
-            {recentTracks.slice(0, 6).map((track, idx) => {
+            {recentTracks.map((track, idx) => {
               const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
               const isCurrent = currentTrack?.id === track.id;
               const rel = formatReleaseDate(track.release_date);
@@ -185,8 +253,19 @@ export const HomeView: React.FC = () => {
                     </div>
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13.5px] font-semibold text-white">
-                      {track.title}
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[13.5px] font-semibold text-white">
+                        {track.title}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                          track.source === 'spotify'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-rose-500/20 text-rose-300'
+                        }`}
+                      >
+                        {track.source === 'spotify' ? 'SP' : 'YTM'}
+                      </span>
                     </div>
                     <div className="truncate text-xs text-white/60">
                       {track.artist}
@@ -208,12 +287,12 @@ export const HomeView: React.FC = () => {
         </section>
       )}
 
-      {/* YouTube Music Home Carousels */}
-      {homeLoading && homeSections.length === 0 ? (
+      {/* Personalized Shelves (Mixed / Spotify / YT Music) */}
+      {homeLoading && visibleSections.length === 0 ? (
         <div className="space-y-6">
           {[0, 1].map((row) => (
             <div key={row} className="space-y-3">
-              <div className="h-6 w-44 rounded-lg animate-shimmer" />
+              <div className="h-6 w-48 rounded-lg animate-shimmer" />
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
                 {Array.from({ length: 6 }).map((_, idx) => (
                   <div key={idx} className="glass-card rounded-2xl p-3 space-y-2.5">
@@ -226,80 +305,100 @@ export const HomeView: React.FC = () => {
             </div>
           ))}
         </div>
-      ) : homeSections.length > 0 ? (
-        homeSections.map((section, sIdx) => (
-          <section key={`${section.title}-${sIdx}`} className="space-y-3.5">
-            <h2 className="text-xl font-bold tracking-tight text-white">
-              {section.title}
-            </h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-              {section.items.map((track, tIdx) => {
-                const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
-                const isCurrent = currentTrack?.id === track.id;
-                const rel = formatReleaseDate(track.release_date);
-                return (
-                  <div
-                    key={`${track.id}-${tIdx}`}
-                    onClick={() => void playTrack(track, section.items, tIdx)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        void playTrack(track, section.items, tIdx);
-                      }
-                    }}
-                    className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-all hover:-translate-y-1 ${
-                      isCurrent ? 'border-white/30 bg-white/[0.11]' : ''
+      ) : visibleSections.length > 0 ? (
+        visibleSections.map((section, sIdx) => {
+          const isSpotifyShelf = section.source === 'spotify';
+          return (
+            <section key={`${section.source}-${section.title}-${sIdx}`} className="space-y-3.5">
+              <div className="flex items-center gap-2.5">
+                <h2 className="text-xl font-bold tracking-tight text-white">
+                  {section.title}
+                </h2>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wide ${
+                    isSpotifyShelf
+                      ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                      : 'border-rose-400/35 bg-rose-500/15 text-rose-300'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isSpotifyShelf ? 'bg-emerald-400' : 'bg-rose-400'
                     }`}
-                  >
-                    <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.08]">
-                      {art ? (
-                        <img
-                          src={art}
-                          alt={track.title}
-                          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                          loading="lazy"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center">
-                          <Music className="h-9 w-9 text-white/25" />
+                  />
+                  {isSpotifyShelf ? 'Spotify' : 'YT Music'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                {section.items.map((track, tIdx) => {
+                  const art = getProxiedArtworkUrl(track.artwork_url, proxyPort);
+                  const isCurrent = currentTrack?.id === track.id;
+                  const rel = formatReleaseDate(track.release_date);
+                  return (
+                    <div
+                      key={`${track.id}-${tIdx}`}
+                      onClick={() => void playTrack(track, section.items, tIdx)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          void playTrack(track, section.items, tIdx);
+                        }
+                      }}
+                      className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-all hover:-translate-y-1 ${
+                        isCurrent ? 'border-white/30 bg-white/[0.11]' : ''
+                      }`}
+                    >
+                      <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.08]">
+                        {art ? (
+                          <img
+                            src={art}
+                            alt={track.title}
+                            className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center">
+                            <Music className="h-9 w-9 text-white/25" />
+                          </div>
+                        )}
+                        <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 shadow-xl">
+                          <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
+                        </div>
+                      </div>
+
+                      <div className="truncate text-[13.5px] font-semibold text-white">
+                        {track.title}
+                      </div>
+                      <div className="mt-0.5 truncate text-xs text-white/55">
+                        {track.artist}
+                      </div>
+                      {rel && (
+                        <div className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] text-white/45">
+                          <Calendar className="h-2.5 w-2.5 text-[var(--aether-secondary)]" />
+                          <span className="truncate">{rel}</span>
                         </div>
                       )}
-                      <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 shadow-xl">
-                        <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
-                      </div>
                     </div>
-
-                    <div className="truncate text-[13.5px] font-semibold text-white">
-                      {track.title}
-                    </div>
-                    <div className="mt-0.5 truncate text-xs text-white/55">
-                      {track.artist}
-                    </div>
-                    {rel && (
-                      <div className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] text-white/45">
-                        <Calendar className="h-2.5 w-2.5 text-[var(--aether-secondary)]" />
-                        <span className="truncate">{rel}</span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        ))
-      ) : (
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })
+      ) : !(feedSource === 'spotify' && !spotifyStatus?.connected) ? (
         <div className="glass-panel rounded-3xl p-10 text-center space-y-2">
           <Music className="mx-auto h-10 w-10 text-white/30" />
           <div className="text-base font-semibold text-white/80">
-            Explore YouTube Music & Spotify
+            No feed items available yet
           </div>
           <p className="text-xs text-white/50 max-w-md mx-auto">
-            Use the Search tab, hit Ctrl+K, or paste any Spotify / YouTube Music playlist link above to start streaming ad-free.
+            Try refreshing the feed, switching sources above, or searching for your favorite artists.
           </p>
         </div>
-      )}
+      ) : null}
     </div>
   );
 };

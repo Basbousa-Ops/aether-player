@@ -77,7 +77,7 @@ export const TitleBar: React.FC = () => {
   return (
     <header
       data-tauri-drag-region
-      className="relative z-30 flex h-12 shrink-0 items-center justify-between px-4 border-b border-white/[0.07] bg-black/15 backdrop-blur-xl select-none"
+      className="relative z-30 flex h-12 shrink-0 items-center justify-between px-4 border-b border-white/[0.07] bg-[#0a0c15]/85 select-none"
     >
       {/* Left: Brand Emblem */}
       <div

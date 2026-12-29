@@ -1,20 +1,281 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
+use sha1::{Digest as _, Sha1};
+use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
-use crate::models::{HomeSection, Playlist, Track};
+use crate::db::Database;
+use crate::models::{HomeSection, Playlist, Track, YtmAuthStatus};
 
 const YTM_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const KEY_YTM_COOKIES: &str = "ytm_cookies";
+const KEY_YTM_SAPISID: &str = "ytm_sapisid";
+const KEY_YTM_ACCOUNT_NAME: &str = "ytm_account_name";
+const KEY_YTM_HANDLE: &str = "ytm_handle";
+const KEY_YTM_AVATAR_URL: &str = "ytm_avatar_url";
+
+const GOOGLE_YTM_LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26hl%3Den%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
 
 static GOOGLE_THUMB_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"=(?:w\d+-h\d+|s\d+)[^&?]*$").expect("valid thumb regex"));
 
 static LIST_PARAM_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"[?&]list=([A-Za-z0-9_-]+)").expect("valid list param regex"));
+
+// ─── YouTube Music SAPISIDHASH Authentication ─────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct YtmAuth {
+    pub cookies: String,
+    pub sapisid: String,
+}
+
+impl YtmAuth {
+    pub fn load(db: &Database) -> Option<Self> {
+        let cookies = db.get_setting(KEY_YTM_COOKIES).ok().flatten()?;
+        let sapisid = db.get_setting(KEY_YTM_SAPISID).ok().flatten()?;
+        if cookies.trim().is_empty() || sapisid.trim().is_empty() {
+            return None;
+        }
+        Some(Self { cookies, sapisid })
+    }
+
+    pub fn sapisid_hash(&self) -> String {
+        let ts = Utc::now().timestamp();
+        let input = format!("{ts} {} https://music.youtube.com", self.sapisid);
+        let digest = Sha1::digest(input.as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        format!("SAPISIDHASH {ts}_{hex}")
+    }
+}
+
+pub fn ytm_get_status(db: &Database) -> Result<YtmAuthStatus, String> {
+    let connected = YtmAuth::load(db).is_some();
+    let account_name = db.get_setting(KEY_YTM_ACCOUNT_NAME)?;
+    let handle = db.get_setting(KEY_YTM_HANDLE)?;
+    let avatar_url = db.get_setting(KEY_YTM_AVATAR_URL)?;
+
+    Ok(YtmAuthStatus {
+        connected,
+        account_name,
+        handle,
+        avatar_url,
+    })
+}
+
+pub fn ytm_disconnect(db: &Database) -> Result<(), String> {
+    let _ = db.delete_setting(KEY_YTM_COOKIES);
+    let _ = db.delete_setting(KEY_YTM_SAPISID);
+    let _ = db.delete_setting(KEY_YTM_ACCOUNT_NAME);
+    let _ = db.delete_setting(KEY_YTM_HANDLE);
+    let _ = db.delete_setting(KEY_YTM_AVATAR_URL);
+    tracing::info!("[YTM] Disconnected Google / YouTube Music session");
+    Ok(())
+}
+
+fn find_active_account_header(val: &Value) -> Option<&Value> {
+    match val {
+        Value::Object(map) => {
+            if let Some(hdr) = map.get("activeAccountHeaderRenderer") {
+                return Some(hdr);
+            }
+            for v in map.values() {
+                if let Some(found) = find_active_account_header(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(found) = find_active_account_header(item) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+async fn fetch_ytm_account_info(
+    http: &Client,
+    auth: &YtmAuth,
+) -> (String, Option<String>, Option<String>) {
+    let body = json!({
+        "context": ytm_context(),
+        "deviceTheme": "DEVICE_THEME_SUPPORTED",
+        "userInterfaceTheme": "USER_INTERFACE_THEME_DARK"
+    });
+
+    match ytm_post(http, Some(auth), "account/account_menu", body).await {
+        Ok(data) => {
+            if let Some(hdr) = find_active_account_header(&data) {
+                let name = runs_text(hdr.get("accountName"));
+                let handle = runs_text(hdr.get("channelHandle"));
+                let avatar = best_thumbnail(hdr.pointer("/accountPhoto/thumbnails"));
+                return (
+                    if name.is_empty() {
+                        "YouTube Music User".to_string()
+                    } else {
+                        name
+                    },
+                    if handle.is_empty() {
+                        None
+                    } else {
+                        Some(handle)
+                    },
+                    if avatar.is_empty() {
+                        None
+                    } else {
+                        Some(avatar)
+                    },
+                );
+            }
+        }
+        Err(e) => {
+            tracing::warn!("[YTM] account_menu lookup failed: {e}");
+        }
+    }
+
+    ("YouTube Music User".to_string(), None, None)
+}
+
+pub fn ytm_login_window(
+    app: &AppHandle,
+    db: Arc<Database>,
+    http: Client,
+) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("auth-ytm") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let login_url: Url = GOOGLE_YTM_LOGIN_URL
+        .parse()
+        .map_err(|e| format!("Invalid Google login URL: {e}"))?;
+
+    // Do NOT override user_agent so Google trusts native Edge WebView2
+    WebviewWindowBuilder::new(app, "auth-ytm", WebviewUrl::External(login_url))
+        .title("Sign in to YouTube Music (Google)")
+        .inner_size(520.0, 720.0)
+        .center()
+        .decorations(true)
+        .build()
+        .map_err(|e| format!("Failed to open YouTube Music sign-in window: {e}"))?;
+
+    tracing::info!("[YTM] Opened Google / YouTube Music sign-in window");
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let ytm_url: Url = "https://music.youtube.com"
+            .parse()
+            .expect("valid ytm url");
+
+        for _ in 0..300 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+
+            let Some(win) = app_handle.get_webview_window("auth-ytm") else {
+                tracing::info!("[YTM] Sign-in window closed by user");
+                break;
+            };
+
+            let current_host = win
+                .url()
+                .ok()
+                .and_then(|u| u.host_str().map(|s| s.to_ascii_lowercase()));
+
+            if current_host.as_deref() != Some("music.youtube.com") {
+                continue;
+            }
+
+            let cookies = match win.cookies_for_url(ytm_url.clone()) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!("[YTM] Failed to read WebView2 cookies: {e}");
+                    continue;
+                }
+            };
+
+            let mut cookie_map: HashMap<String, String> = HashMap::new();
+            for c in &cookies {
+                let name = c.name().to_string();
+                let val = c.value().to_string();
+                if !name.is_empty() && !val.is_empty() {
+                    cookie_map.insert(name, val);
+                }
+            }
+
+            let sapisid = cookie_map
+                .get("SAPISID")
+                .or_else(|| cookie_map.get("__Secure-3PAPISID"))
+                .cloned();
+            let has_session = cookie_map.contains_key("SID")
+                || cookie_map.contains_key("__Secure-3PSID")
+                || cookie_map.contains_key("LOGIN_INFO");
+
+            let Some(sapisid) = sapisid else {
+                continue;
+            };
+            if !has_session {
+                continue;
+            }
+
+            let cookie_header = cookie_map
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+
+            let auth = YtmAuth {
+                cookies: cookie_header.clone(),
+                sapisid: sapisid.clone(),
+            };
+
+            let _ = db.set_setting(KEY_YTM_COOKIES, &cookie_header);
+            let _ = db.set_setting(KEY_YTM_SAPISID, &sapisid);
+
+            let (account_name, handle, avatar_url) = fetch_ytm_account_info(&http, &auth).await;
+            let _ = db.set_setting(KEY_YTM_ACCOUNT_NAME, &account_name);
+            if let Some(ref h) = handle {
+                let _ = db.set_setting(KEY_YTM_HANDLE, h);
+            } else {
+                let _ = db.delete_setting(KEY_YTM_HANDLE);
+            }
+            if let Some(ref av) = avatar_url {
+                let _ = db.set_setting(KEY_YTM_AVATAR_URL, av);
+            } else {
+                let _ = db.delete_setting(KEY_YTM_AVATAR_URL);
+            }
+
+            tracing::info!(
+                "[YTM] Signed in as '{}' (handle={:?})",
+                account_name,
+                handle
+            );
+
+            let _ = win.close();
+            let _ = app_handle.emit(
+                "aether://auth-updated",
+                json!({ "provider": "ytm", "connected": true }),
+            );
+            break;
+        }
+    });
+
+    Ok(())
+}
+
+// ─── InnerTube Client Helpers ─────────────────────────────────────────────────
 
 fn ytm_context() -> Value {
     json!({
@@ -27,14 +288,29 @@ fn ytm_context() -> Value {
     })
 }
 
-async fn ytm_post(http: &Client, endpoint: &str, body: Value) -> Result<Value, String> {
+async fn ytm_post(
+    http: &Client,
+    auth: Option<&YtmAuth>,
+    endpoint: &str,
+    body: Value,
+) -> Result<Value, String> {
     let url = format!("https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
-    let resp = http
+    let mut req = http
         .post(&url)
         .header("User-Agent", YTM_USER_AGENT)
         .header("Origin", "https://music.youtube.com")
         .header("Referer", "https://music.youtube.com/")
-        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Accept-Language", "en-US,en;q=0.9");
+
+    if let Some(a) = auth {
+        req = req
+            .header("Authorization", a.sapisid_hash())
+            .header("Cookie", &a.cookies)
+            .header("X-Origin", "https://music.youtube.com")
+            .header("X-Goog-AuthUser", "0");
+    }
+
+    let resp = req
         .json(&body)
         .send()
         .await
@@ -145,7 +421,6 @@ fn has_explicit_badge(badges: Option<&Value>) -> bool {
     })
 }
 
-/// Splits a YouTube Music `runs` array by bullet separators (`•` / `·`) into logical segments.
 fn split_runs_by_bullet(runs: &[Value]) -> Vec<Vec<&Value>> {
     let mut groups: Vec<Vec<&Value>> = Vec::new();
     let mut current: Vec<&Value> = Vec::new();
@@ -227,7 +502,6 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
     let mut release_date: Option<String> = None;
     let mut play_count_text: Option<String> = None;
 
-    // Parse flexColumns[1] (artist • album • duration / plays / year)
     if let Some(runs) = flex_cols
         .and_then(|c| c.get(1))
         .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs"))
@@ -268,7 +542,6 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
         }
     }
 
-    // Parse flexColumns[2] (either play count in search, or album in playlists/trending)
     if let Some(runs) = flex_cols
         .and_then(|c| c.get(2))
         .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs"))
@@ -301,7 +574,6 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
         }
     }
 
-    // Parse fixedColumns[0] (duration on playlist / album / chart tracks)
     if duration_ms == 0 {
         if let Some(fixed) = item.get("fixedColumns").and_then(|v| v.as_array()) {
             for fc in fixed {
@@ -428,14 +700,8 @@ fn parse_two_row_item(item: &Value) -> Option<Track> {
     })
 }
 
-fn extract_sections_from_browse(data: &Value) -> Vec<HomeSection> {
+fn extract_sections_from_contents(contents: &[Value]) -> Vec<HomeSection> {
     let mut sections = Vec::new();
-    let Some(contents) = data
-        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
-        .and_then(|v| v.as_array())
-    else {
-        return sections;
-    };
 
     for sec in contents {
         if let Some(carousel) = sec.get("musicCarouselShelfRenderer") {
@@ -470,6 +736,7 @@ fn extract_sections_from_browse(data: &Value) -> Vec<HomeSection> {
                     } else {
                         title
                     },
+                    source: "ytm".to_string(),
                     items,
                 });
             }
@@ -479,10 +746,15 @@ fn extract_sections_from_browse(data: &Value) -> Vec<HomeSection> {
             let mut seen = HashSet::new();
             if let Some(arr) = shelf.get("contents").and_then(|v| v.as_array()) {
                 for entry in arr {
-                    if let Some(track) = entry
+                    let parsed = entry
                         .get("musicResponsiveListItemRenderer")
                         .and_then(parse_responsive_item)
-                    {
+                        .or_else(|| {
+                            entry
+                                .get("musicTwoRowItemRenderer")
+                                .and_then(parse_two_row_item)
+                        });
+                    if let Some(track) = parsed {
                         if seen.insert(track.id.clone()) {
                             items.push(track);
                         }
@@ -496,6 +768,7 @@ fn extract_sections_from_browse(data: &Value) -> Vec<HomeSection> {
                     } else {
                         title
                     },
+                    source: "ytm".to_string(),
                     items,
                 });
             }
@@ -505,60 +778,147 @@ fn extract_sections_from_browse(data: &Value) -> Vec<HomeSection> {
     sections
 }
 
-pub async fn ytm_home(http: &Client) -> Result<Vec<HomeSection>, String> {
-    tracing::info!("[YTM] Fetching home & explore shelves");
-    let home_body = json!({
-        "context": ytm_context(),
-        "browseId": "FEmusic_home"
-    });
-    let explore_body = json!({
-        "context": ytm_context(),
-        "browseId": "FEmusic_explore"
-    });
+fn extract_sections_from_browse(data: &Value) -> Vec<HomeSection> {
+    if let Some(contents) = data
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(|v| v.as_array())
+    {
+        return extract_sections_from_contents(contents);
+    }
+    if let Some(contents) = data
+        .pointer("/continuationContents/sectionListContinuation/contents")
+        .and_then(|v| v.as_array())
+    {
+        return extract_sections_from_contents(contents);
+    }
+    Vec::new()
+}
 
-    let (home_res, explore_res) = tokio::join!(
-        ytm_post(http, "browse", home_body),
-        ytm_post(http, "browse", explore_body)
+pub async fn ytm_home(db: &Database, http: &Client) -> Result<Vec<HomeSection>, String> {
+    let auth = YtmAuth::load(db);
+    let is_signed_in = auth.is_some();
+
+    tracing::info!(
+        "[YTM] Fetching home shelves (authenticated={})",
+        is_signed_in
     );
 
     let mut sections = Vec::new();
     let mut seen_titles = HashSet::new();
 
-    if let Ok(home_json) = home_res {
-        for sec in extract_sections_from_browse(&home_json) {
-            if seen_titles.insert(sec.title.to_ascii_lowercase()) {
-                sections.push(sec);
+    if let Some(ref ytm_auth) = auth {
+        // Signed-in personalized home (Quick picks, Listen again, Mixed for you, etc.)
+        let home_body = json!({
+            "context": ytm_context(),
+            "browseId": "FEmusic_home"
+        });
+        match ytm_post(http, Some(ytm_auth), "browse", home_body).await {
+            Ok(home_json) => {
+                for sec in extract_sections_from_browse(&home_json) {
+                    if seen_titles.insert(sec.title.to_ascii_lowercase()) {
+                        sections.push(sec);
+                    }
+                }
+                // Fetch 1 continuation page if fewer than 4 playable shelves loaded
+                if sections.len() < 4 {
+                    if let Some(cont) = home_json
+                        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/continuations/0/nextContinuationData/continuation")
+                        .and_then(|v| v.as_str())
+                    {
+                        let cont_body = json!({
+                            "context": ytm_context(),
+                            "continuation": cont
+                        });
+                        if let Ok(cont_json) =
+                            ytm_post(http, Some(ytm_auth), "browse", cont_body).await
+                        {
+                            for sec in extract_sections_from_browse(&cont_json) {
+                                if seen_titles.insert(sec.title.to_ascii_lowercase()) {
+                                    sections.push(sec);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!("[YTM] Authenticated FEmusic_home failed: {e}");
             }
         }
-    } else if let Err(e) = home_res {
-        tracing::warn!("[YTM] FEmusic_home failed: {e}");
-    }
 
-    if let Ok(explore_json) = explore_res {
-        for sec in extract_sections_from_browse(&explore_json) {
-            if seen_titles.insert(sec.title.to_ascii_lowercase()) {
-                sections.push(sec);
+        // Fall back to FEmusic_explore if personalized home returned empty
+        if sections.is_empty() {
+            let explore_body = json!({
+                "context": ytm_context(),
+                "browseId": "FEmusic_explore"
+            });
+            if let Ok(explore_json) = ytm_post(http, Some(ytm_auth), "browse", explore_body).await {
+                for sec in extract_sections_from_browse(&explore_json) {
+                    if seen_titles.insert(sec.title.to_ascii_lowercase()) {
+                        sections.push(sec);
+                    }
+                }
             }
         }
-    } else if let Err(e) = explore_res {
-        tracing::warn!("[YTM] FEmusic_explore failed: {e}");
+    } else {
+        // Anonymous home + explore merged
+        let home_body = json!({
+            "context": ytm_context(),
+            "browseId": "FEmusic_home"
+        });
+        let explore_body = json!({
+            "context": ytm_context(),
+            "browseId": "FEmusic_explore"
+        });
+
+        let (home_res, explore_res) = tokio::join!(
+            ytm_post(http, None, "browse", home_body),
+            ytm_post(http, None, "browse", explore_body)
+        );
+
+        if let Ok(home_json) = home_res {
+            for sec in extract_sections_from_browse(&home_json) {
+                if seen_titles.insert(sec.title.to_ascii_lowercase()) {
+                    sections.push(sec);
+                }
+            }
+        } else if let Err(e) = home_res {
+            tracing::warn!("[YTM] FEmusic_home failed: {e}");
+        }
+
+        if let Ok(explore_json) = explore_res {
+            for sec in extract_sections_from_browse(&explore_json) {
+                if seen_titles.insert(sec.title.to_ascii_lowercase()) {
+                    sections.push(sec);
+                }
+            }
+        } else if let Err(e) = explore_res {
+            tracing::warn!("[YTM] FEmusic_explore failed: {e}");
+        }
     }
 
     let total_tracks: usize = sections.iter().map(|s| s.items.len()).sum();
     tracing::info!(
-        "[YTM] Home loaded {} sections ({} playable tracks)",
+        "[YTM] Home loaded {} sections ({} playable tracks, auth={})",
         sections.len(),
-        total_tracks
+        total_tracks,
+        is_signed_in
     );
     Ok(sections)
 }
 
-pub async fn ytm_search(http: &Client, query: &str, filter: &str) -> Result<Vec<Track>, String> {
+pub async fn ytm_search(
+    db: &Database,
+    http: &Client,
+    query: &str,
+    filter: &str,
+) -> Result<Vec<Track>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
 
+    let auth = YtmAuth::load(db);
     tracing::info!("[YTM] Searching '{}' (filter={})", trimmed, filter);
 
     let mut body = json!({
@@ -576,7 +936,7 @@ pub async fn ytm_search(http: &Client, query: &str, filter: &str) -> Result<Vec<
         _ => {}
     }
 
-    let data = ytm_post(http, "search", body).await?;
+    let data = ytm_post(http, auth.as_ref(), "search", body).await?;
     let mut tracks = Vec::new();
     let mut seen = HashSet::new();
 
@@ -586,7 +946,6 @@ pub async fn ytm_search(http: &Client, query: &str, filter: &str) -> Result<Vec<
 
     if let Some(secs) = sections {
         for sec in secs {
-            // Top result card when filter == "all"
             if let Some(card) = sec.get("musicCardShelfRenderer") {
                 if let Some(vid) = card
                     .pointer("/title/runs/0/navigationEndpoint/watchEndpoint/videoId")
@@ -736,7 +1095,12 @@ fn parse_panel_video_renderer(item: &Value) -> Option<Track> {
     })
 }
 
-pub async fn ytm_up_next(http: &Client, video_id: &str) -> Result<Vec<Track>, String> {
+pub async fn ytm_up_next(
+    db: &Database,
+    http: &Client,
+    video_id: &str,
+) -> Result<Vec<Track>, String> {
+    let auth = YtmAuth::load(db);
     tracing::info!("[YTM] Fetching Up Next radio queue for {}", video_id);
     let body = json!({
         "context": ytm_context(),
@@ -744,7 +1108,7 @@ pub async fn ytm_up_next(http: &Client, video_id: &str) -> Result<Vec<Track>, St
         "playlistId": format!("RDAMVM{video_id}")
     });
 
-    let data = ytm_post(http, "next", body).await?;
+    let data = ytm_post(http, auth.as_ref(), "next", body).await?;
     let mut tracks = Vec::new();
     let mut seen = HashSet::new();
 
@@ -781,14 +1145,19 @@ pub async fn ytm_up_next(http: &Client, video_id: &str) -> Result<Vec<Track>, St
     Ok(tracks)
 }
 
-pub async fn ytm_lyrics(http: &Client, video_id: &str) -> Result<Option<String>, String> {
+pub async fn ytm_lyrics(
+    db: &Database,
+    http: &Client,
+    video_id: &str,
+) -> Result<Option<String>, String> {
+    let auth = YtmAuth::load(db);
     tracing::info!("[YTM] Fetching lyrics tab for {}", video_id);
     let next_body = json!({
         "context": ytm_context(),
         "videoId": video_id
     });
 
-    let next_data = ytm_post(http, "next", next_body).await?;
+    let next_data = ytm_post(http, auth.as_ref(), "next", next_body).await?;
     let tabs = next_data
         .pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs")
         .and_then(|v| v.as_array());
@@ -821,7 +1190,7 @@ pub async fn ytm_lyrics(http: &Client, video_id: &str) -> Result<Option<String>,
         "context": ytm_context(),
         "browseId": browse_id
     });
-    let browse_data = ytm_post(http, "browse", browse_body).await?;
+    let browse_data = ytm_post(http, auth.as_ref(), "browse", browse_body).await?;
 
     if let Some(secs) = browse_data
         .pointer("/contents/sectionListRenderer/contents")
@@ -855,13 +1224,20 @@ fn extract_ytm_playlist_id(input: &str) -> String {
     trimmed.to_string()
 }
 
-pub async fn ytm_playlist(http: &Client, playlist_id_or_url: &str) -> Result<Playlist, String> {
+async fn ytm_playlist_inner(
+    http: &Client,
+    auth: Option<&YtmAuth>,
+    playlist_id_or_url: &str,
+) -> Result<Playlist, String> {
     let raw_id = extract_ytm_playlist_id(playlist_id_or_url);
     if raw_id.is_empty() {
         return Err("Empty YouTube Music playlist ID or URL".to_string());
     }
 
-    let browse_id = if raw_id.starts_with("VL") || raw_id.starts_with("MPREb_") {
+    let browse_id = if raw_id.starts_with("VL")
+        || raw_id.starts_with("MPREb_")
+        || raw_id.starts_with("FEmusic_")
+    {
         raw_id.clone()
     } else {
         format!("VL{raw_id}")
@@ -874,14 +1250,17 @@ pub async fn ytm_playlist(http: &Client, playlist_id_or_url: &str) -> Result<Pla
         "browseId": browse_id
     });
 
-    let data = ytm_post(http, "browse", body).await?;
+    let data = ytm_post(http, auth, "browse", body).await?;
 
-    // Header: supports both modern twoColumnBrowseResultsRenderer and legacy musicDetailHeaderRenderer
     let mut name = String::new();
     let mut description = String::new();
     let mut artwork_url = String::new();
 
     if let Some(hdr) = data.pointer("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer") {
+        name = runs_text(hdr.get("title"));
+        description = runs_text(hdr.pointer("/description/musicDescriptionShelfRenderer/description"));
+        artwork_url = best_thumbnail(hdr.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"));
+    } else if let Some(hdr) = data.pointer("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicEditablePlaylistDetailHeaderRenderer/header/musicResponsiveHeaderRenderer") {
         name = runs_text(hdr.get("title"));
         description = runs_text(hdr.pointer("/description/musicDescriptionShelfRenderer/description"));
         artwork_url = best_thumbnail(hdr.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"));
@@ -974,4 +1353,125 @@ pub async fn ytm_playlist(http: &Client, playlist_id_or_url: &str) -> Result<Pla
         tracks,
         created_at: Utc::now().to_rfc3339(),
     })
+}
+
+pub async fn ytm_playlist(
+    db: &Database,
+    http: &Client,
+    playlist_id_or_url: &str,
+) -> Result<Playlist, String> {
+    let auth = YtmAuth::load(db);
+    ytm_playlist_inner(http, auth.as_ref(), playlist_id_or_url).await
+}
+
+fn collect_playlist_browse_ids(val: &Value, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(two_row) = map.get("musicTwoRowItemRenderer") {
+                if let Some(bid) = two_row
+                    .pointer("/navigationEndpoint/browseEndpoint/browseId")
+                    .and_then(|v| v.as_str())
+                {
+                    if bid.starts_with("VL")
+                        && bid != "VLLM"
+                        && bid != "VLSE"
+                        && bid != "VLSS"
+                        && seen.insert(bid.to_string())
+                    {
+                        out.push(bid.to_string());
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_playlist_browse_ids(v, out, seen);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_playlist_browse_ids(item, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub async fn ytm_sync_library(db: &Database, http: &Client) -> Result<Vec<Playlist>, String> {
+    let auth = YtmAuth::load(db)
+        .ok_or_else(|| "Sign in to YouTube Music first to sync your library.".to_string())?;
+
+    tracing::info!("[YTM] Starting YouTube Music library sync (Liked Songs + Playlists)");
+    let mut synced = Vec::new();
+    let now = Utc::now().to_rfc3339();
+
+    // 1. Pull YTM Liked Songs (VLLM, fallback FEmusic_liked_videos)
+    let liked_result = match ytm_playlist_inner(http, Some(&auth), "VLLM").await {
+        Ok(pl) if !pl.tracks.is_empty() => Ok(pl),
+        _ => ytm_playlist_inner(http, Some(&auth), "FEmusic_liked_videos").await,
+    };
+
+    match liked_result {
+        Ok(mut liked) if !liked.tracks.is_empty() => {
+            if let Err(e) = db.add_favorites_batch(&liked.tracks) {
+                tracing::warn!("[YTM] Failed to add liked songs to favorites: {e}");
+            }
+            liked.id = "ytm:liked".to_string();
+            liked.name = "YouTube Music Liked Songs".to_string();
+            liked.description = "Synced from your YouTube Music Liked Songs".to_string();
+            liked.source = "ytm".to_string();
+            liked.source_url = Some("https://music.youtube.com/playlist?list=LM".to_string());
+            liked.created_at = now.clone();
+            if liked.artwork_url.is_empty() {
+                liked.artwork_url = liked
+                    .tracks
+                    .first()
+                    .map(|t| t.artwork_url.clone())
+                    .unwrap_or_default();
+            }
+            if let Ok(saved) = db.upsert_playlist_with_tracks(&liked) {
+                tracing::info!("[YTM] Synced {} Liked Songs", saved.track_count);
+                synced.push(saved);
+            }
+        }
+        Ok(_) => tracing::info!("[YTM] No Liked Songs found on account"),
+        Err(e) => tracing::warn!("[YTM] Liked Songs sync skipped: {e}"),
+    }
+
+    // 2. Pull YTM Library Playlists (FEmusic_liked_playlists)
+    let pl_body = json!({
+        "context": ytm_context(),
+        "browseId": "FEmusic_liked_playlists"
+    });
+    match ytm_post(http, Some(&auth), "browse", pl_body).await {
+        Ok(data) => {
+            let mut browse_ids = Vec::new();
+            let mut seen = HashSet::new();
+            collect_playlist_browse_ids(&data, &mut browse_ids, &mut seen);
+            tracing::info!(
+                "[YTM] Found {} library playlists to sync (capping at 15)",
+                browse_ids.len()
+            );
+
+            for bid in browse_ids.into_iter().take(15) {
+                match ytm_playlist_inner(http, Some(&auth), &bid).await {
+                    Ok(mut pl) if !pl.tracks.is_empty() => {
+                        pl.created_at = now.clone();
+                        if let Ok(saved) = db.upsert_playlist_with_tracks(&pl) {
+                            synced.push(saved);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("[YTM] Skipped playlist {}: {}", bid, e),
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!("[YTM] FEmusic_liked_playlists failed: {e}");
+        }
+    }
+
+    tracing::info!(
+        "[YTM] Library sync complete ({} playlists persisted)",
+        synced.len()
+    );
+    Ok(synced)
 }

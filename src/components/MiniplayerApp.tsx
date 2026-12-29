@@ -52,7 +52,6 @@ export const MiniplayerApp: React.FC = () => {
   const programmaticScrollRef = useRef(false);
   const lastActiveIdxRef = useRef(-1);
 
-  // Apply transparent rounded body for frameless PiP
   useEffect(() => {
     document.body.style.background = 'transparent';
     document.documentElement.style.background = 'transparent';
@@ -106,23 +105,60 @@ export const MiniplayerApp: React.FC = () => {
     };
   }, []);
 
-  // Smooth 60fps local time extrapolation between IPC sync pulses
+  // ONLY run RAF while actively playing and window is visible, throttled to ~50ms (20fps)
+  const isPlaying = syncState?.is_playing === true;
   useEffect(() => {
-    let rafId = 0;
+    if (!isPlaying) return;
+
+    let rafId: number | null = null;
+    let lastEmit = 0;
+
+    const stop = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
     const tick = (now: number) => {
+      rafId = null;
+      if (document.hidden) return;
       const a = syncAnchorRef.current;
-      if (a.playing) {
+      if (!a.playing) return;
+
+      if (now - lastEmit >= 50) {
+        lastEmit = now;
         const extrapolated = a.posMs + (now - a.at);
         const clamped = a.durMs > 0 ? Math.min(a.durMs, extrapolated) : extrapolated;
         setLivePosMs(clamped);
       }
+
       rafId = window.requestAnimationFrame(tick);
     };
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, []);
 
-  // Reset free scroll on track change
+    const start = () => {
+      if (rafId === null && !document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        start();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    start();
+
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [isPlaying]);
+
   useEffect(() => {
     setFreeScrolling(false);
     lastActiveIdxRef.current = -1;
@@ -137,7 +173,6 @@ export const MiniplayerApp: React.FC = () => {
   const effectiveMs = livePosMs + offsetMs;
   const activeIdx = isSynced ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
 
-  // Auto-scroll active lyric line
   useEffect(() => {
     if (!isSynced || freeScrolling || activeIdx < 0) return;
     if (activeIdx === lastActiveIdxRef.current) return;
@@ -169,6 +204,13 @@ export const MiniplayerApp: React.FC = () => {
     if (isTauriEnv()) {
       await api.setMiniplayerAlwaysOnTop(next).catch(() => {});
     }
+  };
+
+  const handleExpandToMain = () => {
+    if (!isTauriEnv()) return;
+    void api.expandFromMiniplayer().catch(() => {
+      sendCmd('open-main');
+    });
   };
 
   const handleClose = () => {
@@ -208,16 +250,16 @@ export const MiniplayerApp: React.FC = () => {
       : null;
 
   return (
-    <div className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-2xl border border-white/15 text-white select-none shadow-2xl"
+    <div
+      className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-2xl border border-white/15 text-white select-none shadow-2xl"
       style={{
-        background: `radial-gradient(circle at 18% 15%, color-mix(in srgb, ${accent} 38%, rgba(12,14,24,0.92)), rgba(10, 12, 20, 0.88) 58%, color-mix(in srgb, ${secondary} 24%, rgba(8,10,18,0.94)))`,
-        backdropFilter: 'blur(32px) saturate(180%)',
+        background: `radial-gradient(circle at 18% 15%, color-mix(in srgb, ${accent} 34%, rgba(12,14,24,0.95)), rgba(10, 12, 20, 0.94) 58%, color-mix(in srgb, ${secondary} 22%, rgba(8,10,18,0.97)))`,
       }}
     >
-      {/* Top Drag Bar (revealed softly on hover in Lyrics-Only mode) */}
+      {/* Top Drag Bar */}
       <div
         data-tauri-drag-region
-        className={`relative z-20 flex h-9 shrink-0 items-center justify-between px-3 border-b border-white/[0.08] bg-black/25 transition-opacity duration-200 ${
+        className={`relative z-20 flex h-9 shrink-0 items-center justify-between px-3 border-b border-white/[0.08] bg-black/30 transition-opacity duration-200 ${
           lyricsOnly ? 'opacity-20 group-hover/mini:opacity-100' : 'opacity-100'
         }`}
       >
@@ -267,9 +309,9 @@ export const MiniplayerApp: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => sendCmd('open-main')}
-            title="Expand to Main Window"
-            className="flex h-6 w-6 items-center justify-center rounded-full text-white/60 hover:bg-white/10 hover:text-white transition-colors"
+            onClick={handleExpandToMain}
+            title="Return to Full Player"
+            className="flex h-6 w-6 items-center justify-center rounded-full text-white/70 hover:bg-white/15 hover:text-white transition-colors"
           >
             <Maximize2 className="h-3 w-3" />
           </button>
@@ -448,13 +490,12 @@ export const MiniplayerApp: React.FC = () => {
 
       {/* Bottom Seekbar + Compact Controls */}
       <div
-        className={`relative z-20 shrink-0 border-t border-white/[0.08] bg-black/30 px-3.5 transition-all ${
+        className={`relative z-20 shrink-0 border-t border-white/[0.08] bg-black/35 px-3.5 transition-all ${
           lyricsOnly
             ? 'py-2 opacity-30 group-hover/mini:opacity-100'
             : 'py-2.5 opacity-100'
         }`}
       >
-        {/* Seekable Progress Bar with Loopy A-B & Skip Zones */}
         <div
           onClick={handleSeekClick}
           className="group relative flex h-4 cursor-pointer items-center"

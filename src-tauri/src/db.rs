@@ -521,6 +521,40 @@ impl Database {
         Ok(tracks)
     }
 
+    pub fn add_favorite(&self, track: &Track) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        Self::upsert_track_conn(&conn, track)?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT OR IGNORE INTO favorites (track_id, added_at) VALUES (?1, ?2)",
+            params![track.id, now],
+        )
+        .map_err(|e| format!("Failed to add favorite: {e}"))?;
+        Ok(())
+    }
+
+    pub fn add_favorites_batch(&self, tracks: &[Track]) -> Result<(), String> {
+        if tracks.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to start favorites transaction: {e}"))?;
+        let now = Utc::now().to_rfc3339();
+        for track in tracks {
+            Self::upsert_track_conn(&tx, track)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO favorites (track_id, added_at) VALUES (?1, ?2)",
+                params![track.id, now],
+            )
+            .map_err(|e| format!("Failed to add favorite {}: {e}", track.id))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit favorites transaction: {e}"))?;
+        Ok(())
+    }
+
     pub fn toggle_favorite(&self, track: &Track) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
         let exists: bool = conn

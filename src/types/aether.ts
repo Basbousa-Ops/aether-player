@@ -67,8 +67,11 @@ export interface Playlist {
   created_at: string;
 }
 
+export type FeedSourceFilter = 'mixed' | 'spotify' | 'ytm';
+
 export interface HomeSection {
   title: string;
+  source: 'ytm' | 'spotify';
   items: Track[];
 }
 
@@ -96,6 +99,14 @@ export interface SpotifyAuthStatus {
   display_name: string | null;
   product: string | null;
   client_id: string | null;
+  avatar_url?: string | null;
+}
+
+export interface YtmAuthStatus {
+  connected: boolean;
+  account_name: string | null;
+  handle: string | null;
+  avatar_url: string | null;
 }
 
 export interface StreamResolution {

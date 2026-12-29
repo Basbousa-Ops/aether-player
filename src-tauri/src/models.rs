@@ -78,7 +78,13 @@ pub struct Playlist {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomeSection {
     pub title: String,
+    #[serde(default = "default_ytm_source")]
+    pub source: String, // "ytm" | "spotify"
     pub items: Vec<Track>,
+}
+
+fn default_ytm_source() -> String {
+    "ytm".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +114,16 @@ pub struct SpotifyAuthStatus {
     pub display_name: Option<String>,
     pub product: Option<String>,
     pub client_id: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmAuthStatus {
+    pub connected: bool,
+    pub account_name: Option<String>,
+    pub handle: Option<String>,
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

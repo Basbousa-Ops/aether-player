@@ -20,6 +20,7 @@ import {
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../types/aether';
+import { FeedSourceSwitcher } from './FeedSourceSwitcher';
 
 type SearchTab = 'songs' | 'videos' | 'all';
 
@@ -29,6 +30,7 @@ export const SearchView: React.FC = () => {
   const favorites = usePlayerStore((s) => s.favorites);
   const playlists = usePlayerStore((s) => s.playlists);
   const isImporting = usePlayerStore((s) => s.isImporting);
+  const feedSource = usePlayerStore((s) => s.feedSource);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
@@ -57,22 +59,28 @@ export const SearchView: React.FC = () => {
       return;
     }
 
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
-        const tracks = await api.ytmSearch(trimmed, tab);
-        setResults(tracks);
-        setSearched(true);
+        const tracks = await api.unifiedSearch(trimmed, feedSource, tab);
+        if (!cancelled) {
+          setResults(tracks);
+          setSearched(true);
+        }
       } catch {
-        setResults([]);
+        if (!cancelled) setResults([]);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }, 320);
 
-    return () => window.clearTimeout(timer);
-  }, [query, tab, detectedUrl]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, tab, feedSource, detectedUrl]);
 
   const handleInstantSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,7 +97,7 @@ export const SearchView: React.FC = () => {
     if (!isTauriEnv()) return;
     setLoading(true);
     try {
-      const tracks = await api.ytmSearch(trimmed, tab);
+      const tracks = await api.unifiedSearch(trimmed, feedSource, tab);
       setResults(tracks);
       setSearched(true);
     } finally {
@@ -99,32 +107,36 @@ export const SearchView: React.FC = () => {
 
   return (
     <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6">
-      {/* Search Bar & Tabs */}
+      {/* Search Bar & Source Switcher */}
       <div className="space-y-4">
-        <form onSubmit={(e) => void handleInstantSearch(e)} className="relative">
-          <Search className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-white/50" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search songs, artists, albums, Arabic & English titles — or paste Spotify / YT Music URL…"
-            autoFocus
-            className="glass-input w-full rounded-2xl py-3.5 pl-12 pr-12 text-[15px] text-white placeholder:text-white/40"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery('');
-                setResults([]);
-                setSearched(false);
-              }}
-              className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full p-1 text-white/45 hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
-        </form>
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3">
+          <form onSubmit={(e) => void handleInstantSearch(e)} className="relative flex-1">
+            <Search className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-white/50" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search songs, artists, albums across Spotify & YouTube Music…"
+              autoFocus
+              className="glass-input w-full rounded-2xl py-3.5 pl-12 pr-12 text-[15px] text-white placeholder:text-white/40"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setResults([]);
+                  setSearched(false);
+                }}
+                className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full p-1 text-white/45 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </form>
+
+          <FeedSourceSwitcher className="self-start lg:self-auto shrink-0" />
+        </div>
 
         {/* Auto-detected Spotify / YTM URL Import Banner */}
         {detectedUrl && (
@@ -146,7 +158,7 @@ export const SearchView: React.FC = () => {
                     : 'YouTube Music Playlist Detected!'}
                 </div>
                 <div className="text-xs text-white/60">
-                  Import all tracks straight into your Aether Library with 1 click — no login required.
+                  Import all tracks straight into your Aether Library with 1 click.
                 </div>
               </div>
             </div>
@@ -172,7 +184,7 @@ export const SearchView: React.FC = () => {
           </div>
         )}
 
-        {/* Filter Pills */}
+        {/* Filter Pills (when YTM or Mixed active) */}
         <div className="flex items-center gap-2">
           {(['songs', 'videos', 'all'] as SearchTab[]).map((t) => (
             <button
@@ -195,7 +207,15 @@ export const SearchView: React.FC = () => {
       {loading ? (
         <div className="flex flex-col items-center justify-center gap-3 py-16 text-white/60">
           <Loader2 className="h-7 w-7 animate-spin text-[var(--aether-secondary)]" />
-          <span className="text-sm">Searching YouTube Music…</span>
+          <span className="text-sm">
+            Searching{' '}
+            {feedSource === 'mixed'
+              ? 'Spotify & YouTube Music'
+              : feedSource === 'spotify'
+                ? 'Spotify'
+                : 'YouTube Music'}
+            …
+          </span>
         </div>
       ) : results.length > 0 ? (
         <div className="glass-panel rounded-3xl overflow-hidden">
@@ -234,7 +254,7 @@ export const SearchView: React.FC = () => {
                     <Play className="hidden h-4 w-4 fill-white text-white group-hover:block" />
                   </div>
 
-                  {/* Artwork + Title + Artist */}
+                  {/* Artwork + Title + Source Badge + Artist */}
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white/[0.07] border border-white/[0.08]">
                       {art ? (
@@ -258,6 +278,15 @@ export const SearchView: React.FC = () => {
                           }`}
                         >
                           {track.title}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                            track.source === 'spotify'
+                              ? 'border border-emerald-400/30 bg-emerald-500/20 text-emerald-300'
+                              : 'border border-rose-400/30 bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {track.source === 'spotify' ? 'SP' : 'YTM'}
                         </span>
                         {track.is_explicit && (
                           <span className="shrink-0 rounded bg-white/15 px-1 text-[9px] font-bold text-white/75">
@@ -378,16 +407,16 @@ export const SearchView: React.FC = () => {
         </div>
       ) : searched ? (
         <div className="glass-panel rounded-3xl py-16 text-center text-sm text-white/50">
-          No tracks found for “{query}”. Try another keyword or switch tabs.
+          No tracks found for “{query}”. Try switching between Mixed, Spotify, or YouTube Music.
         </div>
       ) : (
         <div className="glass-panel rounded-3xl py-16 px-6 text-center space-y-2">
           <Search className="mx-auto h-10 w-10 text-white/25" />
           <div className="text-base font-semibold text-white/80">
-            Search the entire YouTube Music catalog
+            Unified Spotify & YouTube Music Search
           </div>
           <p className="text-xs text-white/45 max-w-md mx-auto">
-            Find English & Arabic tracks with instant ad-free streaming, word-by-word lyrics, and exact release dates — or paste a Spotify link to import a whole playlist.
+            Search English & Arabic songs across both catalogs simultaneously, or switch to Spotify / YouTube Music with the pill switcher above.
           </p>
         </div>
       )}

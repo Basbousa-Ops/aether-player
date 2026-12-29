@@ -11,6 +11,7 @@ export const EqualizerModal: React.FC = () => {
   const crossfadeSec = usePlayerStore((s) => s.crossfadeSec);
   const accentColor = usePlayerStore((s) => s.accentColor);
   const secondaryColor = usePlayerStore((s) => s.secondaryColor);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
 
   const setEqOpen = usePlayerStore((s) => s.setEqOpen);
   const setEqEnabled = usePlayerStore((s) => s.setEqEnabled);
@@ -20,7 +21,7 @@ export const EqualizerModal: React.FC = () => {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Live 60fps Canvas FFT Spectrum Visualizer
+  // Live Canvas FFT Spectrum Visualizer (ONLY runs while modal is open AND audio is playing!)
   useEffect(() => {
     if (!eqOpen) return;
     const canvas = canvasRef.current;
@@ -28,7 +29,7 @@ export const EqualizerModal: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let rafId = 0;
+    let rafId: number | null = null;
     const barCount = 40;
     const smooth = new Float32Array(barCount);
 
@@ -42,12 +43,14 @@ export const EqualizerModal: React.FC = () => {
     resize();
     window.addEventListener('resize', resize);
 
-    const render = () => {
+    const drawFrame = () => {
       const w = canvas.clientWidth || 500;
       const h = canvas.clientHeight || 96;
       ctx.clearRect(0, 0, w, h);
 
-      const spec = audioEngine.getSpectrum(barCount);
+      const spec = isPlaying
+        ? audioEngine.getSpectrum(barCount)
+        : new Array<number>(barCount).fill(0);
       const gap = 4;
       const barW = Math.max(2, (w - gap * (barCount - 1)) / barCount);
 
@@ -56,7 +59,7 @@ export const EqualizerModal: React.FC = () => {
       grad.addColorStop(1, secondaryColor);
 
       for (let i = 0; i < barCount; i++) {
-        smooth[i] += ((spec[i] ?? 0) - smooth[i]) * 0.25;
+        smooth[i] = isPlaying ? smooth[i] + ((spec[i] ?? 0) - smooth[i]) * 0.25 : 0;
         const barH = Math.max(3, smooth[i] * (h - 8));
         const x = i * (barW + gap);
         const y = h - barH;
@@ -65,23 +68,45 @@ export const EqualizerModal: React.FC = () => {
         ctx.roundRect(x, y, barW, barH, [3, 3, 1, 1]);
         ctx.fill();
       }
+    };
 
+    const render = () => {
+      rafId = null;
+      if (!isPlaying || document.hidden) return;
+      drawFrame();
       rafId = window.requestAnimationFrame(render);
     };
 
-    rafId = window.requestAnimationFrame(render);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', resize);
+    drawFrame();
+    if (isPlaying && !document.hidden) {
+      rafId = window.requestAnimationFrame(render);
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      } else if (isPlaying && rafId === null) {
+        rafId = window.requestAnimationFrame(render);
+      }
     };
-  }, [eqOpen, accentColor, secondaryColor]);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [eqOpen, isPlaying, accentColor, secondaryColor]);
 
   if (!eqOpen) return null;
 
   return (
     <div
       onClick={() => setEqOpen(false)}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}

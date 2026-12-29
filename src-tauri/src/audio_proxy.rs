@@ -7,20 +7,24 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use reqwest::Client;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
+use tauri::AppHandle;
 use tokio::sync::{Mutex, RwLock};
 use tower_http::cors::CorsLayer;
 
 use crate::db::{AudioMatchRecord, Database};
 use crate::models::{StreamResolution, Track};
+use crate::spotify::{self, SpotifyCapturePayload};
 use crate::ytm;
 
 const CACHE_TTL: Duration = Duration::from_secs(9000); // 2.5 hours
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const IOS_USER_AGENT: &str =
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
 const VARIANT_KEYWORDS: &[&str] = &[
     "live",
@@ -47,7 +51,10 @@ pub struct CachedStream {
     pub url: String,
     pub mime_type: String,
     pub duration_ms: i64,
+    pub content_length: Option<u64>,
+    pub itag: Option<u32>,
     pub user_agent: String,
+    pub is_ios: bool,
     pub fetched_at: Instant,
 }
 
@@ -62,22 +69,31 @@ pub struct ProxyState {
     pub cache: RwLock<HashMap<String, CachedStream>>,
     pub inflight_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub yt_dlp_path: RwLock<Option<PathBuf>>,
+    pub app_handle: RwLock<Option<AppHandle>>,
+    pub db: RwLock<Option<Arc<Database>>>,
 }
 
 impl ProxyState {
     pub fn new(http: Client) -> Self {
         let found = find_yt_dlp();
         if let Some(ref p) = found {
-            tracing::info!("[AudioProxy] Found yt-dlp binary at {}", p.display());
+            tracing::info!("[AudioProxy] Found yt-dlp fallback binary at {}", p.display());
         } else {
-            tracing::warn!("[AudioProxy] yt-dlp binary not found at startup; will retry dynamically");
+            tracing::warn!("[AudioProxy] yt-dlp fallback binary not found at startup; InnerTube IOS primary active");
         }
         Self {
             http,
             cache: RwLock::new(HashMap::new()),
             inflight_locks: Mutex::new(HashMap::new()),
             yt_dlp_path: RwLock::new(found),
+            app_handle: RwLock::new(None),
+            db: RwLock::new(None),
         }
+    }
+
+    pub async fn set_app_context(&self, app: AppHandle, db: Arc<Database>) {
+        *self.app_handle.write().await = Some(app);
+        *self.db.write().await = Some(db);
     }
 
     pub async fn is_yt_dlp_ready(&self) -> bool {
@@ -115,27 +131,181 @@ impl ProxyState {
         self.cache.write().await.remove(video_id);
     }
 
-    pub async fn resolve_video_stream(&self, video_id: &str) -> Result<CachedStream, String> {
-        // Fast path: cache hit
-        if let Some(cached) = self.cache.read().await.get(video_id).cloned() {
-            if cached.is_valid() {
-                return Ok(cached);
+    /// Ultra-fast native Rust InnerTube IOS `/player` extractor (~250–400ms vs 5–6s for yt-dlp).
+    async fn resolve_via_innertube_ios(&self, video_id: &str) -> Result<CachedStream, String> {
+        let started = Instant::now();
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "IOS",
+                    "clientVersion": "20.10.4",
+                    "deviceMake": "Apple",
+                    "deviceModel": "iPhone16,2",
+                    "osName": "iPhone",
+                    "osVersion": "18.3.2.22D82",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+
+        let resp = self
+            .http
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", IOS_USER_AGENT)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("InnerTube IOS request failed: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("InnerTube IOS returned HTTP {}", resp.status()));
+        }
+
+        let data: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("InnerTube IOS JSON decode failed: {e}"))?;
+
+        let status = data
+            .pointer("/playabilityStatus/status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("UNKNOWN");
+        if status != "OK" {
+            let reason = data
+                .pointer("/playabilityStatus/reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("not playable");
+            return Err(format!("InnerTube IOS playabilityStatus={status}: {reason}"));
+        }
+
+        let formats = data
+            .pointer("/streamingData/adaptiveFormats")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "InnerTube IOS missing adaptiveFormats".to_string())?;
+
+        // Prefer itag=140 (fast-start M4A/AAC with moov atom at byte 0 so Chromium plays immediately from first 512KB chunk!)
+        let mut best: Option<(u8, i64, String, String, i64, Option<u64>, Option<u32>)> = None;
+        for fmt in formats {
+            let Some(raw_mime) = fmt.get("mimeType").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if !raw_mime.starts_with("audio/") {
+                continue;
+            }
+            let Some(url) = fmt
+                .get("url")
+                .and_then(|v| v.as_str())
+                .filter(|u| u.starts_with("http"))
+            else {
+                continue;
+            };
+
+            let clean_mime = raw_mime
+                .split(';')
+                .next()
+                .unwrap_or("audio/mp4")
+                .trim()
+                .to_string();
+            let itag = fmt.get("itag").and_then(|v| v.as_u64()).map(|n| n as u32);
+
+            let pref_tier: u8 = if itag == Some(140) {
+                3
+            } else if clean_mime == "audio/mp4" || clean_mime == "audio/webm" {
+                2
+            } else {
+                1
+            };
+            let bitrate = fmt.get("bitrate").and_then(|v| v.as_i64()).unwrap_or(0);
+            let approx_ms = fmt
+                .get("approxDurationMs")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .unwrap_or(0);
+            let content_length = fmt
+                .get("contentLength")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                })
+                .filter(|&cl| cl > 0);
+
+            let replace = match &best {
+                None => true,
+                Some((b_tier, b_rate, _, _, _, _, _)) => (pref_tier, bitrate) > (*b_tier, *b_rate),
+            };
+            if replace {
+                best = Some((
+                    pref_tier,
+                    bitrate,
+                    clean_mime,
+                    url.to_string(),
+                    approx_ms,
+                    content_length,
+                    itag,
+                ));
             }
         }
 
-        // Deduplicate concurrent yt-dlp invocations for the same video_id
-        let lock = self.get_video_lock(video_id).await;
-        let _guard = lock.lock().await;
+        let (_, bitrate, mime_type, url, mut duration_ms, content_length, itag) = best
+            .ok_or_else(|| "InnerTube IOS returned no direct audio format URLs".to_string())?;
 
-        // Re-check cache after acquiring per-video lock
-        if let Some(cached) = self.cache.read().await.get(video_id).cloned() {
-            if cached.is_valid() {
-                return Ok(cached);
-            }
+        if duration_ms == 0 {
+            duration_ms = data
+                .pointer("/videoDetails/lengthSeconds")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .map(|s| s * 1000)
+                .unwrap_or(0);
         }
 
+        tracing::info!(
+            "[AudioProxy] Resolved {} in {}ms via InnerTube IOS (itag={:?} mime={} bitrate={} cl={:?})",
+            video_id,
+            started.elapsed().as_millis(),
+            itag,
+            mime_type,
+            bitrate,
+            content_length
+        );
+
+        Ok(CachedStream {
+            url,
+            mime_type,
+            duration_ms,
+            content_length,
+            itag,
+            user_agent: IOS_USER_AGENT.to_string(),
+            is_ios: true,
+            fetched_at: Instant::now(),
+        })
+    }
+
+    async fn resolve_via_yt_dlp(
+        &self,
+        video_id: &str,
+        prefer_itag: Option<u32>,
+    ) -> Result<CachedStream, String> {
+        let started = Instant::now();
         let yt_dlp = self.get_yt_dlp().await?;
-        tracing::info!("[AudioProxy] Resolving stream via yt-dlp for video_id={}", video_id);
+        tracing::info!(
+            "[AudioProxy] Resolving full stream via yt-dlp for video_id={} (prefer_itag={:?})",
+            video_id,
+            prefer_itag
+        );
+
+        let fmt_selector = match prefer_itag {
+            Some(it) => format!("{it}/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio"),
+            None => "140/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio".to_string(),
+        };
 
         let watch_url = format!("https://music.youtube.com/watch?v={video_id}");
         let mut cmd = tokio::process::Command::new(&yt_dlp);
@@ -143,7 +313,7 @@ impl ProxyState {
             "--no-warnings",
             "--no-playlist",
             "-f",
-            "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
+            &fmt_selector,
             "--print",
             "%(ext)s|%(duration)s|%(http_headers.User-Agent)s|%(url)s",
             &watch_url,
@@ -185,7 +355,7 @@ impl ProxyState {
             })?;
 
         let mut parts = line.splitn(4, '|');
-        let ext = parts.next().unwrap_or("webm").trim().to_ascii_lowercase();
+        let ext = parts.next().unwrap_or("m4a").trim().to_ascii_lowercase();
         let dur_str = parts.next().unwrap_or("0").trim();
         let raw_ua = parts.next().unwrap_or("").trim();
         let stream_url = parts.next().unwrap_or("").trim().to_string();
@@ -197,7 +367,9 @@ impl ProxyState {
         };
 
         if !stream_url.starts_with("http") {
-            return Err(format!("Invalid stream URL returned by yt-dlp for {video_id}"));
+            return Err(format!(
+                "Invalid stream URL returned by yt-dlp for {video_id}"
+            ));
         }
 
         let mime_type = match ext.as_str() {
@@ -205,7 +377,7 @@ impl ProxyState {
             "m4a" | "mp4" | "aac" => "audio/mp4",
             "mp3" => "audio/mpeg",
             "ogg" | "oga" => "audio/ogg",
-            _ => "audio/webm",
+            _ => "audio/mp4",
         }
         .to_string();
 
@@ -216,12 +388,84 @@ impl ProxyState {
             .map(|s| (s * 1000.0).round() as i64)
             .unwrap_or(0);
 
-        let entry = CachedStream {
+        tracing::info!(
+            "[AudioProxy] Upgraded {} in {}ms via yt-dlp (mime={} duration_ms={})",
+            video_id,
+            started.elapsed().as_millis(),
+            mime_type,
+            duration_ms
+        );
+
+        Ok(CachedStream {
             url: stream_url,
             mime_type,
             duration_ms,
+            content_length: None,
+            itag: prefer_itag,
             user_agent,
+            is_ios: false,
             fetched_at: Instant::now(),
+        })
+    }
+
+    pub async fn upgrade_to_full_stream(
+        &self,
+        video_id: &str,
+        prefer_itag: Option<u32>,
+    ) -> Result<CachedStream, String> {
+        if let Some(cached) = self.cache.read().await.get(video_id).cloned() {
+            if cached.is_valid() && !cached.is_ios {
+                return Ok(cached);
+            }
+        }
+
+        let lock = self.get_video_lock(video_id).await;
+        let _guard = lock.lock().await;
+
+        if let Some(cached) = self.cache.read().await.get(video_id).cloned() {
+            if cached.is_valid() && !cached.is_ios {
+                return Ok(cached);
+            }
+        }
+
+        let full = self.resolve_via_yt_dlp(video_id, prefer_itag).await?;
+        self.cache
+            .write()
+            .await
+            .insert(video_id.to_string(), full.clone());
+        Ok(full)
+    }
+
+    pub async fn resolve_video_stream(&self, video_id: &str) -> Result<CachedStream, String> {
+        // Fast path: cache hit
+        if let Some(cached) = self.cache.read().await.get(video_id).cloned() {
+            if cached.is_valid() {
+                return Ok(cached);
+            }
+        }
+
+        // Deduplicate concurrent resolutions for the same video_id
+        let lock = self.get_video_lock(video_id).await;
+        let _guard = lock.lock().await;
+
+        if let Some(cached) = self.cache.read().await.get(video_id).cloned() {
+            if cached.is_valid() {
+                return Ok(cached);
+            }
+        }
+
+        // 1. Instant-Start Primary: Direct native Rust InnerTube IOS extractor (~300ms!)
+        let entry = match self.resolve_via_innertube_ios(video_id).await {
+            Ok(ios_entry) => ios_entry,
+            Err(ios_err) => {
+                tracing::warn!(
+                    "[AudioProxy] InnerTube IOS failed for {} ({}); falling back to yt-dlp",
+                    video_id,
+                    ios_err
+                );
+                // 2. Fallback: yt-dlp sidecar
+                self.resolve_via_yt_dlp(video_id, None).await?
+            }
         };
 
         self.cache
@@ -229,12 +473,6 @@ impl ProxyState {
             .await
             .insert(video_id.to_string(), entry.clone());
 
-        tracing::info!(
-            "[AudioProxy] Resolved {} -> mime={} duration_ms={}",
-            video_id,
-            entry.mime_type,
-            entry.duration_ms
-        );
         Ok(entry)
     }
 }
@@ -242,7 +480,6 @@ impl ProxyState {
 pub fn find_yt_dlp() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
-    // (a) Next to current executable (installed / bundled mode)
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("yt-dlp.exe"));
@@ -253,7 +490,6 @@ pub fn find_yt_dlp() -> Option<PathBuf> {
         }
     }
 
-    // (b) CARGO_MANIFEST_DIR/binaries/ (dev mode!)
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     candidates.push(
         manifest_dir
@@ -263,7 +499,6 @@ pub fn find_yt_dlp() -> Option<PathBuf> {
     candidates.push(manifest_dir.join("binaries").join("yt-dlp.exe"));
     candidates.push(manifest_dir.join("binaries").join("yt-dlp"));
 
-    // (c) Relative binaries/
     candidates.push(PathBuf::from("binaries/yt-dlp-x86_64-pc-windows-msvc.exe"));
     candidates.push(PathBuf::from("binaries/yt-dlp.exe"));
     candidates.push(PathBuf::from("src-tauri/binaries/yt-dlp-x86_64-pc-windows-msvc.exe"));
@@ -274,7 +509,6 @@ pub fn find_yt_dlp() -> Option<PathBuf> {
         }
     }
 
-    // (d) PATH lookup
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             for name in ["yt-dlp.exe", "yt-dlp"] {
@@ -310,7 +544,6 @@ fn normalize_text(s: &str) -> String {
 
 fn strip_title_extras(title: &str) -> String {
     let mut s = title.to_string();
-    // Strip trailing "(feat. ...)", "[Official ...]", "- Remastered ..."
     for delim in [" (feat.", " (ft.", " [feat.", " [ft.", " - remaster", " (remaster"] {
         if let Some(idx) = s.to_ascii_lowercase().find(delim) {
             s.truncate(idx);
@@ -340,7 +573,6 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
 
     let mut score = 0.0;
 
-    // Title similarity
     let title_sim = token_jaccard(&orig_title_norm, &cand_title_norm)
         .max(token_jaccard(&orig_title_clean, &cand_title_norm));
     score += title_sim * 50.0;
@@ -351,7 +583,6 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
         score += 8.0;
     }
 
-    // Artist similarity (also check primary artist before first comma)
     let primary_artist = normalize_text(
         orig.artist
             .split(&[',', '&'][..])
@@ -367,7 +598,6 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
         score += 6.0;
     }
 
-    // Duration proximity
     if orig.duration_ms > 0 && cand.duration_ms > 0 {
         let diff_sec = (orig.duration_ms - cand.duration_ms).abs() as f64 / 1000.0;
         if diff_sec <= 3.0 {
@@ -383,7 +613,6 @@ fn score_candidate(orig: &Track, cand: &Track) -> f64 {
         }
     }
 
-    // Penalize unwanted live/remix/cover/slowed variants unless requested in original title
     let orig_lower = orig.title.to_ascii_lowercase();
     let cand_lower = cand.title.to_ascii_lowercase();
     for kw in VARIANT_KEYWORDS {
@@ -404,7 +633,6 @@ pub async fn match_track_to_ytm(
     http: &Client,
     track: &Track,
 ) -> Result<AudioMatchRecord, String> {
-    // 1. Check saved match / manual user override in SQLite first
     if let Ok(Some(saved)) = db.get_audio_match(&track.id) {
         tracing::info!(
             "[Matcher] Cache hit for '{}' -> ytm_video_id={} (override={})",
@@ -415,7 +643,6 @@ pub async fn match_track_to_ytm(
         return Ok(saved);
     }
 
-    // 2. If track natively has a YTM video ID, use it directly
     if let Some(ref vid) = track.ytm_video_id {
         if !vid.is_empty() {
             return Ok(AudioMatchRecord {
@@ -429,7 +656,6 @@ pub async fn match_track_to_ytm(
         }
     }
 
-    // 3. Search YTM songs for studio match
     let primary_artist = track
         .artist
         .split(',')
@@ -444,9 +670,9 @@ pub async fn match_track_to_ytm(
         query
     );
 
-    let mut candidates = ytm::ytm_search(http, &query, "songs").await?;
+    let mut candidates = ytm::ytm_search(db, http, &query, "songs").await?;
     if candidates.is_empty() {
-        candidates = ytm::ytm_search(http, &query, "all").await?;
+        candidates = ytm::ytm_search(db, http, &query, "all").await?;
     }
 
     let best = candidates
@@ -524,29 +750,95 @@ pub async fn resolve_track_stream(
     })
 }
 
-// ─── Axum HTTP Audio & Artwork Proxy Server ───────────────────────────────────
+// ─── Axum HTTP Audio, Artwork & Auth Capture Proxy Server ─────────────────────
 
 #[derive(Deserialize)]
 struct ArtworkQuery {
     url: String,
 }
 
-async fn health_handler() -> Json<serde_json::Value> {
+async fn health_handler() -> Json<Value> {
     Json(json!({ "ok": true }))
+}
+
+async fn spotify_capture_handler(
+    State(state): State<Arc<ProxyState>>,
+    Json(payload): Json<SpotifyCapturePayload>,
+) -> Response {
+    let app = state.app_handle.read().await.clone();
+    let db = state.db.read().await.clone();
+    let http = state.http.clone();
+
+    if let Some(db) = db {
+        tracing::info!("[Spotify] Received captured WebView Bearer token on local proxy");
+        tokio::spawn(async move {
+            if let Err(e) = spotify::complete_webview_login(app, db, http, payload).await {
+                tracing::warn!("[Spotify] complete_webview_login error: {e}");
+            }
+        });
+        (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Database not attached" })),
+        )
+            .into_response()
+    }
+}
+
+fn bound_ios_range(range_header: Option<&HeaderValue>, content_length: Option<u64>) -> String {
+    const CHUNK_SIZE: u64 = 524_288; // 512 KiB instant-start chunk (~32s of 128kbps M4A audio)
+    let mut start: u64 = 0;
+
+    if let Some(raw) = range_header.and_then(|v| v.to_str().ok()) {
+        if let Some(spec) = raw.trim().strip_prefix("bytes=") {
+            if let Some((s_str, e_str)) = spec.split_once('-') {
+                let s_trim = s_str.trim();
+                let e_trim = e_str.trim();
+                if let Ok(s_val) = s_trim.parse::<u64>() {
+                    if !e_trim.is_empty() {
+                        if let Ok(e_val) = e_trim.parse::<u64>() {
+                            let max_e = s_val.saturating_add(CHUNK_SIZE - 1);
+                            let clamped = content_length
+                                .map(|cl| e_val.min(max_e).min(cl.saturating_sub(1)))
+                                .unwrap_or_else(|| e_val.min(max_e));
+                            return format!("bytes={s_val}-{clamped}");
+                        }
+                    }
+                    start = s_val;
+                }
+            }
+        }
+    }
+
+    let mut end = start.saturating_add(CHUNK_SIZE - 1);
+    if let Some(cl) = content_length {
+        if cl > 0 {
+            let max_end = cl - 1;
+            if start > max_end {
+                start = max_end.saturating_sub(CHUNK_SIZE - 1);
+            }
+            end = end.min(max_end);
+        }
+    }
+    format!("bytes={start}-{end}")
 }
 
 async fn fetch_upstream_stream(
     http: &Client,
-    url: &str,
-    user_agent: &str,
+    cached: &CachedStream,
     range_header: Option<&HeaderValue>,
 ) -> Result<reqwest::Response, String> {
     let mut req = http
-        .get(url)
-        .header("User-Agent", user_agent)
+        .get(&cached.url)
+        .header("User-Agent", &cached.user_agent)
         .header("Accept", "*/*");
 
-    if let Some(range) = range_header {
+    if cached.is_ios {
+        // YouTube IOS CDN strictly requires a bounded Range (bytes=start-end), rejecting open-ended bytes=0- with 403!
+        let bounded = bound_ios_range(range_header, cached.content_length);
+        req = req.header(reqwest::header::RANGE, bounded);
+    } else if let Some(range) = range_header {
         if let Ok(r_str) = range.to_str() {
             req = req.header(reqwest::header::RANGE, r_str);
         }
@@ -572,7 +864,18 @@ async fn stream_handler(
         }
     };
 
-    let mut upstream = match fetch_upstream_stream(&state.http, &cached.url, &cached.user_agent, range).await {
+    // If serving an instant-start InnerTube IOS stream, immediately warm the full-file yt-dlp
+    // stream (matching exact same itag!) silently in the background while the first 32s play!
+    if cached.is_ios {
+        let bg_state = Arc::clone(&state);
+        let bg_vid = video_id.clone();
+        let bg_itag = cached.itag;
+        tokio::spawn(async move {
+            let _ = bg_state.upgrade_to_full_stream(&bg_vid, bg_itag).await;
+        });
+    }
+
+    let mut upstream = match fetch_upstream_stream(&state.http, &cached, range).await {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("[AudioProxy] /stream/{} fetch failed: {}", video_id, e);
@@ -580,20 +883,27 @@ async fn stream_handler(
         }
     };
 
-    // Retry once with fresh yt-dlp URL if Google CDN signature expired (403/410)
+    // Retry once if CDN returned 403/410 (e.g. seek beyond first 512KB before background upgrade completed)
     if upstream.status() == reqwest::StatusCode::FORBIDDEN
         || upstream.status() == reqwest::StatusCode::GONE
     {
         tracing::info!(
-            "[AudioProxy] Upstream {} for {}; refreshing stream URL",
+            "[AudioProxy] Upstream {} for {} (is_ios={}); awaiting full stream upgrade",
             upstream.status(),
-            video_id
+            video_id,
+            cached.is_ios
         );
-        state.invalidate(&video_id).await;
-        match state.resolve_video_stream(&video_id).await {
+        let fresh_res = if cached.is_ios {
+            state.upgrade_to_full_stream(&video_id, cached.itag).await
+        } else {
+            state.invalidate(&video_id).await;
+            state.resolve_video_stream(&video_id).await
+        };
+
+        match fresh_res {
             Ok(fresh) => {
                 cached = fresh;
-                match fetch_upstream_stream(&state.http, &cached.url, &cached.user_agent, range).await {
+                match fetch_upstream_stream(&state.http, &cached, range).await {
                     Ok(r) => upstream = r,
                     Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
                 }
@@ -710,6 +1020,7 @@ pub async fn start_proxy_server(state: Arc<ProxyState>) -> Result<u16, String> {
         .route("/health", get(health_handler))
         .route("/stream/{video_id}", get(stream_handler))
         .route("/artwork", get(artwork_handler))
+        .route("/auth/spotify-capture", post(spotify_capture_handler))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
@@ -722,7 +1033,10 @@ pub async fn start_proxy_server(state: Arc<ProxyState>) -> Result<u16, String> {
         .map_err(|e| format!("Failed to read audio proxy local_addr: {e}"))?
         .port();
 
-    tracing::info!("[AudioProxy] Axum HTTP proxy listening on http://127.0.0.1:{}", port);
+    tracing::info!(
+        "[AudioProxy] Axum HTTP proxy listening on http://127.0.0.1:{}",
+        port
+    );
 
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {

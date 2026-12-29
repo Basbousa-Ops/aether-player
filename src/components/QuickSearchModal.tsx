@@ -35,6 +35,7 @@ export const QuickSearchModal: React.FC = () => {
   const playlists = usePlayerStore((s) => s.playlists);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
+  const feedSource = usePlayerStore((s) => s.feedSource);
 
   const setQuickSearchOpen = usePlayerStore((s) => s.setQuickSearchOpen);
   const playTrack = usePlayerStore((s) => s.playTrack);
@@ -72,7 +73,7 @@ export const QuickSearchModal: React.FC = () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
-        const res = await api.ytmSearch(trimmed, 'songs');
+        const res = await api.unifiedSearch(trimmed, feedSource, 'songs');
         setLiveTracks(res.slice(0, 6));
       } catch {
         setLiveTracks([]);
@@ -82,7 +83,7 @@ export const QuickSearchModal: React.FC = () => {
     }, 280);
 
     return () => window.clearTimeout(timer);
-  }, [query, open]);
+  }, [query, open, feedSource]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -215,14 +216,15 @@ export const QuickSearchModal: React.FC = () => {
         });
     }
 
-    // Live YouTube Music Tracks
+    // Live Unified Tracks
     liveTracks.forEach((t, idx) => {
       const rel = formatReleaseDate(t.release_date);
+      const srcLabel = t.source === 'spotify' ? 'Spotify' : 'YT Music';
       out.push({
-        id: `ytm-${t.id}-${idx}`,
-        section: 'YouTube Music',
+        id: `live-${t.id}-${idx}`,
+        section: 'Tracks',
         title: t.title,
-        subtitle: `${t.artist}${rel ? ` · ${rel}` : ''}`,
+        subtitle: `${t.artist} · ${srcLabel}${rel ? ` · ${rel}` : ''}`,
         artworkUrl: t.artwork_url,
         icon: <Music className="h-4 w-4 text-white/55" />,
         onSelect: () => {
@@ -274,7 +276,7 @@ export const QuickSearchModal: React.FC = () => {
   return (
     <div
       onClick={() => setQuickSearchOpen(false)}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-md pt-[11vh] px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 pt-[11vh] px-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
