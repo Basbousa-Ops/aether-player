@@ -120,6 +120,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Upload standalone dev shell binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: aether-dev-shell
+          path: src-tauri/target/release/aether-player.exe
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Resolve GitHub Release metadata
         id: release_meta
         if: >-

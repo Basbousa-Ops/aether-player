@@ -598,12 +598,16 @@ fn toggle_miniplayer_inner(app: &AppHandle) -> Result<bool, String> {
         tracing::info!("[Window] Miniplayer closed & destroyed (RAM freed)");
         Ok(false)
     } else {
+        let mini_url = std::env::var("AETHER_DEV_URL")
+            .ok()
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| u.starts_with("http://127.0.0.1:") || u.starts_with("http://localhost:"))
+            .and_then(|u| tauri::Url::parse(&format!("{u}/?window=miniplayer")).ok())
+            .map(WebviewUrl::External)
+            .unwrap_or_else(|| WebviewUrl::App("index.html?window=miniplayer".into()));
+
         // Create on-demand matching main's WebView2 args (no custom additional_browser_args!)
-        let win = WebviewWindowBuilder::new(
-            app,
-            "miniplayer",
-            WebviewUrl::App("index.html?window=miniplayer".into()),
-        )
+        let win = WebviewWindowBuilder::new(app, "miniplayer", mini_url)
         .title("Aether Miniplayer")
         .inner_size(400.0, 270.0)
         .min_inner_size(300.0, 140.0)
@@ -845,6 +849,18 @@ pub fn run() {
             let _tray = tray_builder.build(app)?;
 
             taskbar::init_taskbar_controls(app.handle());
+
+            if let Ok(dev_url) = std::env::var("AETHER_DEV_URL") {
+                let trimmed = dev_url.trim();
+                if trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:") {
+                    if let Some(win) = app.get_webview_window("main") {
+                        if let Ok(url) = tauri::Url::parse(trimmed) {
+                            tracing::info!("[Aether] Live Dev Shell -> navigating main window to {}", url);
+                            let _ = win.navigate(url);
+                        }
+                    }
+                }
+            }
 
             tracing::info!(
                 "[Aether] Backend ready (version={}, proxy_port={})",

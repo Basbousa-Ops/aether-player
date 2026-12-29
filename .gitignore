@@ -6,3 +6,4 @@ src-tauri/binaries/*.exe
 *.log
 .DS_Store
 .env
+aether-dev.exe
