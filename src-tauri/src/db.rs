@@ -256,6 +256,7 @@ impl Database {
             duration_ms: row.get(6)?,
             artwork_url: row.get(7)?,
             release_date: row.get(8)?,
+            added_at: None,
             ytm_video_id: row.get(9)?,
             spotify_id: row.get(10)?,
             is_explicit: row.get::<_, i64>(11)? != 0,
@@ -308,7 +309,7 @@ impl Database {
                 "
                 SELECT t.id, t.source, t.title, t.artist, t.album, t.album_id, t.duration_ms,
                        t.artwork_url, t.release_date, t.ytm_video_id, t.spotify_id,
-                       t.is_explicit, t.play_count_text
+                       t.is_explicit, t.play_count_text, pt.added_at
                 FROM playlist_tracks pt
                 INNER JOIN tracks t ON t.id = pt.track_id
                 WHERE pt.playlist_id = ?1
@@ -318,7 +319,11 @@ impl Database {
             .map_err(|e| format!("Failed to prepare playlist_tracks query: {e}"))?;
 
         let rows = stmt
-            .query_map(params![playlist_id], Self::row_to_track)
+            .query_map(params![playlist_id], |row| {
+                let mut tr = Self::row_to_track(row)?;
+                tr.added_at = row.get::<_, Option<String>>(13).ok().flatten();
+                Ok(tr)
+            })
             .map_err(|e| format!("Failed to query playlist_tracks: {e}"))?;
 
         let mut tracks = Vec::new();
@@ -460,12 +465,17 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         for (idx, track) in playlist.tracks.iter().enumerate() {
             Self::upsert_track_conn(&tx, track)?;
+            let added_at_val = track
+                .added_at
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&now);
             tx.execute(
                 "
                 INSERT OR REPLACE INTO playlist_tracks (playlist_id, track_id, position, added_at)
                 VALUES (?1, ?2, ?3, ?4)
                 ",
-                params![playlist.id, track.id, idx as i64, now],
+                params![playlist.id, track.id, idx as i64, added_at_val],
             )
             .map_err(|e| format!("Failed to link track {} to playlist: {e}", track.id))?;
         }

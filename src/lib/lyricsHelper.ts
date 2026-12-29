@@ -123,8 +123,19 @@ export function getWordFillStyle(progress: number, rtl: boolean): React.CSSPrope
   };
 }
 
+export function isRealSyncedLyrics(lyrics: LyricsData | null | undefined): boolean {
+  if (!lyrics) return false;
+  if (lyrics.provider?.endsWith('-auto-sync')) return false;
+  return (
+    (lyrics.sync_type === 'word' || lyrics.sync_type === 'line') &&
+    Array.isArray(lyrics.lines) &&
+    lyrics.lines.length > 0
+  );
+}
+
 export function getSyncTypeLabel(lyrics: LyricsData | null): string {
   if (!lyrics) return 'No Lyrics';
+  if (lyrics.provider?.endsWith('-auto-sync')) return 'Plain Lyrics';
   switch (lyrics.sync_type) {
     case 'word':
       return 'Word-Synced';

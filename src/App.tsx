@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { api, isTauriEnv } from './lib/tauri';
 import { usePlayerStore } from './store/playerStore';
@@ -29,6 +30,9 @@ const MainDesktopApp: React.FC = () => {
   const clearToast = usePlayerStore((s) => s.clearToast);
 
   useEffect(() => {
+    if (isTauriEnv()) {
+      void getCurrentWindow().show().catch(() => {});
+    }
     void init();
   }, [init]);
 

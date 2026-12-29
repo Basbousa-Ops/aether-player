@@ -15,17 +15,6 @@
   --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-[data-theme="classic"] {
-  --glass-bg: linear-gradient(180deg, rgba(20, 21, 29, 0.94) 0%, rgba(14, 15, 22, 0.97) 100%);
-  --glass-bg-strong: rgba(14, 15, 21, 0.97);
-  --glass-bg-soft: linear-gradient(180deg, rgba(27, 29, 40, 0.90) 0%, rgba(20, 22, 31, 0.94) 100%);
-  --glass-border: rgba(255, 255, 255, 0.08);
-  --glass-border-hover: rgba(255, 255, 255, 0.16);
-  --glass-highlight: rgba(255, 255, 255, 0.045);
-  --glass-blur: 0px;
-  --glass-sat: 100%;
-}
-
 @layer base {
   html,
   body,

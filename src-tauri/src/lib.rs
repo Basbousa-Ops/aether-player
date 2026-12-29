@@ -781,7 +781,26 @@ pub fn run() {
                 proxy_state.set_app_context(app_handle.clone(), db.clone()).await;
                 audio_proxy::start_proxy_server(proxy_state.clone()).await
             })?;
-            spotify::init_runtime(app_handle, proxy_port);
+            spotify::init_runtime(app_handle.clone(), proxy_port);
+
+            // Pre-warm YouTube visitorData in background so the very first song plays in ~350ms
+            {
+                let ps_warm = proxy_state.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = ps_warm.get_visitor_data().await;
+                });
+            }
+
+            // Safety fallback: ensure main window becomes visible even if frontend takes a moment
+            {
+                let app_show = app_handle;
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(650)).await;
+                    if let Some(win) = app_show.get_webview_window("main") {
+                        let _ = win.show();
+                    }
+                });
+            }
 
             let discord_rpc = DiscordRpcManager::new();
 

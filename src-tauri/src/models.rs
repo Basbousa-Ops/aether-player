@@ -11,6 +11,8 @@ pub struct Track {
     pub duration_ms: i64,
     pub artwork_url: String,
     pub release_date: Option<String>,
+    #[serde(default)]
+    pub added_at: Option<String>,
     pub ytm_video_id: Option<String>,
     pub spotify_id: Option<String>,
     #[serde(default)]

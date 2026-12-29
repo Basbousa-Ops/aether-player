@@ -19,6 +19,7 @@ import {
   findActiveLineIndex,
   getSyncTypeLabel,
   getWordFillStyle,
+  isRealSyncedLyrics,
 } from '../lib/lyricsHelper';
 import { usePlayerStore } from '../store/playerStore';
 
@@ -63,13 +64,10 @@ export const LyricsView: React.FC = () => {
     }
   }, [currentTrack?.id]);
 
-  const isSynced =
-    lyrics != null &&
-    (lyrics.sync_type === 'word' || lyrics.sync_type === 'line') &&
-    lyrics.lines.length > 0;
+  const isSynced = isRealSyncedLyrics(lyrics);
 
   const effectiveMs = livePosMs + (lyrics?.offset_ms ?? 0);
-  const activeIdx = isSynced ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
+  const activeIdx = isSynced && lyrics ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
 
   // Smooth auto-scroll to active line unless user is free-scrolling
   useEffect(() => {
@@ -288,7 +286,7 @@ export const LyricsView: React.FC = () => {
               </p>
             </div>
           </div>
-        ) : isSynced ? (
+        ) : isSynced && lyrics ? (
           <div
             ref={scrollContainerRef}
             onScroll={handleUserScroll}

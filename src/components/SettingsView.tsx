@@ -14,8 +14,6 @@ import {
   PictureInPicture2,
   RefreshCw,
   Sliders,
-  Sparkles,
-  Sun,
   User,
 } from 'lucide-react';
 import { api, isTauriEnv } from '../lib/tauri';
@@ -35,7 +33,6 @@ const SHORTCUTS = [
 export const SettingsView: React.FC = () => {
   const appInfo = usePlayerStore((s) => s.appInfo);
   const proxyPort = appInfo?.proxy_port;
-  const interfaceTheme = usePlayerStore((s) => s.interfaceTheme);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
   const discordRpcEnabled = usePlayerStore((s) => s.discordRpcEnabled);
@@ -44,7 +41,6 @@ export const SettingsView: React.FC = () => {
   const eqEnabled = usePlayerStore((s) => s.eqEnabled);
   const eqPreset = usePlayerStore((s) => s.eqPreset);
 
-  const setInterfaceTheme = usePlayerStore((s) => s.setInterfaceTheme);
   const setDiscordRpcEnabled = usePlayerStore((s) => s.setDiscordRpcEnabled);
   const setCrossfadeSec = usePlayerStore((s) => s.setCrossfadeSec);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
@@ -280,63 +276,7 @@ export const SettingsView: React.FC = () => {
         </details>
       </section>
 
-      {/* 2. Appearance: Liquid Glass vs Classic */}
-      <section className="glass-panel rounded-3xl p-6 space-y-4">
-        <div className="flex items-center gap-2 text-sm font-bold text-white">
-          <Sparkles className="h-4 w-4 text-[var(--aether-secondary)]" />
-          <span>Interface Theme</span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <button
-            type="button"
-            onClick={() => setInterfaceTheme('liquid-glass')}
-            className={`group rounded-2xl border p-4 text-left transition-all ${
-              interfaceTheme === 'liquid-glass'
-                ? 'border-[var(--aether-secondary)] bg-white/[0.11] shadow-[0_0_24px_-8px_var(--aether-accent)]'
-                : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.07]'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2 font-bold text-sm text-white">
-                <Sparkles className="h-4 w-4 text-[var(--aether-secondary)]" />
-                Liquid Glass (Overglow)
-              </div>
-              {interfaceTheme === 'liquid-glass' && (
-                <CheckCircle2 className="h-4 w-4 text-[var(--aether-secondary)]" />
-              )}
-            </div>
-            <p className="text-xs text-white/55 leading-relaxed">
-              Translucent obsidian glass surfaces tinted dynamically by the active album artwork — pure GPU-composited at 0% idle CPU.
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setInterfaceTheme('classic')}
-            className={`group rounded-2xl border p-4 text-left transition-all ${
-              interfaceTheme === 'classic'
-                ? 'border-[var(--aether-secondary)] bg-white/[0.11]'
-                : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.07]'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2 font-bold text-sm text-white">
-                <Sun className="h-4 w-4 text-amber-300" />
-                Classic Obsidian
-              </div>
-              {interfaceTheme === 'classic' && (
-                <CheckCircle2 className="h-4 w-4 text-[var(--aether-secondary)]" />
-              )}
-            </div>
-            <p className="text-xs text-white/55 leading-relaxed">
-              Crisp high-contrast dark surfaces with subtle ambient top lighting for maximum readability.
-            </p>
-          </button>
-        </div>
-      </section>
-
-      {/* 3. Audio DSP, Crossfade & Sleep Timer */}
+      {/* 2. Audio DSP, Crossfade & Sleep Timer */}
       <section className="glass-panel rounded-3xl p-6 space-y-5">
         <div className="flex items-center gap-2 text-sm font-bold text-white">
           <Headphones className="h-4 w-4 text-[var(--aether-secondary)]" />

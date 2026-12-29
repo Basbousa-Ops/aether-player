@@ -47,7 +47,6 @@ export const QuickSearchModal: React.FC = () => {
   const setActiveView = usePlayerStore((s) => s.setActiveView);
   const setCinemaOpen = usePlayerStore((s) => s.setCinemaOpen);
   const setEqOpen = usePlayerStore((s) => s.setEqOpen);
-  const toggleInterfaceTheme = usePlayerStore((s) => s.toggleInterfaceTheme);
   const toggleMiniplayer = usePlayerStore((s) => s.toggleMiniplayer);
   const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
 
@@ -226,17 +225,6 @@ export const QuickSearchModal: React.FC = () => {
         },
       },
       {
-        id: 'cmd-theme',
-        section: 'Commands',
-        title: 'Toggle Liquid Glass / Classic Theme',
-        subtitle: 'Switch interface translucency style',
-        icon: <Sparkles className="h-4 w-4 text-fuchsia-300" />,
-        onSelect: () => {
-          toggleInterfaceTheme();
-          close();
-        },
-      },
-      {
         id: 'cmd-stats',
         section: 'Commands',
         title: 'Open Afterglow Listening Stats',
@@ -271,7 +259,6 @@ export const QuickSearchModal: React.FC = () => {
     setCinemaOpen,
     toggleMiniplayer,
     setEqOpen,
-    toggleInterfaceTheme,
     openBrowserConnectModal,
     openPlaylist,
     playTrack,

@@ -19,7 +19,9 @@
         "minWidth": 960,
         "minHeight": 640,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
+        "visible": false,
+        "backgroundColor": "#070811",
         "center": true,
         "resizable": true
       }

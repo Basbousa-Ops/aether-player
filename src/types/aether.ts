@@ -10,6 +10,7 @@ export interface Track {
   duration_ms: number;
   artwork_url: string;
   release_date?: string | null;
+  added_at?: string | null;
   ytm_video_id?: string | null;
   spotify_id?: string | null;
   is_explicit?: boolean;
@@ -137,7 +138,7 @@ export interface AppInfo {
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';
-export type InterfaceTheme = 'liquid-glass' | 'classic';
+export type InterfaceTheme = 'liquid-glass';
 export type CinemaStyle =
   | 'lyric-focus'
   | 'ambient'

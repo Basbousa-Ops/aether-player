@@ -6,9 +6,7 @@ import {
   Minus,
   PictureInPicture2,
   Search,
-  Sparkles,
   Square,
-  Sun,
   X,
   Command,
   Clapperboard,
@@ -17,8 +15,6 @@ import { isTauriEnv } from '../lib/tauri';
 import { usePlayerStore } from '../store/playerStore';
 
 export const TitleBar: React.FC = () => {
-  const interfaceTheme = usePlayerStore((s) => s.interfaceTheme);
-  const toggleInterfaceTheme = usePlayerStore((s) => s.toggleInterfaceTheme);
   const setQuickSearchOpen = usePlayerStore((s) => s.setQuickSearchOpen);
   const toggleMiniplayer = usePlayerStore((s) => s.toggleMiniplayer);
   const setCinemaOpen = usePlayerStore((s) => s.setCinemaOpen);
@@ -119,29 +115,6 @@ export const TitleBar: React.FC = () => {
 
       {/* Right: Quick Mode Actions + Native Window Controls */}
       <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={toggleInterfaceTheme}
-          title={
-            interfaceTheme === 'liquid-glass'
-              ? 'Switch to Classic theme'
-              : 'Switch to Liquid Glass theme'
-          }
-          className="glass-pill flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium text-white/75 hover:text-white"
-        >
-          {interfaceTheme === 'liquid-glass' ? (
-            <>
-              <Sparkles className="h-3.5 w-3.5 text-[var(--aether-secondary)]" />
-              <span className="hidden md:inline">Liquid Glass</span>
-            </>
-          ) : (
-            <>
-              <Sun className="h-3.5 w-3.5 text-amber-300" />
-              <span className="hidden md:inline">Classic</span>
-            </>
-          )}
-        </button>
-
         <button
           type="button"
           onClick={() => void toggleMiniplayer()}

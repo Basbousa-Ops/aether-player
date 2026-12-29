@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
-  Heart,
   Home,
   Library,
   ListMusic,
@@ -20,7 +19,6 @@ export const Sidebar: React.FC = () => {
   const setActiveView = usePlayerStore((s) => s.setActiveView);
   const openPlaylist = usePlayerStore((s) => s.openPlaylist);
   const playlists = usePlayerStore((s) => s.playlists);
-  const favorites = usePlayerStore((s) => s.favorites);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
@@ -33,10 +31,6 @@ export const Sidebar: React.FC = () => {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newPlName, setNewPlName] = useState('');
-
-  const filteredFavorites = useMemo(() => {
-    return favorites.filter((t) => t.source === 'spotify' || t.source === 'local');
-  }, [favorites]);
 
   const filteredPlaylists = useMemo(() => {
     return playlists.filter((p) => p.source === 'spotify' || p.source === 'local');
@@ -207,29 +201,8 @@ export const Sidebar: React.FC = () => {
 
       <div className="mx-3 h-px bg-white/[0.07]" />
 
-      {/* Liked Songs + Playlists */}
+      {/* Playlists */}
       <div className="flex flex-1 flex-col min-h-0 px-2.5 pt-2.5 pb-2">
-        <button
-          type="button"
-          onClick={() => openPlaylist('__favorites__')}
-          className={`mb-2 flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-all ${
-            activeView === 'playlist' && selectedPlaylistId === '__favorites__'
-              ? 'bg-white/[0.12] text-white'
-              : 'text-white/75 hover:bg-white/[0.06] hover:text-white'
-          }`}
-        >
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-rose-500 via-fuchsia-500 to-violet-600 shadow-md">
-            <Heart className="h-4 w-4 fill-white text-white" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[13px] font-semibold">Liked Songs</div>
-            <div className="text-[11px] text-white/45">
-              {filteredFavorites.length}{' '}
-              {filteredFavorites.length === 1 ? 'track' : 'tracks'}
-            </div>
-          </div>
-        </button>
-
         {/* Playlists Header */}
         <div className="flex items-center justify-between px-2 py-1">
           <span className="text-[10px] font-bold uppercase tracking-widest text-white/40">

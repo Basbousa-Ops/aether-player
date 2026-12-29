@@ -1003,36 +1003,33 @@ pub async fn get_lyrics(
 
     if let Some(vid) = ytm_vid {
         if let Ok(Some(ytm_text)) = ytm::ytm_lyrics(db, http, &vid).await {
-            let lines = auto_time_plain_lyrics(&ytm_text, track.duration_ms);
-            if !lines.is_empty() {
+            if !ytm_text.trim().is_empty() {
                 let data = LyricsData {
                     track_id: track.id.clone(),
-                    provider: "ytm-auto-sync".to_string(),
-                    sync_type: "line".to_string(),
-                    lines,
+                    provider: "ytm-plain".to_string(),
+                    sync_type: "plain".to_string(),
+                    lines: Vec::new(),
                     plain_text: ytm_text,
                     offset_ms,
                 };
                 let _ = db.save_lyrics(&data);
                 tracing::info!(
-                    "[Lyrics] Hit Tier 3 (ytm-auto-sync) for '{}' ({} lines)",
-                    track.title,
-                    data.lines.len()
+                    "[Lyrics] Hit Step 4 (ytm-plain) for '{}'",
+                    track.title
                 );
                 return Ok(data);
             }
         }
     }
 
-    // Step 5: LRCLIB plain -> Auto-Timed Synced Fallback / instrumental / none
+    // Step 5: LRCLIB plain / instrumental / none (never fake-sync plain lyrics)
     let data = if let Some(lrc) = lrclib_hit {
         if let Some(plain) = lrc.plain_lyrics.filter(|p| !p.trim().is_empty()) {
-            let lines = auto_time_plain_lyrics(&plain, track.duration_ms);
             LyricsData {
                 track_id: track.id.clone(),
-                provider: "lrclib-auto-sync".to_string(),
-                sync_type: "line".to_string(),
-                lines,
+                provider: "lrclib-plain".to_string(),
+                sync_type: "plain".to_string(),
+                lines: Vec::new(),
                 plain_text: plain,
                 offset_ms,
             }

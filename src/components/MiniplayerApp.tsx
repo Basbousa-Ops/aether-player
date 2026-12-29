@@ -29,6 +29,7 @@ import {
   computeLineWords,
   findActiveLineIndex,
   getWordFillStyle,
+  isRealSyncedLyrics,
 } from '../lib/lyricsHelper';
 import type { PlayerSyncState } from '../types/aether';
 
@@ -165,13 +166,10 @@ export const MiniplayerApp: React.FC = () => {
   }, [syncState?.track?.id]);
 
   const lyrics = syncState?.lyrics ?? null;
-  const isSynced =
-    lyrics != null &&
-    (lyrics.sync_type === 'word' || lyrics.sync_type === 'line') &&
-    lyrics.lines.length > 0;
+  const isSynced = isRealSyncedLyrics(lyrics);
   const offsetMs = lyrics?.offset_ms ?? 0;
   const effectiveMs = livePosMs + offsetMs;
-  const activeIdx = isSynced ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
+  const activeIdx = isSynced && lyrics ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
 
   useEffect(() => {
     if (!isSynced || freeScrolling || activeIdx < 0) return;
@@ -365,7 +363,7 @@ export const MiniplayerApp: React.FC = () => {
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-8 bg-gradient-to-b from-black/45 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10 bg-gradient-to-t from-black/55 to-transparent" />
 
-        {isSynced ? (
+        {isSynced && lyrics ? (
           <div
             ref={scrollRef}
             onScroll={() => {

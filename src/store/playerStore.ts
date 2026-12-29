@@ -555,11 +555,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         .unifiedHome(savedFeed)
         .then((homeSections) => set({ homeSections, homeLoading: false }))
         .catch(() => set({ homeLoading: false })),
-      api.getSetting('theme').then((val) => {
-        if (val === 'classic' || val === 'liquid-glass') {
-          set({ interfaceTheme: val });
-          applyThemeAttribute(val);
-        }
+      api.getSetting('theme').then(() => {
+        set({ interfaceTheme: 'liquid-glass' });
+        applyThemeAttribute('liquid-glass');
       }),
       api.getSetting('eq').then((raw) => {
         if (!raw) return;
@@ -1441,22 +1439,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   setQuickSearchOpen: (open) => set({ quickSearchOpen: open }),
   setSwapSourceTrack: (track) => set({ swapSourceTrack: track }),
 
-  setInterfaceTheme: (theme) => {
-    set({ interfaceTheme: theme });
-    applyThemeAttribute(theme);
-    if (isTauriEnv()) {
-      void api.setSetting('theme', theme).catch(() => {});
-    }
+  setInterfaceTheme: () => {
+    set({ interfaceTheme: 'liquid-glass' });
+    applyThemeAttribute('liquid-glass');
   },
 
   toggleInterfaceTheme: () => {
-    const next: InterfaceTheme =
-      get().interfaceTheme === 'liquid-glass' ? 'classic' : 'liquid-glass';
-    get().setInterfaceTheme(next);
-    get().showToast(
-      next === 'liquid-glass' ? 'Liquid Glass theme enabled' : 'Classic theme enabled',
-      'info'
-    );
+    set({ interfaceTheme: 'liquid-glass' });
+    applyThemeAttribute('liquid-glass');
   },
 
   setEqEnabled: (enabled) => {

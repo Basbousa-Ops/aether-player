@@ -483,6 +483,7 @@ fn parse_pathfinder_track(data: &Value, fallback_uri: Option<&str>) -> Option<Tr
         duration_ms,
         artwork_url,
         release_date,
+        added_at: None,
         ytm_video_id: None,
         spotify_id: Some(sid),
         is_explicit,
@@ -609,8 +610,13 @@ async fn fetch_pathfinder_liked_tracks(
 
         for entry in items {
             let fallback_uri = entry.pointer("/track/_uri").and_then(|v| v.as_str());
+            let added_iso = entry
+                .pointer("/addedAt/isoString")
+                .and_then(|v| v.as_str())
+                .map(|s| s.get(0..10).unwrap_or(s).to_string());
             if let Some(track_data) = entry.pointer("/track/data") {
-                if let Some(track) = parse_pathfinder_track(track_data, fallback_uri) {
+                if let Some(mut track) = parse_pathfinder_track(track_data, fallback_uri) {
+                    track.added_at = added_iso;
                     if seen.insert(track.id.clone()) {
                         tracks.push(track);
                     }
@@ -694,7 +700,12 @@ async fn fetch_pathfinder_playlist(
             if !typename.is_empty() && typename != "Track" {
                 continue;
             }
-            if let Some(track) = parse_pathfinder_track(item_data, None) {
+            let added_iso = entry
+                .pointer("/addedAt/isoString")
+                .and_then(|v| v.as_str())
+                .map(|s| s.get(0..10).unwrap_or(s).to_string());
+            if let Some(mut track) = parse_pathfinder_track(item_data, None) {
+                track.added_at = added_iso;
                 if seen.insert(track.id.clone()) {
                     tracks.push(track);
                 }
@@ -1524,6 +1535,7 @@ pub async fn spotify_import_url(
             duration_ms,
             artwork_url: artwork_url.clone(),
             release_date: entity_release_date,
+            added_at: None,
             ytm_video_id: None,
             spotify_id: Some(spotify_id.clone()),
             is_explicit,
@@ -1604,6 +1616,7 @@ pub async fn spotify_import_url(
                 } else {
                     None
                 },
+                added_at: None,
                 ytm_video_id: None,
                 spotify_id: Some(sid),
                 is_explicit,
@@ -2282,6 +2295,7 @@ fn parse_spotify_api_track(track_obj: &Value) -> Option<Track> {
         duration_ms,
         artwork_url,
         release_date,
+        added_at: None,
         ytm_video_id: None,
         spotify_id: Some(sid.to_string()),
         is_explicit,

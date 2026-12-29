@@ -2,8 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
+  ArrowUpDown,
   Calendar,
-  Chrome,
+  Clock,
   Heart,
   Link2,
   ListMusic,
@@ -13,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Search,
   Shuffle,
   Trash2,
   X,
@@ -48,7 +50,7 @@ export const LibraryView: React.FC = () => {
   const setSwapSourceTrack = usePlayerStore((s) => s.setSwapSourceTrack);
   const importSpotifyUrl = usePlayerStore((s) => s.importSpotifyUrl);
   const importYtmPlaylist = usePlayerStore((s) => s.importYtmPlaylist);
-  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
+  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const showToast = usePlayerStore((s) => s.showToast);
 
@@ -58,9 +60,21 @@ export const LibraryView: React.FC = () => {
   const [importPopoverOpen, setImportPopoverOpen] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [visibleTrackCount, setVisibleTrackCount] = useState(60);
+  const [playlistSearch, setPlaylistSearch] = useState('');
+  const [sortBy, setSortBy] = useState<
+    | 'default'
+    | 'added-desc'
+    | 'added-asc'
+    | 'title-asc'
+    | 'artist-asc'
+    | 'released-desc'
+    | 'duration-desc'
+  >('default');
 
   useEffect(() => {
     setVisibleTrackCount(60);
+    setPlaylistSearch('');
+    setSortBy('default');
   }, [selectedPlaylistId, activeView]);
 
   const filteredFavorites = useMemo(() => {
@@ -227,34 +241,137 @@ export const LibraryView: React.FC = () => {
           </div>
         </div>
 
-        {/* Track Table with Release Date Column */}
-        {tracks.length === 0 ? (
-          <div className="glass-panel rounded-3xl py-14 text-center text-sm text-white/50">
-            No tracks here yet. Sign in to Spotify or YouTube Music, or add songs from Search!
+        {/* Playlist Search & Sort Bar */}
+        {tracks.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/40" />
+              <input
+                type="text"
+                value={playlistSearch}
+                onChange={(e) => {
+                  setPlaylistSearch(e.target.value);
+                  setVisibleTrackCount(60);
+                }}
+                placeholder="Search in this playlist…"
+                className="glass-input w-full rounded-full py-2 pl-9 pr-8 text-xs text-white placeholder:text-white/40"
+              />
+              {playlistSearch && (
+                <button
+                  type="button"
+                  onClick={() => setPlaylistSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-white/50 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="glass-pill flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-white/75">
+                <ArrowUpDown className="h-3.5 w-3.5 text-[var(--aether-secondary)]" />
+                <span className="text-white/45">Sort:</span>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                  className="bg-transparent text-xs font-semibold text-white outline-none cursor-pointer [&>option]:bg-[#121420] [&>option]:text-white"
+                >
+                  <option value="default">Custom / Default</option>
+                  <option value="added-desc">Date Added (Newest)</option>
+                  <option value="added-asc">Date Added (Oldest)</option>
+                  <option value="title-asc">Title (A–Z)</option>
+                  <option value="artist-asc">Artist (A–Z)</option>
+                  <option value="released-desc">Release Date (Newest)</option>
+                  <option value="duration-desc">Duration (Longest)</option>
+                </select>
+              </div>
+            </div>
           </div>
-        ) : (
+        )}
+
+        {/* Track Table with Date Added & Release Date Columns */}
+        {(() => {
+          const q = playlistSearch.trim().toLowerCase();
+          const indexed = tracks.map((t, i) => ({ track: t, origIdx: i }));
+          const filtered = q
+            ? indexed.filter(
+                ({ track }) =>
+                  track.title.toLowerCase().includes(q) ||
+                  track.artist.toLowerCase().includes(q) ||
+                  (track.album || '').toLowerCase().includes(q)
+              )
+            : indexed;
+
+          const sorted = [...filtered].sort((a, b) => {
+            switch (sortBy) {
+              case 'added-desc': {
+                const da = a.track.added_at || '';
+                const db = b.track.added_at || '';
+                if (da && db && da !== db) return db.localeCompare(da);
+                return a.origIdx - b.origIdx;
+              }
+              case 'added-asc': {
+                const da = a.track.added_at || '';
+                const db = b.track.added_at || '';
+                if (da && db && da !== db) return da.localeCompare(db);
+                return b.origIdx - a.origIdx;
+              }
+              case 'title-asc':
+                return a.track.title.localeCompare(b.track.title);
+              case 'artist-asc':
+                return a.track.artist.localeCompare(b.track.artist);
+              case 'released-desc':
+                return (b.track.release_date || '').localeCompare(a.track.release_date || '');
+              case 'duration-desc':
+                return (b.track.duration_ms || 0) - (a.track.duration_ms || 0);
+              default:
+                return a.origIdx - b.origIdx;
+            }
+          });
+
+          const displayTracks = sorted.map((x) => x.track);
+
+          if (tracks.length === 0) {
+            return (
+              <div className="glass-panel rounded-3xl py-14 text-center text-sm text-white/50">
+                No tracks here yet. Sign in to Spotify or add songs from Search!
+              </div>
+            );
+          }
+
+          if (displayTracks.length === 0) {
+            return (
+              <div className="glass-panel rounded-3xl py-12 text-center text-sm text-white/55">
+                No songs matching &ldquo;{playlistSearch}&rdquo; in this playlist.
+              </div>
+            );
+          }
+
+          return (
           <div className="glass-panel rounded-3xl overflow-hidden">
-            <div className="grid grid-cols-[44px_minmax(200px,2fr)_minmax(120px,1.1fr)_116px_64px_96px] items-center gap-3 border-b border-white/[0.07] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-white/40">
+            <div className="grid grid-cols-[44px_minmax(200px,2fr)_minmax(110px,1fr)_110px_110px_60px_92px] items-center gap-3 border-b border-white/[0.07] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-white/40">
               <span className="text-center">#</span>
               <span>Track</span>
-              <span className="hidden md:block">Album</span>
-              <span className="hidden sm:block">Released</span>
+              <span className="hidden lg:block">Album</span>
+              <span className="hidden sm:block">Date Added</span>
+              <span className="hidden md:block">Released</span>
               <span className="text-right">Time</span>
               <span className="text-right">Actions</span>
             </div>
 
             <div className="divide-y divide-white/[0.05]">
-              {tracks.slice(0, visibleTrackCount).map((track, idx) => {
+              {displayTracks.slice(0, visibleTrackCount).map((track, idx) => {
                 const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
                 const isCurrent = currentTrack?.id === track.id;
                 const isFav = favorites.some((f) => f.id === track.id);
                 const rel = formatReleaseDate(track.release_date);
+                const addedLabel = formatReleaseDate(track.added_at);
 
                 return (
                   <div
                     key={`${track.id}-${idx}`}
-                    onClick={() => void playTrack(track, tracks, idx)}
-                    className={`group grid grid-cols-[44px_minmax(200px,2fr)_minmax(120px,1.1fr)_116px_64px_96px] items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors hover:bg-white/[0.07] ${
+                    onClick={() => void playTrack(track, displayTracks, idx)}
+                    className={`group grid grid-cols-[44px_minmax(200px,2fr)_minmax(110px,1fr)_110px_110px_60px_92px] items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors hover:bg-white/[0.07] ${
                       isCurrent ? 'bg-white/[0.10]' : ''
                     }`}
                   >
@@ -304,11 +421,22 @@ export const LibraryView: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="hidden md:block truncate text-xs text-white/50">
+                    <div className="hidden lg:block truncate text-xs text-white/50">
                       {track.album || '—'}
                     </div>
 
-                    <div className="hidden sm:flex items-center gap-1 text-xs text-white/65">
+                    <div className="hidden sm:flex items-center gap-1 text-xs text-white/60">
+                      {addedLabel ? (
+                        <>
+                          <Clock className="h-3 w-3 shrink-0 text-white/40" />
+                          <span className="truncate">{addedLabel}</span>
+                        </>
+                      ) : (
+                        <span className="text-white/25">—</span>
+                      )}
+                    </div>
+
+                    <div className="hidden md:flex items-center gap-1 text-xs text-white/65">
                       {rel ? (
                         <>
                           <Calendar className="h-3 w-3 shrink-0 text-[var(--aether-secondary)]" />
@@ -363,19 +491,20 @@ export const LibraryView: React.FC = () => {
                 );
               })}
             </div>
-            {tracks.length > visibleTrackCount && (
+            {displayTracks.length > visibleTrackCount && (
               <div className="flex items-center justify-center border-t border-white/[0.06] py-3.5">
                 <button
                   type="button"
                   onClick={() => setVisibleTrackCount((c) => c + 80)}
                   className="glass-pill rounded-full px-5 py-2 text-xs font-semibold text-white/85 hover:text-white"
                 >
-                  Load more tracks ({tracks.length - visibleTrackCount} remaining)
+                  Load more tracks ({displayTracks.length - visibleTrackCount} remaining)
                 </button>
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
       </div>
     );
   }
@@ -393,7 +522,7 @@ export const LibraryView: React.FC = () => {
               Your Library
             </h1>
             <p className="text-xs text-white/55 mt-0.5">
-              {filteredPlaylists.length} playlists · {filteredFavorites.length} liked songs
+              {filteredPlaylists.length} {filteredPlaylists.length === 1 ? 'playlist' : 'playlists'}
             </p>
           </div>
         </div>
@@ -403,7 +532,7 @@ export const LibraryView: React.FC = () => {
           {!spotifyStatus?.connected && (
             <button
               type="button"
-              onClick={openBrowserConnectModal}
+              onClick={() => void loginSpotify()}
               className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/35 hover:text-white transition-all"
             >
               <LogIn className="h-3.5 w-3.5" />
@@ -423,7 +552,7 @@ export const LibraryView: React.FC = () => {
                   isSyncingAccounts ? 'animate-spin' : ''
                 }`}
               />
-              <span>{isSyncingAccounts ? 'Syncing…' : 'Sync All Accounts'}</span>
+              <span>{isSyncingAccounts ? 'Syncing…' : 'Sync Spotify'}</span>
             </button>
           )}
 
@@ -495,31 +624,8 @@ export const LibraryView: React.FC = () => {
         </div>
       </div>
 
-      {/* Playlists Grid (including Liked Songs Hero Card) */}
+      {/* Playlists Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
-        {/* Liked Songs Card */}
-        <div
-          onClick={() => openPlaylist('__favorites__')}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') openPlaylist('__favorites__');
-          }}
-          className="glass-card group cursor-pointer rounded-2xl p-3.5 flex flex-col justify-between bg-gradient-to-br from-rose-500/25 via-fuchsia-500/15 to-violet-600/25 border-white/20 hover:-translate-y-1"
-        >
-          <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-gradient-to-br from-rose-500 via-fuchsia-500 to-violet-600 flex items-center justify-center shadow-lg">
-            <Heart className="h-12 w-12 fill-white text-white" />
-            <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-black/50 opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all">
-              <Play className="h-4 w-4 fill-white text-white translate-x-[1px]" />
-            </div>
-          </div>
-          <div className="text-sm font-bold text-white">Liked Songs</div>
-          <div className="text-xs text-white/65">
-            {filteredFavorites.length}{' '}
-            {filteredFavorites.length === 1 ? 'track' : 'tracks'}
-          </div>
-        </div>
-
         {/* User & Synced Playlists */}
         {filteredPlaylists.map((pl) => {
           const art = getThumbnailUrl(

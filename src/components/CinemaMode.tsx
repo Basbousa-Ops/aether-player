@@ -34,6 +34,7 @@ import {
   computeLineWords,
   findActiveLineIndex,
   getWordFillStyle,
+  isRealSyncedLyrics,
 } from '../lib/lyricsHelper';
 import { usePlayerStore } from '../store/playerStore';
 import type { CinemaStyle } from '../types/aether';
@@ -402,12 +403,9 @@ export const CinemaMode: React.FC = () => {
   const releaseYear = extractReleaseYear(currentTrack.release_date) || 'NOW';
   const isFav = favorites.some((f) => f.id === currentTrack.id);
 
-  const isSynced =
-    lyrics != null &&
-    (lyrics.sync_type === 'word' || lyrics.sync_type === 'line') &&
-    lyrics.lines.length > 0;
+  const isSynced = isRealSyncedLyrics(lyrics);
   const effectiveMs = livePosMs + (lyrics?.offset_ms ?? 0);
-  const activeIdx = isSynced ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
+  const activeIdx = isSynced && lyrics ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
   const activeLine = activeIdx >= 0 && lyrics ? lyrics.lines[activeIdx] : null;
   const prevLine = activeIdx > 0 && lyrics ? lyrics.lines[activeIdx - 1] : null;
   const nextLine =
