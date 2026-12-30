@@ -40,6 +40,8 @@ class AudioEngine {
   private volume = 0.85;
   private muted = false;
   private crossfadeSec = 0;
+  private playbackRate = 1.0;
+  private preservesPitch = true;
 
   private loopy: LoopyConfig | null = null;
   private lastJumpAt = 0;
@@ -61,6 +63,7 @@ class AudioEngine {
     this.audio.crossOrigin = 'anonymous';
     this.audio.preload = 'auto';
     this.audio.volume = this.volume;
+    this.applyPlaybackRate();
 
     this.audio.addEventListener('play', () => {
       this.callbacks.onPlayingChange?.(true);
@@ -95,6 +98,7 @@ class AudioEngine {
     });
 
     this.audio.addEventListener('loadedmetadata', () => {
+      this.applyPlaybackRate();
       const dur = Number.isFinite(this.audio.duration) ? this.audio.duration * 1000 : 0;
       this.callbacks.onLoadedMetadata?.(dur);
     });
@@ -257,6 +261,42 @@ class AudioEngine {
     this.crossfadeSec = Math.max(0, Math.min(12, sec));
   }
 
+  setPlaybackRate(rate: number): void {
+    const clamped = Math.max(0.5, Math.min(2.0, Math.round(rate * 100) / 100));
+    this.playbackRate = clamped;
+    this.applyPlaybackRate();
+  }
+
+  setPreservesPitch(preserve: boolean): void {
+    this.preservesPitch = preserve;
+    this.applyPlaybackRate();
+  }
+
+  getPlaybackRate(): number {
+    return this.playbackRate;
+  }
+
+  getPreservesPitch(): boolean {
+    return this.preservesPitch;
+  }
+
+  private applyPlaybackRate(): void {
+    try {
+      this.audio.defaultPlaybackRate = this.playbackRate;
+      this.audio.playbackRate = this.playbackRate;
+      const el = this.audio as HTMLAudioElement & {
+        preservesPitch?: boolean;
+        mozPreservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+      };
+      el.preservesPitch = this.preservesPitch;
+      el.mozPreservesPitch = this.preservesPitch;
+      el.webkitPreservesPitch = this.preservesPitch;
+    } catch {
+      // ignore unsupported rate/pitch property
+    }
+  }
+
   setLoopyConfig(config: LoopyConfig | null): void {
     this.loopy = config;
   }
@@ -290,6 +330,7 @@ class AudioEngine {
     this.audio.pause();
     this.audio.src = url;
     this.audio.load();
+    this.applyPlaybackRate();
 
     if (startAtSec > 0) {
       await new Promise<void>((resolve) => {
@@ -339,6 +380,7 @@ class AudioEngine {
       this.audio.volume = this.muted ? 0 : this.volume;
     }
 
+    this.applyPlaybackRate();
     await this.audio.play();
     this.startMonitor();
   }
@@ -558,7 +600,7 @@ class AudioEngine {
         const posSec = Math.max(0, Math.min(durSec, positionMs / 1000));
         ms.setPositionState({
           duration: durSec,
-          playbackRate: 1,
+          playbackRate: this.playbackRate,
           position: posSec,
         });
       }

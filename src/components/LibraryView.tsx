@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   ArrowUpDown,
   Calendar,
+  Check,
   Clock,
   Heart,
   Link2,
@@ -32,6 +33,8 @@ import type { Track } from '../types/aether';
 export const LibraryView: React.FC = () => {
   const activeView = usePlayerStore((s) => s.activeView);
   const selectedPlaylistId = usePlayerStore((s) => s.selectedPlaylistId);
+  const previewPlaylist = usePlayerStore((s) => s.previewPlaylist);
+  const savingPlaylistId = usePlayerStore((s) => s.savingPlaylistId);
   const playlists = usePlayerStore((s) => s.playlists);
   const favorites = usePlayerStore((s) => s.favorites);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -46,6 +49,7 @@ export const LibraryView: React.FC = () => {
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
   const deletePlaylist = usePlayerStore((s) => s.deletePlaylist);
+  const savePlaylistToLibrary = usePlayerStore((s) => s.savePlaylistToLibrary);
   const removeTrackFromPlaylist = usePlayerStore((s) => s.removeTrackFromPlaylist);
   const setSwapSourceTrack = usePlayerStore((s) => s.setSwapSourceTrack);
   const importSpotifyUrl = usePlayerStore((s) => s.importSpotifyUrl);
@@ -130,9 +134,16 @@ export const LibraryView: React.FC = () => {
   // ========================
   if (activeView === 'playlist' && selectedPlaylistId) {
     const isFavoritesView = selectedPlaylistId === '__favorites__';
-    const playlist = isFavoritesView
+    const savedPlaylist = isFavoritesView
       ? null
       : playlists.find((p) => p.id === selectedPlaylistId) ?? null;
+    const playlist = isFavoritesView
+      ? null
+      : savedPlaylist ??
+        (previewPlaylist?.id === selectedPlaylistId ? previewPlaylist : null);
+    const isSavedInLibrary = Boolean(savedPlaylist);
+    const isSaving = Boolean(playlist && savingPlaylistId === playlist.id);
+    const isAlbum = Boolean(playlist?.id.startsWith('spotify:album:'));
 
     const title = isFavoritesView ? 'Liked Songs' : playlist?.name || 'Playlist';
     const description = isFavoritesView
@@ -153,11 +164,11 @@ export const LibraryView: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => setActiveView('library')}
+            onClick={() => setActiveView(isSavedInLibrary || isFavoritesView ? 'library' : 'search')}
             className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-white/75 hover:text-white"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Library
+            {isSavedInLibrary || isFavoritesView ? 'Back to Library' : 'Back to Search'}
           </button>
         </div>
 
@@ -188,12 +199,20 @@ export const LibraryView: React.FC = () => {
               <span className="rounded-full border border-white/15 bg-white/[0.08] px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-white/80">
                 {isFavoritesView
                   ? 'Collection'
-                  : playlist?.source === 'spotify'
-                    ? 'Spotify Playlist'
-                    : playlist?.source === 'ytm'
-                      ? 'YT Music Playlist'
-                      : 'Local Playlist'}
+                  : isAlbum
+                    ? 'Spotify Album'
+                    : playlist?.source === 'spotify'
+                      ? 'Spotify Playlist'
+                      : playlist?.source === 'ytm'
+                        ? 'YT Music Playlist'
+                        : 'Local Playlist'}
               </span>
+              {!isFavoritesView && isSavedInLibrary && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                  <Check className="h-3 w-3" />
+                  In Library
+                </span>
+              )}
             </div>
             <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white truncate">
               {title}
@@ -227,14 +246,29 @@ export const LibraryView: React.FC = () => {
                 <Shuffle className="h-3.5 w-3.5" />
                 Shuffle
               </button>
-              {!isFavoritesView && playlist && (
+              {!isFavoritesView && playlist && !isSavedInLibrary && (
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => void savePlaylistToLibrary(playlist)}
+                  className="flex items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-4 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/35 hover:text-white transition-all disabled:opacity-50"
+                >
+                  {isSaving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  {isSaving ? 'Saving…' : 'Save to Library'}
+                </button>
+              )}
+              {!isFavoritesView && playlist && isSavedInLibrary && (
                 <button
                   type="button"
                   onClick={() => void deletePlaylist(playlist.id)}
                   className="glass-pill ml-auto flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20 hover:border-rose-400/35"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Delete
+                  Remove
                 </button>
               )}
             </div>
@@ -474,7 +508,7 @@ export const LibraryView: React.FC = () => {
                         <ArrowLeftRight className="h-3.5 w-3.5" />
                       </button>
 
-                      {!isFavoritesView && playlist && (
+                      {!isFavoritesView && playlist && isSavedInLibrary && (
                         <button
                           type="button"
                           onClick={() =>

@@ -16,6 +16,7 @@ import type {
   PlayerSyncState,
   Playlist,
   RepeatMode,
+  SpotifyArtistDetail,
   SpotifyAuthStatus,
   Track,
   YtmAuthStatus,
@@ -27,6 +28,7 @@ export type ActiveView =
   | 'lyrics'
   | 'library'
   | 'playlist'
+  | 'artist'
   | 'stats'
   | 'settings';
 
@@ -45,6 +47,8 @@ interface PlayerStoreState {
   durationMs: number;
   volume: number;
   muted: boolean;
+  playbackRate: number;
+  preservesPitch: boolean;
   repeatMode: RepeatMode;
   shuffle: boolean;
   lyrics: LyricsData | null;
@@ -54,6 +58,10 @@ interface PlayerStoreState {
   secondaryColor: string;
   activeView: ActiveView;
   selectedPlaylistId: string | null;
+  previewPlaylist: Playlist | null;
+  activeArtist: SpotifyArtistDetail | null;
+  artistLoading: boolean;
+  savingPlaylistId: string | null;
   cinemaOpen: boolean;
   cinemaStyle: CinemaStyle;
   eqOpen: boolean;
@@ -103,6 +111,9 @@ interface PlayerStoreState {
   disconnectSpotify: () => Promise<void>;
   syncAllAccounts: (silent?: boolean) => Promise<void>;
   openSpotifyEntity: (uri: string) => Promise<Playlist | null>;
+  previewSpotifyEntity: (uri: string) => Promise<Playlist | null>;
+  openSpotifyArtist: (uri: string) => Promise<SpotifyArtistDetail | null>;
+  savePlaylistToLibrary: (playlist: Playlist) => Promise<Playlist | null>;
   openBrowserConnectModal: () => void;
   closeBrowserConnectModal: () => void;
   launchBrowserConnect: () => Promise<string | null>;
@@ -123,6 +134,9 @@ interface PlayerStoreState {
   toggleShuffle: () => void;
   setVolume: (v: number) => void;
   toggleMute: () => void;
+  setPlaybackRate: (rate: number) => void;
+  setPreservesPitch: (preserve: boolean) => void;
+  resetPlaybackSpeed: () => void;
 
   updateLoopy: (partial: Partial<LoopyConfig>) => Promise<void>;
   clearLoopy: () => Promise<void>;
@@ -259,6 +273,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   durationMs: 0,
   volume: 0.85,
   muted: false,
+  playbackRate: 1.0,
+  preservesPitch: true,
   repeatMode: 'off',
   shuffle: false,
   lyrics: null,
@@ -268,6 +284,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   secondaryColor: '#38bdf8',
   activeView: 'home',
   selectedPlaylistId: null,
+  previewPlaylist: null,
+  activeArtist: null,
+  artistLoading: false,
+  savingPlaylistId: null,
   cinemaOpen: false,
   cinemaStyle: 'lyric-focus',
   eqOpen: false,
@@ -602,6 +622,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           }
         }
       }),
+      api.getSetting('playback_rate').then((val) => {
+        if (val != null) {
+          const r = Number(val);
+          if (Number.isFinite(r) && r >= 0.5 && r <= 2.0) {
+            set({ playbackRate: r });
+            audioEngine.setPlaybackRate(r);
+          }
+        }
+      }),
+      api.getSetting('preserves_pitch').then((val) => {
+        if (val != null) {
+          const preserve = val !== 'false';
+          set({ preservesPitch: preserve });
+          audioEngine.setPreservesPitch(preserve);
+        }
+      }),
     ]);
 
     broadcastState(get(), true);
@@ -773,22 +809,96 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   openSpotifyEntity: async (uri) => {
     if (!isTauriEnv() || !uri) return null;
+    if (uri.includes(':artist:') || uri.includes('/artist/')) {
+      await get().openSpotifyArtist(uri);
+      return null;
+    }
+    return get().previewSpotifyEntity(uri);
+  },
+
+  previewSpotifyEntity: async (uri) => {
+    if (!isTauriEnv() || !uri) return null;
+    if (uri.includes(':artist:') || uri.includes('/artist/')) {
+      await get().openSpotifyArtist(uri);
+      return null;
+    }
+    // If already in user's library, open it right away while refreshing tracks cleanly if needed
+    const existing = get().playlists.find((p) => p.id === uri);
+    if (existing && existing.tracks.length > 0) {
+      set({
+        previewPlaylist: null,
+        activeView: 'playlist',
+        selectedPlaylistId: existing.id,
+      });
+      return existing;
+    }
+
     set({ openingEntityUri: uri });
-    get().showToast('Opening Spotify mix…', 'info');
     try {
-      const pl = await api.spotifyOpenEntity(uri);
-      await get().refreshLibrary();
+      const pl = await api.spotifyPreviewEntity(uri);
       set({
         openingEntityUri: null,
+        previewPlaylist: pl,
         activeView: 'playlist',
         selectedPlaylistId: pl.id,
       });
-      get().showToast(`Opened "${pl.name}" (${pl.tracks.length} tracks)`, 'success');
       return pl;
     } catch (err) {
       set({ openingEntityUri: null });
       get().showToast(
-        `Could not open Spotify mix: ${err instanceof Error ? err.message : String(err)}`,
+        `Could not open Spotify item: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+      return null;
+    }
+  },
+
+  openSpotifyArtist: async (uri) => {
+    if (!isTauriEnv() || !uri) return null;
+    set({
+      openingEntityUri: uri,
+      artistLoading: true,
+      activeView: 'artist',
+    });
+    try {
+      const detail = await api.spotifyGetArtist(uri);
+      set({
+        openingEntityUri: null,
+        artistLoading: false,
+        activeArtist: detail,
+        activeView: 'artist',
+      });
+      return detail;
+    } catch (err) {
+      set({ openingEntityUri: null, artistLoading: false });
+      get().showToast(
+        `Could not load artist: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+      return null;
+    }
+  },
+
+  savePlaylistToLibrary: async (playlist) => {
+    if (!isTauriEnv() || !playlist) return null;
+    set({ savingPlaylistId: playlist.id });
+    try {
+      const saved = await api.spotifySaveToLibrary(playlist);
+      await get().refreshLibrary();
+      set({
+        savingPlaylistId: null,
+        previewPlaylist:
+          get().previewPlaylist?.id === saved.id ? null : get().previewPlaylist,
+      });
+      get().showToast(
+        `Saved "${saved.name}" to your Library (${saved.tracks.length} tracks)`,
+        'success'
+      );
+      return saved;
+    } catch (err) {
+      set({ savingPlaylistId: null });
+      get().showToast(
+        `Could not save to library: ${err instanceof Error ? err.message : String(err)}`,
         'error'
       );
       return null;
@@ -1149,6 +1259,36 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     broadcastState(get(), true);
   },
 
+  setPlaybackRate: (rate) => {
+    const clamped = Math.max(0.5, Math.min(2.0, Math.round(rate * 100) / 100));
+    audioEngine.setPlaybackRate(clamped);
+    set({ playbackRate: clamped });
+    const st = get();
+    audioEngine.updateMediaSession(
+      st.currentTrack,
+      st.isPlaying,
+      st.positionMs,
+      st.durationMs
+    );
+    if (isTauriEnv()) {
+      void api.setSetting('playback_rate', String(clamped)).catch(() => {});
+    }
+  },
+
+  setPreservesPitch: (preserve) => {
+    audioEngine.setPreservesPitch(preserve);
+    set({ preservesPitch: preserve });
+    if (isTauriEnv()) {
+      void api.setSetting('preserves_pitch', String(preserve)).catch(() => {});
+    }
+  },
+
+  resetPlaybackSpeed: () => {
+    get().setPlaybackRate(1.0);
+    get().setPreservesPitch(true);
+    get().showToast('Playback speed reset to 1.0x', 'info');
+  },
+
   updateLoopy: async (partial) => {
     const track = get().currentTrack;
     if (!track) return;
@@ -1430,7 +1570,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   setActiveView: (view) => set({ activeView: view }),
 
   openPlaylist: (playlistId) =>
-    set({ activeView: 'playlist', selectedPlaylistId: playlistId }),
+    set({ activeView: 'playlist', selectedPlaylistId: playlistId, previewPlaylist: null }),
 
   setCinemaOpen: (open) => set({ cinemaOpen: open }),
   setCinemaStyle: (style) => set({ cinemaStyle: style }),

@@ -72,13 +72,46 @@ export type FeedSourceFilter = 'mixed' | 'spotify' | 'ytm';
 
 export interface HomeCard {
   id: string;
-  kind: 'track' | 'playlist' | 'album';
+  kind: 'track' | 'playlist' | 'album' | 'artist';
   source: 'ytm' | 'spotify';
   title: string;
   subtitle: string;
   artwork_url: string;
   uri: string;
   track?: Track | null;
+}
+
+export interface SpotifySearchEntity {
+  id: string;
+  kind: 'playlist' | 'album' | 'artist' | 'track';
+  title: string;
+  subtitle: string;
+  description?: string | null;
+  artwork_url: string;
+  uri: string;
+  release_year?: string | null;
+  track?: Track | null;
+}
+
+export interface SpotifySearchResults {
+  top_result?: SpotifySearchEntity | null;
+  tracks: Track[];
+  playlists: SpotifySearchEntity[];
+  albums: SpotifySearchEntity[];
+  artists: SpotifySearchEntity[];
+}
+
+export interface SpotifyArtistDetail {
+  id: string;
+  uri: string;
+  name: string;
+  artwork_url: string;
+  header_url?: string | null;
+  bio: string;
+  followers?: number | null;
+  monthly_listeners?: number | null;
+  top_tracks: Track[];
+  albums: SpotifySearchEntity[];
 }
 
 export interface HomeSection {

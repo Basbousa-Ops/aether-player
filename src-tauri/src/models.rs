@@ -80,13 +80,49 @@ pub struct Playlist {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomeCard {
     pub id: String,
-    pub kind: String,   // "track" | "playlist" | "album"
+    pub kind: String,   // "track" | "playlist" | "album" | "artist"
     pub source: String, // "ytm" | "spotify"
     pub title: String,
     pub subtitle: String,
     pub artwork_url: String,
     pub uri: String,
     pub track: Option<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotifySearchEntity {
+    pub id: String,
+    pub kind: String, // "playlist" | "album" | "artist" | "track"
+    pub title: String,
+    pub subtitle: String,
+    pub description: Option<String>,
+    pub artwork_url: String,
+    pub uri: String,
+    pub release_year: Option<String>,
+    pub track: Option<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotifySearchResults {
+    pub top_result: Option<SpotifySearchEntity>,
+    pub tracks: Vec<Track>,
+    pub playlists: Vec<SpotifySearchEntity>,
+    pub albums: Vec<SpotifySearchEntity>,
+    pub artists: Vec<SpotifySearchEntity>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotifyArtistDetail {
+    pub id: String,
+    pub uri: String,
+    pub name: String,
+    pub artwork_url: String,
+    pub header_url: Option<String>,
+    pub bio: String,
+    pub followers: Option<i64>,
+    pub monthly_listeners: Option<i64>,
+    pub top_tracks: Vec<Track>,
+    pub albums: Vec<SpotifySearchEntity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

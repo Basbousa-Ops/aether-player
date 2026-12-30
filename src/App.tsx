@@ -12,6 +12,7 @@ import { HomeView } from './components/HomeView';
 import { SearchView } from './components/SearchView';
 import { LyricsView } from './components/LyricsView';
 import { LibraryView } from './components/LibraryView';
+import { ArtistView } from './components/ArtistView';
 import { StatsView } from './components/StatsView';
 import { SettingsView } from './components/SettingsView';
 import { CinemaMode } from './components/CinemaMode';
@@ -73,6 +74,8 @@ const MainDesktopApp: React.FC = () => {
       case 'library':
       case 'playlist':
         return <LibraryView />;
+      case 'artist':
+        return <ArtistView />;
       case 'stats':
         return <StatsView />;
       case 'settings':

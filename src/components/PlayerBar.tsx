@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
   Calendar,
   Clapperboard,
+  Gauge,
   Heart,
   ListMusic,
   Loader2,
@@ -15,6 +16,7 @@ import {
   Play,
   Repeat,
   Repeat1,
+  RotateCcw,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -34,6 +36,8 @@ export const PlayerBar: React.FC = () => {
   const streamError = usePlayerStore((s) => s.streamError);
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
+  const playbackRate = usePlayerStore((s) => s.playbackRate);
+  const preservesPitch = usePlayerStore((s) => s.preservesPitch);
   const repeatMode = usePlayerStore((s) => s.repeatMode);
   const shuffle = usePlayerStore((s) => s.shuffle);
   const activeView = usePlayerStore((s) => s.activeView);
@@ -52,6 +56,9 @@ export const PlayerBar: React.FC = () => {
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const toggleMute = usePlayerStore((s) => s.toggleMute);
+  const setPlaybackRate = usePlayerStore((s) => s.setPlaybackRate);
+  const setPreservesPitch = usePlayerStore((s) => s.setPreservesPitch);
+  const resetPlaybackSpeed = usePlayerStore((s) => s.resetPlaybackSpeed);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const setActiveView = usePlayerStore((s) => s.setActiveView);
   const setEqOpen = usePlayerStore((s) => s.setEqOpen);
@@ -62,8 +69,26 @@ export const PlayerBar: React.FC = () => {
   const toggleMiniplayer = usePlayerStore((s) => s.toggleMiniplayer);
 
   const [sleepOpen, setSleepOpen] = useState(false);
+  const [speedOpen, setSpeedOpen] = useState(false);
   const [sleepRemaining, setSleepRemaining] = useState('');
   const [loopyExpanded, setLoopyExpanded] = useState(true);
+  const speedWrapRef = useRef<HTMLDivElement | null>(null);
+  const sleepWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!speedOpen && !sleepOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (speedOpen && speedWrapRef.current && target && !speedWrapRef.current.contains(target)) {
+        setSpeedOpen(false);
+      }
+      if (sleepOpen && sleepWrapRef.current && target && !sleepWrapRef.current.contains(target)) {
+        setSleepOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [speedOpen, sleepOpen]);
 
   useEffect(() => {
     if (!sleepTimerEndsAt) {
@@ -354,11 +379,138 @@ export const PlayerBar: React.FC = () => {
               )}
             </button>
 
-            {/* Sleep Timer */}
-            <div className="relative">
+            {/* Playback Speed Control */}
+            <div ref={speedWrapRef} className="relative">
               <button
                 type="button"
-                onClick={() => setSleepOpen((v) => !v)}
+                onClick={() => {
+                  setSpeedOpen((v) => !v);
+                  setSleepOpen(false);
+                }}
+                title={`Playback Speed (${playbackRate.toFixed(2).replace(/\.?0+$/, '')}x${!preservesPitch ? ' · Tape Pitch' : ''})`}
+                className={`flex h-8 items-center gap-1 rounded-full px-2 transition-all hover:bg-white/10 ${
+                  playbackRate !== 1 || !preservesPitch
+                    ? 'border border-[var(--aether-secondary)]/40 bg-[var(--aether-secondary)]/15 text-[var(--aether-secondary)]'
+                    : 'text-white/60 hover:text-white'
+                }`}
+              >
+                <Gauge className="h-3.5 w-3.5" />
+                <span className="font-mono text-[10.5px] font-bold tabular-nums">
+                  {playbackRate === 1
+                    ? '1x'
+                    : `${playbackRate.toFixed(2).replace(/0$/, '')}x`}
+                </span>
+              </button>
+
+              {speedOpen && (
+                <div className="glass-modal absolute bottom-11 right-0 z-50 w-64 rounded-2xl p-3.5 text-xs space-y-3 animate-fade-up">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Gauge className="h-3.5 w-3.5 text-[var(--aether-secondary)]" />
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-white/75">
+                        Playback Speed
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded-full bg-white/10 px-2 py-0.5 font-mono text-[11px] font-bold text-white tabular-nums">
+                        {playbackRate.toFixed(2)}x
+                      </span>
+                      {(playbackRate !== 1 || !preservesPitch) && (
+                        <button
+                          type="button"
+                          onClick={resetPlaybackSpeed}
+                          title="Reset to 1.0x"
+                          className="rounded-full p-1 text-white/55 hover:bg-white/10 hover:text-white transition-colors"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Fine Speed Slider */}
+                  <div className="space-y-1">
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.0}
+                      step={0.05}
+                      value={playbackRate}
+                      onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
+                      aria-label="Playback speed"
+                      className="glass-range w-full"
+                    />
+                    <div className="flex justify-between font-mono text-[9.5px] text-white/35">
+                      <span>0.5x</span>
+                      <span>1.0x</span>
+                      <span>1.5x</span>
+                      <span>2.0x</span>
+                    </div>
+                  </div>
+
+                  {/* Quick Speed Presets */}
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[0.5, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 2.0].map((preset) => {
+                      const active = Math.abs(playbackRate - preset) < 0.01;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setPlaybackRate(preset)}
+                          className={`rounded-xl py-1.5 font-mono text-[11px] font-semibold transition-all ${
+                            active
+                              ? 'bg-white text-black shadow-md'
+                              : 'bg-white/[0.06] text-white/75 hover:bg-white/15 hover:text-white'
+                          }`}
+                        >
+                          {preset === 1 ? '1.0x' : `${preset}x`}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Preserve Pitch Toggle (Tempo Only vs Slowed/Nightcore Pitch) */}
+                  <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-semibold text-white">
+                        Preserve Pitch
+                      </div>
+                      <div className="text-[10px] text-white/45">
+                        {preservesPitch
+                          ? 'Natural voice pitch (tempo only)'
+                          : 'Slowed / Nightcore tape pitch'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={preservesPitch}
+                      onClick={() => setPreservesPitch(!preservesPitch)}
+                      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                        preservesPitch
+                          ? 'bg-[var(--aether-secondary)]'
+                          : 'bg-white/20'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          preservesPitch ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Sleep Timer */}
+            <div ref={sleepWrapRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setSleepOpen((v) => !v);
+                  setSpeedOpen(false);
+                }}
                 title="Sleep Timer"
                 className={`flex h-8 items-center gap-1 rounded-full px-2 transition-all hover:bg-white/10 ${
                   sleepTimerEndsAt

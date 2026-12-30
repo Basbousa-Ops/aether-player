@@ -4,6 +4,7 @@ import {
   Calendar,
   Chrome,
   Clapperboard,
+  Disc3,
   Heart,
   ListMusic,
   Loader2,
@@ -13,13 +14,13 @@ import {
   Play,
   Search,
   Sliders,
-  Sparkles,
+  User,
   X,
 } from 'lucide-react';
 import { api, isTauriEnv } from '../lib/tauri';
 import { formatReleaseDate, getThumbnailUrl } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
-import type { Track, TrackSource } from '../types/aether';
+import type { SpotifySearchEntity, Track, TrackSource } from '../types/aether';
 
 interface PaletteItem {
   id: string;
@@ -44,6 +45,8 @@ export const QuickSearchModal: React.FC = () => {
   const navigateToSearch = usePlayerStore((s) => s.navigateToSearch);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const openPlaylist = usePlayerStore((s) => s.openPlaylist);
+  const previewSpotifyEntity = usePlayerStore((s) => s.previewSpotifyEntity);
+  const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
   const setActiveView = usePlayerStore((s) => s.setActiveView);
   const setCinemaOpen = usePlayerStore((s) => s.setCinemaOpen);
   const setEqOpen = usePlayerStore((s) => s.setEqOpen);
@@ -52,6 +55,9 @@ export const QuickSearchModal: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [liveTracks, setLiveTracks] = useState<Track[]>([]);
+  const [livePlaylists, setLivePlaylists] = useState<SpotifySearchEntity[]>([]);
+  const [liveAlbums, setLiveAlbums] = useState<SpotifySearchEntity[]>([]);
+  const [liveArtists, setLiveArtists] = useState<SpotifySearchEntity[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
 
@@ -59,16 +65,22 @@ export const QuickSearchModal: React.FC = () => {
     if (!open) {
       setQuery('');
       setLiveTracks([]);
+      setLivePlaylists([]);
+      setLiveAlbums([]);
+      setLiveArtists([]);
       setSelectedIdx(0);
     }
   }, [open]);
 
-  // Debounced unified search across Spotify Pathfinder + smart YouTube Music lyric search
+  // Debounced Spotify Pathfinder search (tracks + playlists + albums + artists)
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
     if (trimmed.length < 2) {
       setLiveTracks([]);
+      setLivePlaylists([]);
+      setLiveAlbums([]);
+      setLiveArtists([]);
       setLoading(false);
       return;
     }
@@ -78,12 +90,20 @@ export const QuickSearchModal: React.FC = () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
-        const res = await api.unifiedSearch(trimmed, 'spotify', 'songs');
+        const res = await api.spotifySearchAll(trimmed, 'all');
         if (!cancelled) {
-          setLiveTracks(res.slice(0, 8));
+          setLiveTracks(res.tracks.slice(0, 5));
+          setLivePlaylists(res.playlists.slice(0, 3));
+          setLiveAlbums(res.albums.slice(0, 2));
+          setLiveArtists(res.artists.slice(0, 2));
         }
       } catch {
-        if (!cancelled) setLiveTracks([]);
+        if (!cancelled) {
+          setLiveTracks([]);
+          setLivePlaylists([]);
+          setLiveAlbums([]);
+          setLiveArtists([]);
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -114,6 +134,63 @@ export const QuickSearchModal: React.FC = () => {
           icon: <Music className="h-4 w-4 text-white/55" />,
           onSelect: () => {
             void playTrack(t, liveTracks, idx);
+            close();
+          },
+        });
+      });
+    }
+
+    // Live Spotify Playlists
+    if (livePlaylists.length > 0) {
+      livePlaylists.forEach((pl, idx) => {
+        out.push({
+          id: `sp-pl-${pl.uri}-${idx}`,
+          section: 'Spotify Playlists',
+          title: pl.title,
+          subtitle: pl.subtitle,
+          source: 'spotify',
+          artworkUrl: pl.artwork_url,
+          icon: <ListMusic className="h-4 w-4 text-emerald-300" />,
+          onSelect: () => {
+            void previewSpotifyEntity(pl.uri);
+            close();
+          },
+        });
+      });
+    }
+
+    // Live Spotify Albums
+    if (liveAlbums.length > 0) {
+      liveAlbums.forEach((al, idx) => {
+        out.push({
+          id: `sp-al-${al.uri}-${idx}`,
+          section: 'Spotify Albums',
+          title: al.title,
+          subtitle: al.subtitle,
+          source: 'spotify',
+          artworkUrl: al.artwork_url,
+          icon: <Disc3 className="h-4 w-4 text-emerald-300" />,
+          onSelect: () => {
+            void previewSpotifyEntity(al.uri);
+            close();
+          },
+        });
+      });
+    }
+
+    // Live Spotify Artists
+    if (liveArtists.length > 0) {
+      liveArtists.forEach((ar, idx) => {
+        out.push({
+          id: `sp-ar-${ar.uri}-${idx}`,
+          section: 'Artists',
+          title: ar.title,
+          subtitle: 'Spotify Artist',
+          source: 'spotify',
+          artworkUrl: ar.artwork_url,
+          icon: <User className="h-4 w-4 text-emerald-300" />,
+          onSelect: () => {
+            void openSpotifyArtist(ar.uri);
             close();
           },
         });
@@ -253,6 +330,9 @@ export const QuickSearchModal: React.FC = () => {
     playlists,
     favorites,
     liveTracks,
+    livePlaylists,
+    liveAlbums,
+    liveArtists,
     currentTrack,
     setQuickSearchOpen,
     setActiveView,
@@ -261,6 +341,8 @@ export const QuickSearchModal: React.FC = () => {
     setEqOpen,
     openBrowserConnectModal,
     openPlaylist,
+    previewSpotifyEntity,
+    openSpotifyArtist,
     playTrack,
   ]);
 

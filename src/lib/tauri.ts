@@ -8,7 +8,9 @@ import type {
   LyricsData,
   PlayerSyncState,
   Playlist,
+  SpotifyArtistDetail,
   SpotifyAuthStatus,
+  SpotifySearchResults,
   StreamResolution,
   Track,
   YtmAuthStatus,
@@ -61,6 +63,17 @@ export const api = {
   spotifyLoginWindow: () => invoke<void>('spotify_login_window'),
   spotifyHome: () => invoke<HomeSection[]>('spotify_home'),
   spotifySearch: (query: string) => invoke<Track[]>('spotify_search', { query }),
+  spotifySearchAll: (query: string, filter?: string) =>
+    invoke<SpotifySearchResults>('spotify_search_all', {
+      query,
+      filter: filter ?? 'all',
+    }),
+  spotifyPreviewEntity: (uri: string) =>
+    invoke<Playlist>('spotify_preview_entity', { uri }),
+  spotifyGetArtist: (uri: string) =>
+    invoke<SpotifyArtistDetail>('spotify_get_artist', { uri }),
+  spotifySaveToLibrary: (playlist: Playlist) =>
+    invoke<Playlist>('spotify_save_to_library', { playlist }),
   spotifyOpenEntity: (uri: string) => invoke<Playlist>('spotify_open_entity', { uri }),
   spotifyImportUrl: (url: string) => invoke<Playlist>('spotify_import_url', { url }),
   spotifyGetStatus: () => invoke<SpotifyAuthStatus>('spotify_get_status'),

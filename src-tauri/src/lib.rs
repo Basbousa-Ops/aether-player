@@ -20,7 +20,8 @@ use crate::db::{AudioMatchRecord, Database};
 use crate::discord_rpc::DiscordRpcManager;
 use crate::models::{
     AppInfo, HomeSection, ListeningStats, LoopyConfig, LyricsData, PlayerSyncState, Playlist,
-    SpotifyAuthStatus, StreamResolution, Track, YtmAuthStatus,
+    SpotifyArtistDetail, SpotifyAuthStatus, SpotifySearchResults, StreamResolution, Track,
+    YtmAuthStatus,
 };
 
 pub struct AppState {
@@ -304,6 +305,45 @@ async fn spotify_search(
     query: String,
 ) -> Result<Vec<Track>, String> {
     spotify::spotify_search(&app_state.db, &app_state.http, &query).await
+}
+
+#[tauri::command]
+async fn spotify_search_all(
+    app_state: State<'_, AppState>,
+    query: String,
+    filter: Option<String>,
+) -> Result<SpotifySearchResults, String> {
+    spotify::spotify_search_all(
+        &app_state.db,
+        &app_state.http,
+        &query,
+        filter.as_deref().unwrap_or("all"),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn spotify_preview_entity(
+    app_state: State<'_, AppState>,
+    uri: String,
+) -> Result<Playlist, String> {
+    spotify::spotify_preview_entity(&app_state.db, &app_state.http, &uri).await
+}
+
+#[tauri::command]
+async fn spotify_get_artist(
+    app_state: State<'_, AppState>,
+    uri: String,
+) -> Result<SpotifyArtistDetail, String> {
+    spotify::spotify_get_artist(&app_state.db, &app_state.http, &uri).await
+}
+
+#[tauri::command]
+async fn spotify_save_to_library(
+    app_state: State<'_, AppState>,
+    playlist: Playlist,
+) -> Result<Playlist, String> {
+    spotify::spotify_save_to_library(&app_state.db, &app_state.http, playlist).await
 }
 
 #[tauri::command]
@@ -910,6 +950,10 @@ pub fn run() {
             spotify_login_window,
             spotify_home,
             spotify_search,
+            spotify_search_all,
+            spotify_preview_entity,
+            spotify_get_artist,
+            spotify_save_to_library,
             spotify_open_entity,
             spotify_import_url,
             spotify_get_status,

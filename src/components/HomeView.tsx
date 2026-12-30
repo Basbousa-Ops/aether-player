@@ -10,7 +10,7 @@ import {
   Play,
   RefreshCw,
   Sparkles,
-  X,
+  User,
 } from 'lucide-react';
 import {
   formatReleaseDate,
@@ -35,6 +35,7 @@ export const HomeView: React.FC = () => {
   const playTrack = usePlayerStore((s) => s.playTrack);
   const refreshHome = usePlayerStore((s) => s.refreshHome);
   const openSpotifyEntity = usePlayerStore((s) => s.openSpotifyEntity);
+  const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
 
@@ -76,7 +77,12 @@ export const HomeView: React.FC = () => {
       return;
     }
 
-    // Playlist / Mix / Radio / Album card -> open via spotifyOpenEntity
+    if (card.kind === 'artist' && card.uri) {
+      void openSpotifyArtist(card.uri);
+      return;
+    }
+
+    // Playlist / Mix / Radio / Album card -> open via previewSpotifyEntity
     if (card.uri) {
       void openSpotifyEntity(card.uri);
     }
@@ -329,6 +335,7 @@ export const HomeView: React.FC = () => {
                       card.kind === 'track' && card.track
                         ? formatReleaseDate(card.track.release_date)
                         : '';
+                    const isArtist = card.kind === 'artist';
                     const isEntity =
                       card.kind === 'playlist' || card.kind === 'album';
 
@@ -348,7 +355,11 @@ export const HomeView: React.FC = () => {
                           isCurrent ? 'border-white/30 bg-white/[0.14]' : ''
                         }`}
                       >
-                        <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.09]">
+                        <div
+                          className={`relative mb-3 aspect-square w-full overflow-hidden bg-white/[0.06] border border-white/[0.09] ${
+                            isArtist ? 'rounded-full' : 'rounded-xl'
+                          }`}
+                        >
                           {art ? (
                             <img
                               src={art}
@@ -359,7 +370,9 @@ export const HomeView: React.FC = () => {
                             />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center">
-                              {card.kind === 'album' ? (
+                              {isArtist ? (
+                                <User className="h-9 w-9 text-white/25" />
+                              ) : card.kind === 'album' ? (
                                 <Disc3 className="h-9 w-9 text-white/25" />
                               ) : card.kind === 'playlist' ? (
                                 <ListMusic className="h-9 w-9 text-white/25" />
