@@ -399,7 +399,11 @@ export const LibraryView: React.FC = () => {
                 const isCurrent = currentTrack?.id === track.id;
                 const isFav = favorites.some((f) => f.id === track.id);
                 const rel = formatReleaseDate(track.release_date);
-                const addedLabel = formatReleaseDate(track.added_at);
+                const rawAdded =
+                  track.added_at && !track.added_at.startsWith('1970-01-01')
+                    ? track.added_at
+                    : null;
+                const addedLabel = formatReleaseDate(rawAdded);
 
                 return (
                   <div

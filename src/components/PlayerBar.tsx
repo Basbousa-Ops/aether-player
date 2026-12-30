@@ -403,7 +403,7 @@ export const PlayerBar: React.FC = () => {
               </button>
 
               {speedOpen && (
-                <div className="glass-modal absolute bottom-11 right-0 z-50 w-64 rounded-2xl p-3.5 text-xs space-y-3 animate-fade-up">
+                <div className="glass-modal absolute bottom-11 right-0 z-50 w-64 rounded-2xl bg-[#0d101f]/95 p-3.5 text-xs space-y-3 shadow-2xl animate-fade-up">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <Gauge className="h-3.5 w-3.5 text-[var(--aether-secondary)]" />
