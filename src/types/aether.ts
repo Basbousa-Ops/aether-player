@@ -182,6 +182,39 @@ export type CinemaStyle =
   | 'spotlight'
   | 'orbit';
 
+export interface BlockedArtist {
+  artist_key: string;
+  artist_name: string;
+  created_at: string;
+}
+
+export interface CustomEqPreset {
+  name: string;
+  gains: number[];
+  updated_at: string;
+}
+
+export type AudioFxMode =
+  | 'none'
+  | '8d'
+  | 'underwater'
+  | 'underwater_wave'
+  | 'lofi'
+  | 'telephone'
+  | 'echo'
+  | 'chorus'
+  | 'reverb';
+
+export interface AudioTelemetry {
+  sampleRate: number;
+  activeFx: AudioFxMode;
+  eqEnabled: boolean;
+  autoPreamp: boolean;
+  normalization: string;
+  playbackRate: number;
+  preservesPitch: boolean;
+}
+
 export interface PlayerSyncState {
   track: Track | null;
   is_playing: boolean;

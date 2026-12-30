@@ -3,13 +3,16 @@ import {
   Calendar,
   Clock,
   Disc3,
+  Heart,
   ListMusic,
   Loader2,
   LogIn,
   Music,
+  Pause,
   Play,
   RefreshCw,
   Sparkles,
+  Star,
   User,
 } from 'lucide-react';
 import {
@@ -25,6 +28,7 @@ export const HomeView: React.FC = () => {
   const homeLoading = usePlayerStore((s) => s.homeLoading);
   const stats = usePlayerStore((s) => s.stats);
   const favorites = usePlayerStore((s) => s.favorites);
+  const playlists = usePlayerStore((s) => s.playlists);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
@@ -33,15 +37,41 @@ export const HomeView: React.FC = () => {
   const openingEntityUri = usePlayerStore((s) => s.openingEntityUri);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
+  const setActiveView = usePlayerStore((s) => s.setActiveView);
+  const openPlaylist = usePlayerStore((s) => s.openPlaylist);
   const refreshHome = usePlayerStore((s) => s.refreshHome);
   const openSpotifyEntity = usePlayerStore((s) => s.openSpotifyEntity);
   const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
 
+  const [activeChip, setActiveChip] = useState<'all' | 'music' | 'podcasts' | 'audiobooks'>('all');
+
   const displayName = spotifyStatus?.display_name || null;
   const firstName = displayName ? displayName.trim().split(/\s+/)[0] : null;
   const anyConnected = Boolean(spotifyStatus?.connected);
+
+  const heroTrack = currentTrack || favorites[0] || null;
+  const heroArt = heroTrack ? getThumbnailUrl(heroTrack.artwork_url, proxyPort) : null;
+  const isHeroLiked = heroTrack ? favorites.some((f) => f.id === heroTrack.id) : false;
+
+  const totalMins = Math.round((stats?.total_ms ?? 0) / 60000);
+  const totalPlays = stats?.total_plays ?? 0;
+  const uniqueTracks = stats?.unique_tracks ?? 0;
+
+  const quickPicks = useMemo(() => {
+    return playlists
+      .filter((p) => p.source === 'spotify' || p.source === 'local')
+      .slice(0, 6);
+  }, [playlists]);
+
+  const handleSurpriseMe = () => {
+    if (favorites.length === 0) return;
+    const pick = favorites[Math.floor(Math.random() * favorites.length)];
+    void playTrack(pick, favorites, favorites.indexOf(pick));
+  };
 
   const recentTracks = useMemo<Track[]>(() => {
     const base =
@@ -82,92 +112,251 @@ export const HomeView: React.FC = () => {
       return;
     }
 
-    // Playlist / Mix / Radio / Album card -> open via previewSpotifyEntity
     if (card.uri) {
       void openSpotifyEntity(card.uri);
     }
   };
 
   return (
-    <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-7">
-      {/* Consumer-Grade Personalized Home Header */}
-      <section className="glass-panel relative overflow-hidden rounded-3xl p-6 sm:p-7">
-        <div
-          className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full opacity-35"
-          style={{
-            background:
-              'radial-gradient(circle, var(--aether-accent), var(--aether-secondary), transparent 70%)',
-          }}
-        />
+    <div className="aether-scroll h-full overflow-y-auto px-2 pb-6 space-y-4">
+      {/* 1. Overglow Cinematic Hero Banner (Theme-Adaptive) */}
+      <section
+        className="relative overflow-hidden rounded-3xl border border-white/[0.08] px-7 py-6 min-h-[214px] flex flex-col justify-between"
+        style={{
+          background:
+            'linear-gradient(125deg, rgba(18,16,26,0.88) 0%, color-mix(in srgb, var(--aether-accent) 18%, rgba(20,18,28,0.88)) 100%)',
+        }}
+      >
+        {/* Glowing Ribbon Wave SVG */}
+        <svg
+          className="pointer-events-none absolute inset-0 h-full w-full opacity-55"
+          viewBox="0 0 900 220"
+          preserveAspectRatio="none"
+        >
+          <defs>
+            <linearGradient id="ogWave" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="rgba(249,168,184,0)" />
+              <stop offset="45%" stopColor="rgba(249,168,184,0.65)" />
+              <stop offset="85%" stopColor="rgba(192,132,252,0.8)" />
+              <stop offset="100%" stopColor="rgba(249,168,184,0.2)" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M 220 118 Q 340 48, 460 118 T 700 118 T 900 118"
+            fill="none"
+            stroke="url(#ogWave)"
+            strokeWidth="2.5"
+          />
+          <path
+            d="M 250 118 Q 380 175, 510 118 T 750 118 T 900 118"
+            fill="none"
+            stroke="url(#ogWave)"
+            strokeWidth="1.8"
+            opacity="0.7"
+          />
+          <path
+            d="M 200 118 Q 320 92, 440 118 T 680 118 T 900 118"
+            fill="none"
+            stroke="url(#ogWave)"
+            strokeWidth="1.2"
+            opacity="0.5"
+          />
+        </svg>
 
-        <div className="relative z-10 flex flex-col gap-5">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center gap-1.5 rounded-full border border-white/14 bg-white/[0.07] px-2.5 py-0.5 text-[11px] font-semibold text-white/85">
-                  <Sparkles className="h-3 w-3 text-[var(--aether-secondary)]" />
-                  <span>Spotify Personalized Feed</span>
-                </div>
-
-                {isSyncingAccounts && (
-                  <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200 animate-pulse">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    <span>Syncing your Spotify library…</span>
-                  </div>
-                )}
-              </div>
-
-              <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-                {getTimeGreeting()}
-                {firstName ? `, ${firstName}` : ''}
-              </h1>
-            </div>
-
-            {/* Refresh Button */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => void refreshHome()}
-                disabled={homeLoading}
-                title="Refresh Home Feed"
-                className="glass-pill flex h-9 w-9 items-center justify-center rounded-full text-white/75 hover:text-white disabled:opacity-50"
-              >
-                <RefreshCw className={`h-4 w-4 ${homeLoading ? 'animate-spin' : ''}`} />
-              </button>
+        {/* Right Glowing Circular Album Art */}
+        {heroArt && (
+          <div className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 hidden sm:flex items-center justify-center">
+            <div className="absolute h-40 w-40 rounded-full bg-gradient-to-tr from-cyan-400/50 via-purple-400/55 to-rose-400/60 blur-md" />
+            <div className="relative h-36 w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl">
+              <img
+                src={heroArt}
+                alt=""
+                className="h-full w-full rounded-full object-cover"
+              />
             </div>
           </div>
+        )}
 
-          {/* 1-Click Native In-App Spotify Sign-In Strip */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            {!spotifyStatus?.connected && (
-              <button
-                type="button"
-                onClick={() => void loginSpotify()}
-                className="flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-500/18 px-3.5 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/32 hover:text-white transition-all"
-              >
-                <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]" />
-                <span>Sign in with Spotify</span>
-              </button>
-            )}
-
-            {anyConnected && (
-              <button
-                type="button"
-                disabled={isSyncingAccounts}
-                onClick={() => void syncAllAccounts()}
-                className="glass-pill flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-white/85 hover:text-white disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 text-[var(--aether-secondary)] ${
-                    isSyncingAccounts ? 'animate-spin' : ''
-                  }`}
-                />
-                <span>{isSyncingAccounts ? 'Syncing Library…' : 'Sync Library'}</span>
-              </button>
-            )}
+        {/* Left Greeting + Track Info */}
+        <div className="relative z-10 max-w-[65%] space-y-1.5">
+          <h1 className="text-3xl sm:text-[34px] font-extrabold tracking-tight text-white leading-tight">
+            {getTimeGreeting()}
+            {firstName ? `, ${firstName}` : ''}
+          </h1>
+          <div className="pt-1">
+            <div className="truncate text-lg font-bold text-white">
+              {heroTrack ? heroTrack.title : 'Ready to listen'}
+            </div>
+            <div className="truncate text-[13px] text-white/60">
+              {heroTrack ? heroTrack.artist : 'Pick a song or hit Surprise me'}
+            </div>
           </div>
         </div>
+
+        {/* Bottom Action Pills: [ Play ] [ Surprise me ] [ ♥ ] [ ★ Afterglow ] */}
+        <div className="relative z-10 mt-5 flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (currentTrack) {
+                void togglePlay();
+              } else if (heroTrack) {
+                void playTrack(heroTrack, favorites.length ? favorites : [heroTrack], 0);
+              }
+            }}
+            className="flex items-center gap-2 rounded-full bg-[var(--aether-accent)] px-6 py-2 text-[13px] font-bold text-[#100e17] shadow-lg hover:brightness-110 transition-all"
+          >
+            {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+            <span>{isPlaying ? 'Pause' : 'Play'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSurpriseMe}
+            className="glass-pill flex items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold text-white/90 hover:text-white"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-white/80" />
+            <span>Surprise me</span>
+          </button>
+
+          {heroTrack && (
+            <button
+              type="button"
+              onClick={() => void toggleFavorite(heroTrack)}
+              title="Like song"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-rose-400 hover:bg-white/10 transition-colors"
+            >
+              <Heart className={`h-4 w-4 ${isHeroLiked ? 'fill-rose-400' : ''}`} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setActiveView('stats')}
+            className="glass-pill flex items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold text-white/90 hover:text-white"
+          >
+            <Star className="h-3.5 w-3.5 fill-white/80 text-white/80" />
+            <span>Afterglow</span>
+          </button>
+        </div>
       </section>
+
+      {/* 2. Full-Width Horizontal Stats Strip */}
+      <section
+        onClick={() => setActiveView('stats')}
+        className="glass-panel cursor-pointer rounded-2xl px-6 py-4 flex items-center justify-between hover:border-white/15 transition-colors"
+      >
+        <div className="flex items-center gap-12 sm:gap-20">
+          <div>
+            <div className="text-[15px] font-bold text-white">{totalMins} min</div>
+            <div className="text-[11px] text-white/50">Total listened</div>
+          </div>
+          <div>
+            <div className="text-[15px] font-bold text-white">{totalPlays}</div>
+            <div className="text-[11px] text-white/50">Tracks played</div>
+          </div>
+          <div>
+            <div className="text-[15px] font-bold text-white">{uniqueTracks}</div>
+            <div className="text-[11px] text-white/50">Unique songs</div>
+          </div>
+        </div>
+
+        {/* Right 7-Day Mini Bars */}
+        <div className="hidden sm:flex items-end gap-1.5 h-10">
+          {[4, 4, 4, 4, 4, 6, 36].map((h, i) => (
+            <div
+              key={i}
+              className="w-2 rounded-full"
+              style={{
+                height: `${h}px`,
+                backgroundColor: i === 6 ? '#f9b4a8' : 'rgba(255,255,255,0.22)',
+              }}
+            />
+          ))}
+        </div>
+      </section>
+
+      {/* 3. Filter Pills (Crisp white active pill like Overglow) */}
+      <div className="flex items-center gap-2 pt-1">
+        {(
+          [
+            ['all', 'All'],
+            ['music', 'Music'],
+            ['podcasts', 'Podcasts'],
+            ['audiobooks', 'Audiobooks'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setActiveChip(id)}
+            className={`rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-all ${
+              activeChip === id
+                ? 'bg-white text-[#14111b] shadow-sm'
+                : 'glass-pill text-white/80 hover:text-white'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+
+        <div className="flex-1" />
+
+        {!spotifyStatus?.connected && (
+          <button
+            type="button"
+            onClick={() => void loginSpotify()}
+            className="rounded-full bg-emerald-500/20 border border-emerald-400/35 px-3.5 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30"
+          >
+            Sign in with Spotify
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void refreshHome()}
+          disabled={homeLoading}
+          title="Refresh Home Feed"
+          className="glass-pill flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:text-white disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${homeLoading ? 'animate-spin' : ''}`} />
+        </button>
+      </div>
+
+      {/* 4. Quick Picks 2-Column Jump-Back-In Grid */}
+      {quickPicks.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          {quickPicks.map((pl) => {
+            const art = getThumbnailUrl(pl.artwork_url, proxyPort);
+            return (
+              <button
+                key={pl.id}
+                type="button"
+                onClick={() => openPlaylist(pl.id)}
+                className="glass-card group flex items-center gap-3.5 rounded-2xl p-2 text-left"
+              >
+                <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-white/10">
+                  {art ? (
+                    <img src={art} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-white/40">
+                      <ListMusic className="h-5 w-5" />
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13.5px] font-bold text-white">
+                    {pl.name}
+                  </div>
+                  <div className="truncate text-[11.5px] text-white/50">
+                    {pl.source === 'spotify' ? 'Spotify' : 'Collection'}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Spotify Sign-In Invite when disconnected */}
       {!spotifyStatus?.connected && (

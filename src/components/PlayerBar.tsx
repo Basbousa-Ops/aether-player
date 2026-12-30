@@ -71,7 +71,7 @@ export const PlayerBar: React.FC = () => {
   const [sleepOpen, setSleepOpen] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [sleepRemaining, setSleepRemaining] = useState('');
-  const [loopyExpanded, setLoopyExpanded] = useState(true);
+  const [loopyExpanded, setLoopyExpanded] = useState(false);
   const speedWrapRef = useRef<HTMLDivElement | null>(null);
   const sleepWrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -129,10 +129,10 @@ export const PlayerBar: React.FC = () => {
     muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
 
   return (
-    <footer className="relative z-30 mx-3 mb-3 shrink-0">
+    <footer className="relative z-30 shrink-0">
       {/* Stream error quick recovery strip */}
       {streamError && currentTrack && (
-        <div className="mb-1.5 flex items-center justify-between rounded-xl border border-rose-400/35 bg-rose-950/75 px-3.5 py-1.5 text-xs text-rose-100 backdrop-blur-xl animate-fade-up">
+        <div className="mb-1.5 flex items-center justify-between rounded-2xl border border-rose-400/35 bg-rose-950/80 px-3.5 py-1.5 text-xs text-rose-100 backdrop-blur-xl animate-fade-up">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
             <span className="truncate">{streamError}</span>
@@ -147,7 +147,7 @@ export const PlayerBar: React.FC = () => {
         </div>
       )}
 
-      <div className="glass-dock rounded-2xl px-4 py-2.5">
+      <div className="glass-dock rounded-[26px] px-4 py-2">
         <div className="grid grid-cols-[minmax(220px,1fr)_minmax(340px,1.7fr)_minmax(220px,1fr)] items-center gap-4">
           {/* LEFT: Now Playing Info */}
           <div className="flex items-center gap-3 min-w-0">

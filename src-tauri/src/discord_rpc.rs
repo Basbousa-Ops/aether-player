@@ -7,7 +7,8 @@ use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use crate::models::Track;
 
 const DISCORD_APP_ID: &str = "1322949594127994951";
-const RECONNECT_BACKOFF: Duration = Duration::from_secs(30);
+const INITIAL_BACKOFF_SECS: u64 = 30;
+const MAX_BACKOFF_SECS: u64 = 300;
 
 enum RpcCommand {
     Update {
@@ -31,6 +32,8 @@ impl DiscordRpcManager {
             .spawn(move || {
                 let mut client: Option<DiscordIpcClient> = None;
                 let mut last_connect_fail: Option<Instant> = None;
+                let mut backoff_secs: u64 = INITIAL_BACKOFF_SECS;
+                let mut consecutive_failures: u32 = 0;
 
                 while let Ok(cmd) = rx.recv() {
                     // Drain any queued older updates so we only apply the freshest state
@@ -43,9 +46,10 @@ impl DiscordRpcManager {
                         RpcCommand::Clear => {
                             if let Some(ref mut c) = client {
                                 if let Err(e) = c.clear_activity() {
-                                    tracing::warn!("[DiscordRPC] clear_activity failed: {e}");
+                                    tracing::debug!("[DiscordRPC] clear_activity failed: {e}");
                                     let _ = c.close();
                                     client = None;
+                                    last_connect_fail = Some(Instant::now());
                                 }
                             }
                         }
@@ -63,7 +67,7 @@ impl DiscordRpcManager {
 
                             if client.is_none() {
                                 if let Some(last) = last_connect_fail {
-                                    if last.elapsed() < RECONNECT_BACKOFF {
+                                    if last.elapsed() < Duration::from_secs(backoff_secs) {
                                         continue;
                                     }
                                 }
@@ -76,11 +80,13 @@ impl DiscordRpcManager {
                                         }
                                         Err(_) => {
                                             last_connect_fail = Some(Instant::now());
+                                            backoff_secs = (backoff_secs.saturating_mul(2)).min(MAX_BACKOFF_SECS);
                                             continue;
                                         }
                                     },
                                     Err(_) => {
                                         last_connect_fail = Some(Instant::now());
+                                        backoff_secs = (backoff_secs.saturating_mul(2)).min(MAX_BACKOFF_SECS);
                                         continue;
                                     }
                                 }
@@ -132,12 +138,26 @@ impl DiscordRpcManager {
                             }
 
                             if let Err(e) = c.set_activity(act) {
-                                tracing::warn!(
-                                    "[DiscordRPC] set_activity failed (Discord closed?): {e}"
-                                );
+                                consecutive_failures = consecutive_failures.saturating_add(1);
+                                if consecutive_failures == 1 {
+                                    tracing::warn!(
+                                        "[DiscordRPC] set_activity failed (Discord closed? backing off {}s): {e}",
+                                        backoff_secs
+                                    );
+                                } else {
+                                    tracing::debug!(
+                                        "[DiscordRPC] set_activity transient error (attempt {}, backing off {}s): {e}",
+                                        consecutive_failures,
+                                        backoff_secs
+                                    );
+                                }
                                 let _ = c.close();
                                 client = None;
                                 last_connect_fail = Some(Instant::now());
+                                backoff_secs = (backoff_secs.saturating_mul(2)).min(MAX_BACKOFF_SECS);
+                            } else {
+                                consecutive_failures = 0;
+                                backoff_secs = INITIAL_BACKOFF_SECS;
                             }
                         }
                     }

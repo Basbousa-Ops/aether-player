@@ -1,18 +1,57 @@
 import type { LoopyConfig, Track } from '../types/aether';
 
-export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
+export const EQ_FREQUENCIES = [
+  32, 64, 125, 250, 500, 1000, 2000, 4000, 6000, 8000, 12000, 16000,
+] as const;
 
-export const EQ_LABELS = ['32', '64', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'] as const;
+export const EQ_LABELS = [
+  '32', '64', '125', '250', '500', '1k', '2k', '4k', '6k', '8k', '12k', '16k',
+] as const;
+
+/** Maps 6-band Basic mode controls onto the 12-band parametric engine (64, 250, 1k, 4k, 8k, 16k). */
+export const BASIC_EQ_INDICES = [1, 3, 5, 7, 9, 11] as const;
 
 export const EQ_PRESETS: Record<string, number[]> = {
-  Flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  'Bass Boost': [6, 5.5, 4, 2, 0.5, 0, 0, 0.5, 1, 1.5],
-  'Vocal Clarity': [-2, -1.5, -0.5, 1, 3.5, 4.5, 4, 2.5, 1, 0],
-  'Late Night': [3, 2.5, 1, 0, -1, -1, 0, 1, 2, 1.5],
-  Electronic: [5, 4.5, 2, 0, -1.5, 1.5, 3, 4, 4.5, 5],
-  Acoustic: [1.5, 2, 1.5, 1, 2, 2.5, 2, 2.5, 3, 2],
-  Rock: [4, 3, 1.5, -0.5, -1, 1, 2.5, 3.5, 4, 4.5],
+  Flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  'Bass Boost': [6, 5.5, 4, 2, 0.5, 0, 0, 0.5, 0.5, 1, 1.5, 1.5],
+  'Vocal Clarity': [-2, -1.5, -0.5, 1, 3.5, 4.5, 4, 2.5, 1.5, 1, 0.5, 0],
+  'Late Night': [3, 2.5, 1, 0, -1, -1, 0, 1, 1.5, 2, 1.5, 1.5],
+  Electronic: [5, 4.5, 2, 0, -1.5, 1.5, 3, 4, 4, 4.5, 5, 5],
+  Acoustic: [1.5, 2, 1.5, 1, 2, 2.5, 2, 2.5, 2.5, 3, 2.5, 2],
+  Rock: [4, 3, 1.5, -0.5, -1, 1, 2.5, 3.5, 3.5, 4, 4, 4.5],
+  Pop: [-1, 1, 2.5, 3.5, 2.5, 1, -0.5, 1, 2, 2.5, 2, 1.5],
+  'Hip-Hop': [5.5, 5, 3.5, 1.5, -1, -0.5, 1, 1.5, 2, 2.5, 3, 2.5],
+  Classical: [3, 2.5, 1.5, 0.5, -0.5, -1, 0, 1.5, 2, 2.5, 3, 3.5],
+  Jazz: [2.5, 2, 1, 1.5, -1, -1, 0.5, 1.5, 2, 2.5, 3, 2.5],
+  'R&B': [4.5, 4, 2.5, 0.5, -1.5, 0, 1.5, 2, 2.5, 3, 2.5, 2],
+  Loudness: [5, 4, 1.5, 0, -1.5, -1, 0, 1.5, 3, 4, 4.5, 4],
+  'Treble Boost': [-1, -0.5, 0, 0, 0.5, 1, 2, 3.5, 4.5, 5, 5.5, 6],
+  'Deep Bass': [7, 6, 4.5, 2, 0, -0.5, -0.5, 0, 0.5, 0.5, 1, 1],
+  Studio: [1, 1, 0.5, 0, 0, 0.5, 1, 1.5, 1.5, 1.5, 1, 1],
 };
+
+export type AudioFxMode =
+  | 'none'
+  | '8d'
+  | 'underwater'
+  | 'underwater_wave'
+  | 'lofi'
+  | 'telephone'
+  | 'echo'
+  | 'chorus'
+  | 'reverb';
+
+export type NormalizationMode = 'off' | 'quiet' | 'normal' | 'loud';
+
+export interface AudioTelemetry {
+  sampleRate: number;
+  activeFx: AudioFxMode;
+  eqEnabled: boolean;
+  autoPreamp: boolean;
+  normalization: NormalizationMode;
+  playbackRate: number;
+  preservesPitch: boolean;
+}
 
 export interface AudioEngineCallbacks {
   onTimeUpdate?: (positionMs: number, durationMs: number) => void;
@@ -26,17 +65,58 @@ export interface AudioEngineCallbacks {
 
 type TimeSubscriber = (positionMs: number) => void;
 
+function normalizeEqBands(gains: number[]): number[] {
+  const targetLen = EQ_FREQUENCIES.length;
+  if (gains.length === targetLen) {
+    return gains.map((g) => Math.max(-12, Math.min(12, Number.isFinite(g) ? g : 0)));
+  }
+  // Backward-compatible 10-band -> 12-band mapping (insert interpolated 6k & 12k)
+  if (gains.length === 10) {
+    const mapped = [
+      gains[0],
+      gains[1],
+      gains[2],
+      gains[3],
+      gains[4],
+      gains[5],
+      gains[6],
+      gains[7],
+      (gains[7] + gains[8]) / 2,
+      gains[8],
+      (gains[8] + gains[9]) / 2,
+      gains[9],
+    ];
+    return mapped.map((g) => Math.max(-12, Math.min(12, Number.isFinite(g) ? g : 0)));
+  }
+  const out = gains.slice(0, targetLen).map((g) => Math.max(-12, Math.min(12, Number.isFinite(g) ? g : 0)));
+  while (out.length < targetLen) out.push(0);
+  return out;
+}
+
 class AudioEngine {
   private audio: HTMLAudioElement;
   private ctx: AudioContext | null = null;
   private sourceNode: MediaElementAudioSourceNode | null = null;
+  private preampNode: GainNode | null = null;
   private filters: BiquadFilterNode[] = [];
   private analyser: AnalyserNode | null = null;
   private gainNode: GainNode | null = null;
+  private fxFilter: BiquadFilterNode | null = null;
+  private fxPanner: StereoPannerNode | null = null;
+  private fxDelay: DelayNode | null = null;
+  private fxFeedback: GainNode | null = null;
+  private fxWet: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private fxMode: AudioFxMode = 'none';
+  private normMode: NormalizationMode = 'off';
+  private panTimer: number | null = null;
+  private panPhase = 0;
+  private auto8dSpeed = false;
   private freqData: Uint8Array<ArrayBuffer> = new Uint8Array(128);
 
-  private eqBands: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  private eqBands: number[] = new Array<number>(EQ_FREQUENCIES.length).fill(0);
   private eqEnabled = false;
+  private autoPreamp = true;
   private volume = 0.85;
   private muted = false;
   private crossfadeSec = 0;
@@ -171,6 +251,9 @@ class AudioEngine {
       const ctx = new AudioCtx();
       const source = ctx.createMediaElementSource(this.audio);
 
+      const preamp = ctx.createGain();
+      preamp.gain.value = 1.0;
+
       const filters: BiquadFilterNode[] = EQ_FREQUENCIES.map((freq, idx) => {
         const filter = ctx.createBiquadFilter();
         filter.frequency.value = freq;
@@ -190,26 +273,67 @@ class AudioEngine {
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.82;
 
+      const fxFilter = ctx.createBiquadFilter();
+      fxFilter.type = 'allpass';
+
+      const fxPanner = ctx.createStereoPanner();
+      fxPanner.pan.value = 0;
+
+      const fxDelay = ctx.createDelay(1.0);
+      fxDelay.delayTime.value = 0.24;
+      const fxFeedback = ctx.createGain();
+      fxFeedback.gain.value = 0.0;
+      const fxWet = ctx.createGain();
+      fxWet.gain.value = 0.0;
+
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -24;
+      compressor.knee.value = 30;
+      compressor.ratio.value = 1;
+
       const gain = ctx.createGain();
       gain.gain.value = this.muted ? 0 : this.volume;
 
-      let prev: AudioNode = source;
+      source.connect(preamp);
+      let prev: AudioNode = preamp;
       for (const f of filters) {
         prev.connect(f);
         prev = f;
       }
-      prev.connect(analyser);
+      prev.connect(fxFilter);
+      fxFilter.connect(fxPanner);
+
+      // Dry path
+      fxPanner.connect(compressor);
+      // Wet echo/reverb/chorus feedback path
+      fxPanner.connect(fxDelay);
+      fxDelay.connect(fxFeedback);
+      fxFeedback.connect(fxDelay);
+      fxDelay.connect(fxWet);
+      fxWet.connect(compressor);
+
+      compressor.connect(analyser);
       analyser.connect(gain);
       gain.connect(ctx.destination);
 
       this.ctx = ctx;
       this.sourceNode = source;
+      this.preampNode = preamp;
       this.filters = filters;
+      this.fxFilter = fxFilter;
+      this.fxPanner = fxPanner;
+      this.fxDelay = fxDelay;
+      this.fxFeedback = fxFeedback;
+      this.fxWet = fxWet;
+      this.compressor = compressor;
       this.analyser = analyser;
       this.gainNode = gain;
       this.freqData = new Uint8Array(analyser.frequencyBinCount);
       this.audio.volume = 1;
       this.dspAttached = true;
+      this.applyPreamp();
+      this.applyAudioFx();
+      this.applyNormalization();
 
       if (ctx.state === 'suspended') {
         void ctx.resume().catch(() => {});
@@ -218,6 +342,27 @@ class AudioEngine {
       this.dspAttached = false;
       this.audio.volume = this.muted ? 0 : this.volume;
     }
+  }
+
+  private applyPreamp(): void {
+    if (!this.ctx || !this.preampNode) return;
+    let targetGain = 1.0;
+    if (this.eqEnabled && this.autoPreamp) {
+      const maxPositive = Math.max(0, ...this.eqBands);
+      if (maxPositive > 0) {
+        targetGain = Math.pow(10, -maxPositive / 20);
+      }
+    }
+    this.preampNode.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.025);
+  }
+
+  setAutoPreamp(enabled: boolean): void {
+    this.autoPreamp = enabled;
+    this.applyPreamp();
+  }
+
+  getAutoPreamp(): boolean {
+    return this.autoPreamp;
   }
 
   setCallbacks(callbacks: AudioEngineCallbacks): void {
@@ -243,10 +388,162 @@ class AudioEngine {
     return this.audio.paused;
   }
 
+  getAudioFx(): AudioFxMode {
+    return this.fxMode;
+  }
+
+  setAudioFx(mode: AudioFxMode): void {
+    this.fxMode = mode;
+    if (mode !== 'none') this.ensureAudioGraph();
+    this.applyAudioFx();
+  }
+
+  setAuto8dSpeed(enabled: boolean): void {
+    this.auto8dSpeed = enabled;
+  }
+
+  getAuto8dSpeed(): boolean {
+    return this.auto8dSpeed;
+  }
+
+  getAudioTelemetry(): AudioTelemetry {
+    return {
+      sampleRate: this.ctx?.sampleRate ?? 48000,
+      activeFx: this.fxMode,
+      eqEnabled: this.eqEnabled,
+      autoPreamp: this.autoPreamp,
+      normalization: this.normMode,
+      playbackRate: this.playbackRate,
+      preservesPitch: this.preservesPitch,
+    };
+  }
+
+  private applyAudioFx(): void {
+    if (this.panTimer !== null) {
+      window.clearInterval(this.panTimer);
+      this.panTimer = null;
+    }
+    if (!this.fxFilter || !this.fxPanner || !this.fxDelay || !this.fxFeedback || !this.fxWet) return;
+
+    this.fxFilter.type = 'allpass';
+    this.fxFilter.Q.value = 1;
+    this.fxPanner.pan.value = 0;
+    this.fxFeedback.gain.value = 0;
+    this.fxWet.gain.value = 0;
+
+    switch (this.fxMode) {
+      case '8d':
+        this.fxDelay.delayTime.value = 0.04;
+        this.fxWet.gain.value = 0.14;
+        this.panTimer = window.setInterval(() => {
+          const step = this.auto8dSpeed ? 0.035 + this.getBassEnergy() * 0.12 : 0.06;
+          this.panPhase += step;
+          if (this.fxPanner) {
+            this.fxPanner.pan.value = Math.sin(this.panPhase) * 0.88;
+          }
+        }, 40);
+        break;
+      case 'underwater':
+        this.fxFilter.type = 'lowpass';
+        this.fxFilter.frequency.value = 460;
+        this.fxFilter.Q.value = 2.2;
+        break;
+      case 'underwater_wave':
+        this.fxFilter.type = 'lowpass';
+        this.fxFilter.frequency.value = 580;
+        this.fxFilter.Q.value = 2.6;
+        this.panTimer = window.setInterval(() => {
+          this.panPhase += 0.045;
+          if (this.fxFilter && this.ctx) {
+            // Oscillate smoothly between ~260 Hz and ~900 Hz
+            const cutoff = 580 + Math.sin(this.panPhase) * 320;
+            this.fxFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.03);
+          }
+        }, 40);
+        break;
+      case 'lofi':
+        this.fxFilter.type = 'bandpass';
+        this.fxFilter.frequency.value = 1150;
+        this.fxFilter.Q.value = 0.85;
+        this.fxDelay.delayTime.value = 0.09;
+        this.fxWet.gain.value = 0.12;
+        break;
+      case 'telephone':
+        this.fxFilter.type = 'bandpass';
+        this.fxFilter.frequency.value = 1600;
+        this.fxFilter.Q.value = 2.4;
+        break;
+      case 'echo':
+        this.fxDelay.delayTime.value = 0.28;
+        this.fxFeedback.gain.value = 0.42;
+        this.fxWet.gain.value = 0.36;
+        break;
+      case 'chorus':
+        this.fxDelay.delayTime.value = 0.021;
+        this.fxFeedback.gain.value = 0.14;
+        this.fxWet.gain.value = 0.42;
+        this.panTimer = window.setInterval(() => {
+          this.panPhase += 0.08;
+          if (this.fxDelay && this.ctx) {
+            // Short modulated delay between 15 ms and 28 ms
+            const delaySec = 0.0215 + Math.sin(this.panPhase) * 0.0065;
+            this.fxDelay.delayTime.setTargetAtTime(delaySec, this.ctx.currentTime, 0.02);
+          }
+        }, 40);
+        break;
+      case 'reverb':
+        this.fxDelay.delayTime.value = 0.075;
+        this.fxFeedback.gain.value = 0.52;
+        this.fxWet.gain.value = 0.32;
+        break;
+      default:
+        break;
+    }
+  }
+
+  getNormalization(): NormalizationMode {
+    return this.normMode;
+  }
+
+  setNormalization(mode: NormalizationMode): void {
+    this.normMode = mode;
+    if (mode !== 'off') this.ensureAudioGraph();
+    this.applyNormalization();
+  }
+
+  private applyNormalization(): void {
+    if (!this.compressor) return;
+    switch (this.normMode) {
+      case 'quiet':
+        this.compressor.threshold.value = -28;
+        this.compressor.ratio.value = 4;
+        break;
+      case 'normal':
+        this.compressor.threshold.value = -20;
+        this.compressor.ratio.value = 6;
+        break;
+      case 'loud':
+        this.compressor.threshold.value = -14;
+        this.compressor.ratio.value = 10;
+        break;
+      default:
+        this.compressor.threshold.value = 0;
+        this.compressor.ratio.value = 1;
+        break;
+    }
+  }
+
+  async setOutputDevice(deviceId: string): Promise<void> {
+    const el = this.audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+    if (typeof el.setSinkId === 'function') {
+      await el.setSinkId(deviceId);
+    }
+  }
+
   setEqBands(gains: number[], enabled: boolean): void {
-    this.eqBands = gains.slice(0, EQ_FREQUENCIES.length);
-    while (this.eqBands.length < EQ_FREQUENCIES.length) this.eqBands.push(0);
+    this.eqBands = normalizeEqBands(gains);
     this.eqEnabled = enabled;
+    if (enabled) this.ensureAudioGraph();
 
     if (this.ctx && this.filters.length === EQ_FREQUENCIES.length) {
       const now = this.ctx.currentTime;
@@ -255,6 +552,7 @@ class AudioEngine {
         filter.gain.setTargetAtTime(target, now, 0.025);
       });
     }
+    this.applyPreamp();
   }
 
   setCrossfadeSec(sec: number): void {

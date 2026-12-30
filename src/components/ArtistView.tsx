@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
+  Ban,
   Disc3,
   Heart,
   ListPlus,
@@ -37,6 +38,9 @@ export const ArtistView: React.FC = () => {
   const playlists = usePlayerStore((s) => s.playlists);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const openingEntityUri = usePlayerStore((s) => s.openingEntityUri);
+  const blockedArtists = usePlayerStore((s) => s.blockedArtists);
+  const isArtistBlocked = usePlayerStore((s) => s.isArtistBlocked);
+  const toggleBlockArtist = usePlayerStore((s) => s.toggleBlockArtist);
 
   const setActiveView = usePlayerStore((s) => s.setActiveView);
   const playTrack = usePlayerStore((s) => s.playTrack);
@@ -73,6 +77,7 @@ export const ArtistView: React.FC = () => {
     );
   }
 
+  const artistBlocked = Boolean(blockedArtists) && isArtistBlocked(artist.name);
   const avatarUrl = getThumbnailUrl(artist.artwork_url, proxyPort, 'hero');
   const headerUrl = artist.header_url
     ? getThumbnailUrl(artist.header_url, proxyPort, 'hero')
@@ -171,6 +176,18 @@ export const ArtistView: React.FC = () => {
               >
                 <Shuffle className="h-3.5 w-3.5" />
                 Shuffle
+              </button>
+              <button
+                type="button"
+                onClick={() => void toggleBlockArtist(artist.name)}
+                className={`flex items-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold transition-all ${
+                  artistBlocked
+                    ? 'border border-rose-400/50 bg-rose-500/25 text-rose-200 hover:bg-rose-500/35'
+                    : 'glass-pill text-white/75 hover:text-rose-200 hover:border-rose-400/35'
+                }`}
+              >
+                <Ban className="h-3.5 w-3.5" />
+                {artistBlocked ? 'Blocked' : "Don't play this artist"}
               </button>
             </div>
           </div>

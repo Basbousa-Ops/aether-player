@@ -15,8 +15,12 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
+use once_cell::sync::Lazy;
+
 use crate::audio_proxy::ProxyState;
-use crate::db::{AudioMatchRecord, Database};
+use crate::db::{AudioMatchRecord, BlockedArtist, CustomEqPreset, Database};
+
+static SYNC_ALL_INFLIGHT: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
 use crate::discord_rpc::DiscordRpcManager;
 use crate::models::{
     AppInfo, HomeSection, ListeningStats, LoopyConfig, LyricsData, PlayerSyncState, Playlist,
@@ -442,6 +446,10 @@ async fn spotify_disconnect(app_state: State<'_, AppState>) -> Result<(), String
 
 #[tauri::command]
 async fn sync_all_accounts(app: AppHandle, app_state: State<'_, AppState>) -> Result<(), String> {
+    let Ok(_sync_guard) = SYNC_ALL_INFLIGHT.try_lock() else {
+        tracing::debug!("[Sync] sync_all_accounts already in progress; skipping duplicate call");
+        return Ok(());
+    };
     let sp_connected = spotify::spotify_get_status(&app_state.db)
         .map(|s| s.connected)
         .unwrap_or(false);
@@ -626,6 +634,177 @@ async fn set_setting(
         app_state.discord_rpc.update(None, false, 0, false);
     }
     Ok(())
+}
+
+// ─── Blocked Artists, Custom EQ, Local Files & Search History Commands ────────
+
+#[tauri::command]
+async fn get_blocked_artists(
+    app_state: State<'_, AppState>,
+) -> Result<Vec<BlockedArtist>, String> {
+    app_state.db.get_blocked_artists()
+}
+
+#[tauri::command]
+async fn block_artist(
+    app_state: State<'_, AppState>,
+    artist_name: String,
+) -> Result<(), String> {
+    app_state.db.block_artist(&artist_name)
+}
+
+#[tauri::command]
+async fn unblock_artist(
+    app_state: State<'_, AppState>,
+    artist_key: String,
+) -> Result<(), String> {
+    app_state.db.unblock_artist(&artist_key)
+}
+
+#[tauri::command]
+async fn get_custom_eq_presets(
+    app_state: State<'_, AppState>,
+) -> Result<Vec<CustomEqPreset>, String> {
+    app_state.db.get_custom_eq_presets()
+}
+
+#[tauri::command]
+async fn save_custom_eq_preset(
+    app_state: State<'_, AppState>,
+    name: String,
+    gains: Vec<f64>,
+) -> Result<(), String> {
+    app_state.db.save_custom_eq_preset(&name, &gains)
+}
+
+#[tauri::command]
+async fn delete_custom_eq_preset(
+    app_state: State<'_, AppState>,
+    name: String,
+) -> Result<(), String> {
+    app_state.db.delete_custom_eq_preset(&name)
+}
+
+fn is_supported_local_audio(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp3" | "m4a" | "aac" | "flac" | "ogg" | "wav"
+    )
+}
+
+fn scan_local_folders(db: &Database) -> Vec<Track> {
+    let folders = db.get_local_folders().unwrap_or_default();
+    let mut tracks = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for folder in folders {
+        let root = std::path::PathBuf::from(&folder);
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if !path.is_file() || !is_supported_local_audio(&path) {
+                    continue;
+                }
+                let path_str = path.to_string_lossy().to_string();
+                if !seen.insert(path_str.clone()) {
+                    continue;
+                }
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Unknown Track")
+                    .trim();
+                let (artist, title) = if let Some((a, t)) = stem.split_once(" - ") {
+                    (a.trim().to_string(), t.trim().to_string())
+                } else {
+                    ("Local File".to_string(), stem.to_string())
+                };
+                let album = path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Local Files")
+                    .to_string();
+                tracks.push(Track {
+                    id: format!("local:{path_str}"),
+                    source: "local".to_string(),
+                    title,
+                    artist,
+                    album,
+                    album_id: None,
+                    duration_ms: 0,
+                    artwork_url: String::new(),
+                    release_date: None,
+                    added_at: None,
+                    ytm_video_id: None,
+                    spotify_id: None,
+                    is_explicit: false,
+                    play_count_text: None,
+                });
+            }
+        }
+    }
+    tracks.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    tracks
+}
+
+#[tauri::command]
+async fn get_local_folders(app_state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    app_state.db.get_local_folders()
+}
+
+#[tauri::command]
+async fn add_local_folder(
+    app_state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<Track>, String> {
+    app_state.db.add_local_folder(&path)?;
+    Ok(scan_local_folders(&app_state.db))
+}
+
+#[tauri::command]
+async fn remove_local_folder(
+    app_state: State<'_, AppState>,
+    path: String,
+) -> Result<(), String> {
+    app_state.db.remove_local_folder(&path)
+}
+
+#[tauri::command]
+async fn scan_local_files(app_state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    Ok(scan_local_folders(&app_state.db))
+}
+
+#[tauri::command]
+async fn get_search_history(app_state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    app_state.db.get_search_history()
+}
+
+#[tauri::command]
+async fn add_search_history(
+    app_state: State<'_, AppState>,
+    query: String,
+) -> Result<(), String> {
+    app_state.db.add_search_history(&query)
+}
+
+#[tauri::command]
+async fn clear_search_history(app_state: State<'_, AppState>) -> Result<(), String> {
+    app_state.db.clear_search_history()
 }
 
 // ─── On-Demand Miniplayer & Discord RPC Commands ──────────────────────────────
@@ -978,6 +1157,19 @@ pub fn run() {
             get_stats,
             get_setting,
             set_setting,
+            get_blocked_artists,
+            block_artist,
+            unblock_artist,
+            get_custom_eq_presets,
+            save_custom_eq_preset,
+            delete_custom_eq_preset,
+            get_local_folders,
+            add_local_folder,
+            remove_local_folder,
+            scan_local_files,
+            get_search_history,
+            add_search_history,
+            clear_search_history,
             toggle_miniplayer,
             expand_from_miniplayer,
             set_miniplayer_always_on_top,

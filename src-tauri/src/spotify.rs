@@ -1015,7 +1015,30 @@ pub async fn complete_webview_login(
 
 // ─── Personalized Spotify Home Feed & Search (Pathfinder v2) ──────────────────
 
+static HOME_INFLIGHT_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+static HOME_CACHE: Lazy<RwLock<Option<(Vec<HomeSection>, std::time::Instant)>>> =
+    Lazy::new(|| RwLock::new(None));
+
 pub async fn spotify_home(db: &Database, http: &Client) -> Result<Vec<HomeSection>, String> {
+    if let Some((ref cached, ts)) = *HOME_CACHE.read().await {
+        if ts.elapsed() < Duration::from_secs(15) {
+            return Ok(cached.clone());
+        }
+    }
+    let _guard = HOME_INFLIGHT_LOCK.lock().await;
+    if let Some((ref cached, ts)) = *HOME_CACHE.read().await {
+        if ts.elapsed() < Duration::from_secs(15) {
+            return Ok(cached.clone());
+        }
+    }
+    let sections = spotify_home_inner(db, http).await?;
+    if !sections.is_empty() {
+        *HOME_CACHE.write().await = Some((sections.clone(), std::time::Instant::now()));
+    }
+    Ok(sections)
+}
+
+async fn spotify_home_inner(db: &Database, http: &Client) -> Result<Vec<HomeSection>, String> {
     if ensure_valid_access_token(db, http).await.is_err() {
         return Ok(Vec::new());
     }
@@ -2138,7 +2161,43 @@ pub async fn spotify_toggle_like(
 
 // ─── Open / Preview Any Spotify Playlist/Mix/Album/Track (Pathfinder + Embed) ─
 
+static PREVIEW_INFLIGHT_LOCKS: Lazy<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static PREVIEW_CACHE: Lazy<RwLock<HashMap<String, (Playlist, std::time::Instant)>>> =
+    Lazy::new(|| RwLock::new(HashMap::new()));
+
 pub async fn spotify_preview_entity(
+    db: &Database,
+    http: &Client,
+    uri: &str,
+) -> Result<Playlist, String> {
+    let key = uri.trim().to_string();
+    if let Some((cached, ts)) = PREVIEW_CACHE.read().await.get(&key) {
+        if ts.elapsed() < Duration::from_secs(30) {
+            return Ok(cached.clone());
+        }
+    }
+    let lock = {
+        let mut map = PREVIEW_INFLIGHT_LOCKS.lock().await;
+        map.entry(key.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    };
+    let _guard = lock.lock().await;
+    if let Some((cached, ts)) = PREVIEW_CACHE.read().await.get(&key) {
+        if ts.elapsed() < Duration::from_secs(30) {
+            return Ok(cached.clone());
+        }
+    }
+    let pl = spotify_preview_entity_inner(db, http, &key).await?;
+    PREVIEW_CACHE
+        .write()
+        .await
+        .insert(key, (pl.clone(), std::time::Instant::now()));
+    Ok(pl)
+}
+
+async fn spotify_preview_entity_inner(
     db: &Database,
     http: &Client,
     uri: &str,

@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Calendar,
   Check,
+  Clock,
   Disc3,
   Heart,
   Link2,
@@ -12,7 +13,7 @@ import {
   Music,
   Play,
   Search,
-  Sparkles,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -32,15 +33,19 @@ import type {
 
 type SearchTab = 'all' | 'songs' | 'playlists' | 'albums' | 'artists';
 
-const DISCOVER_CHIPS = [
-  'Phonk',
-  'Chill Vibes',
-  'Late Night Drive',
-  'Top Hits',
-  'Arabic Pop',
-  'Workout',
-  'Lo-Fi Beats',
-  'Hip-Hop',
+const BROWSE_CATEGORIES = [
+  { label: 'Pop', query: 'Pop', gradient: 'from-pink-500 via-rose-500 to-fuchsia-600' },
+  { label: 'Hip-Hop', query: 'Hip-Hop', gradient: 'from-amber-500 via-orange-600 to-red-600' },
+  { label: 'Electronic', query: 'Electronic', gradient: 'from-cyan-500 via-blue-600 to-indigo-700' },
+  { label: 'Rock', query: 'Rock', gradient: 'from-red-600 via-rose-700 to-stone-800' },
+  { label: 'Chill', query: 'Chill Vibes', gradient: 'from-teal-500 via-emerald-600 to-cyan-700' },
+  { label: 'Workout', query: 'Workout', gradient: 'from-lime-500 via-emerald-600 to-green-700' },
+  { label: 'R&B', query: 'R&B', gradient: 'from-purple-600 via-violet-700 to-fuchsia-800' },
+  { label: 'Indie', query: 'Indie', gradient: 'from-orange-400 via-amber-500 to-yellow-600' },
+  { label: 'Focus', query: 'Focus Lo-Fi', gradient: 'from-sky-500 via-indigo-600 to-slate-700' },
+  { label: 'Latin', query: 'Latin', gradient: 'from-yellow-500 via-orange-500 to-rose-600' },
+  { label: 'Jazz', query: 'Jazz', gradient: 'from-indigo-600 via-blue-700 to-slate-800' },
+  { label: 'Gaming', query: 'Gaming Phonk', gradient: 'from-violet-600 via-purple-600 to-cyan-600' },
 ];
 
 const EMPTY_RESULTS: SpotifySearchResults = {
@@ -79,6 +84,30 @@ export const SearchView: React.FC = () => {
   const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<string | null>(
     null
   );
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const reqIdRef = useRef(0);
+
+  useEffect(() => {
+    void api
+      .getSearchHistory()
+      .then((hist) => setRecentSearches(hist))
+      .catch(() => {});
+  }, []);
+
+  const recordHistory = (q: string) => {
+    const trimmed = q.trim();
+    if (!trimmed) return;
+    setRecentSearches((prev) => [
+      trimmed,
+      ...prev.filter((item) => item.toLowerCase() !== trimmed.toLowerCase()),
+    ].slice(0, 15));
+    void api.addSearchHistory(trimmed).catch(() => {});
+  };
+
+  const handleClearHistory = () => {
+    setRecentSearches([]);
+    void api.clearSearchHistory().catch(() => {});
+  };
 
   useEffect(() => {
     if (storeSearchQuery && storeSearchQuery !== query) {
@@ -92,34 +121,36 @@ export const SearchView: React.FC = () => {
     const trimmed = query.trim();
     if (!trimmed || detectedUrl) {
       if (!trimmed) {
+        reqIdRef.current += 1;
         setResults(EMPTY_RESULTS);
         setSearched(false);
+        setLoading(false);
       }
       return;
     }
 
-    let cancelled = false;
+    const reqId = ++reqIdRef.current;
     const timer = window.setTimeout(async () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
         const res = await api.spotifySearchAll(trimmed, tab);
-        if (!cancelled) {
+        if (reqId === reqIdRef.current) {
           setResults(res);
           setSearched(true);
+          recordHistory(trimmed);
         }
       } catch {
-        if (!cancelled) {
+        if (reqId === reqIdRef.current) {
           setResults(EMPTY_RESULTS);
           setSearched(true);
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (reqId === reqIdRef.current) setLoading(false);
       }
-    }, 260);
+    }, 300);
 
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
     };
   }, [query, tab, detectedUrl]);
@@ -138,13 +169,17 @@ export const SearchView: React.FC = () => {
       return;
     }
     if (!isTauriEnv()) return;
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     try {
       const res = await api.spotifySearchAll(trimmed, tab);
-      setResults(res);
-      setSearched(true);
+      if (reqId === reqIdRef.current) {
+        setResults(res);
+        setSearched(true);
+        recordHistory(trimmed);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) setLoading(false);
     }
   };
 
@@ -771,31 +806,67 @@ export const SearchView: React.FC = () => {
           No {tab === 'all' ? 'results' : tab} found for “{query}”.
         </div>
       ) : (
-        <div className="glass-panel rounded-3xl py-14 px-6 text-center space-y-5">
-          <div className="space-y-2">
-            <Sparkles className="mx-auto h-9 w-9 text-[var(--aether-secondary)]/70" />
-            <div className="text-base font-bold text-white/90">
-              Search All of Spotify
+        <div className="space-y-6">
+          {/* Recent Searches */}
+          {recentSearches.length > 0 && (
+            <section className="glass-panel rounded-3xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-[var(--aether-secondary)]" />
+                  <h2 className="text-sm font-bold text-white">Recent Searches</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClearHistory}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-white/50 hover:bg-white/10 hover:text-rose-300 transition-colors"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Clear
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {recentSearches.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => {
+                      setQuery(item);
+                      setStoreSearchQuery(item);
+                    }}
+                    className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/80 hover:text-white hover:bg-white/15 transition-all"
+                  >
+                    <Search className="h-3 w-3 text-white/45" />
+                    {item}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* 12 Colorful Browse Categories */}
+          <section className="space-y-3.5">
+            <h2 className="text-xl font-bold tracking-tight text-white px-0.5">
+              Browse Categories
+            </h2>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
+              {BROWSE_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.label}
+                  type="button"
+                  onClick={() => {
+                    setQuery(cat.query);
+                    setStoreSearchQuery(cat.query);
+                  }}
+                  className={`group relative h-28 overflow-hidden rounded-2xl bg-gradient-to-br ${cat.gradient} p-4 text-left shadow-lg border border-white/15 transition-transform duration-200 hover:-translate-y-1 hover:shadow-xl`}
+                >
+                  <div className="relative z-10 text-lg font-extrabold tracking-tight text-white drop-shadow">
+                    {cat.label}
+                  </div>
+                  <Music className="pointer-events-none absolute -bottom-2 -right-2 h-16 w-16 rotate-12 text-white/20 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-6" />
+                </button>
+              ))}
             </div>
-            <p className="text-xs text-white/50 max-w-md mx-auto">
-              Find songs, Spotify playlists, albums, and artists — click any playlist or album to play it or save it to your Library, or paste any Spotify URL above.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2 max-w-xl mx-auto">
-            {DISCOVER_CHIPS.map((chip) => (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => {
-                  setQuery(chip);
-                  setStoreSearchQuery(chip);
-                }}
-                className="glass-pill rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/75 hover:text-white hover:bg-white/15 transition-all"
-              >
-                {chip}
-              </button>
-            ))}
-          </div>
+          </section>
         </div>
       )}
     </div>

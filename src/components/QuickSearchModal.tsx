@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Calendar,
@@ -60,6 +60,7 @@ export const QuickSearchModal: React.FC = () => {
   const [liveArtists, setLiveArtists] = useState<SpotifySearchEntity[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
     if (!open) {
@@ -72,11 +73,12 @@ export const QuickSearchModal: React.FC = () => {
     }
   }, [open]);
 
-  // Debounced Spotify Pathfinder search (tracks + playlists + albums + artists)
+  // Debounced Spotify Pathfinder search (300ms + monotonic request-ID guard)
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
     if (trimmed.length < 2) {
+      reqIdRef.current += 1;
       setLiveTracks([]);
       setLivePlaylists([]);
       setLiveAlbums([]);
@@ -85,32 +87,31 @@ export const QuickSearchModal: React.FC = () => {
       return;
     }
 
-    let cancelled = false;
+    const reqId = ++reqIdRef.current;
     const timer = window.setTimeout(async () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
         const res = await api.spotifySearchAll(trimmed, 'all');
-        if (!cancelled) {
+        if (reqId === reqIdRef.current) {
           setLiveTracks(res.tracks.slice(0, 5));
           setLivePlaylists(res.playlists.slice(0, 3));
           setLiveAlbums(res.albums.slice(0, 2));
           setLiveArtists(res.artists.slice(0, 2));
         }
       } catch {
-        if (!cancelled) {
+        if (reqId === reqIdRef.current) {
           setLiveTracks([]);
           setLivePlaylists([]);
           setLiveAlbums([]);
           setLiveArtists([]);
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (reqId === reqIdRef.current) setLoading(false);
       }
-    }, 260);
+    }, 300);
 
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
     };
   }, [query, open]);

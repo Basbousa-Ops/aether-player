@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AppInfo,
+  BlockedArtist,
+  CustomEqPreset,
   FeedSourceFilter,
   HomeSection,
   ListeningStats,
@@ -18,6 +20,30 @@ import type {
 
 export const isTauriEnv = (): boolean =>
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+const LS_BLOCKED_ARTISTS = 'aether_blocked_artists_v1';
+const LS_CUSTOM_EQ_PRESETS = 'aether_custom_eq_presets_v1';
+const LS_LOCAL_FOLDERS = 'aether_local_folders_v1';
+const LS_LOCAL_TRACKS = 'aether_local_tracks_v1';
+const LS_SEARCH_HISTORY = 'aether_search_history_v1';
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore
+  }
+}
 
 export const api = {
   getAppInfo: () => invoke<AppInfo>('get_app_info'),
@@ -125,4 +151,196 @@ export const api = {
     invoke<void>('update_discord_rpc', { track, isPlaying, positionMs }),
   setTaskbarPlaying: (isPlaying: boolean) =>
     invoke<void>('set_taskbar_playing', { isPlaying }),
+
+  // Blocked Artists (with localStorage fallback for pre-built binary)
+  getBlockedArtists: async (): Promise<BlockedArtist[]> => {
+    if (isTauriEnv()) {
+      try {
+        return await invoke<BlockedArtist[]>('get_blocked_artists');
+      } catch {
+        // fallback below
+      }
+    }
+    return readJson<BlockedArtist[]>(LS_BLOCKED_ARTISTS, []);
+  },
+  blockArtist: async (artistName: string): Promise<void> => {
+    const trimmed = artistName.trim();
+    if (!trimmed) return;
+    if (isTauriEnv()) {
+      try {
+        await invoke<void>('block_artist', { artistName: trimmed });
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    const key = trimmed.toLowerCase();
+    const list = readJson<BlockedArtist[]>(LS_BLOCKED_ARTISTS, []);
+    if (!list.some((a) => a.artist_key === key)) {
+      writeJson(LS_BLOCKED_ARTISTS, [
+        { artist_key: key, artist_name: trimmed, created_at: new Date().toISOString() },
+        ...list,
+      ]);
+    }
+  },
+  unblockArtist: async (artistKey: string): Promise<void> => {
+    const key = artistKey.trim().toLowerCase();
+    if (isTauriEnv()) {
+      try {
+        await invoke<void>('unblock_artist', { artistKey: key });
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    const list = readJson<BlockedArtist[]>(LS_BLOCKED_ARTISTS, []);
+    writeJson(
+      LS_BLOCKED_ARTISTS,
+      list.filter((a) => a.artist_key !== key)
+    );
+  },
+
+  // Custom EQ Presets (with localStorage fallback)
+  getCustomEqPresets: async (): Promise<CustomEqPreset[]> => {
+    if (isTauriEnv()) {
+      try {
+        return await invoke<CustomEqPreset[]>('get_custom_eq_presets');
+      } catch {
+        // fallback below
+      }
+    }
+    return readJson<CustomEqPreset[]>(LS_CUSTOM_EQ_PRESETS, []);
+  },
+  saveCustomEqPreset: async (name: string, gains: number[]): Promise<void> => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    if (isTauriEnv()) {
+      try {
+        await invoke<void>('save_custom_eq_preset', { name: trimmed, gains });
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    const list = readJson<CustomEqPreset[]>(LS_CUSTOM_EQ_PRESETS, []);
+    const next: CustomEqPreset = {
+      name: trimmed,
+      gains: [...gains],
+      updated_at: new Date().toISOString(),
+    };
+    const filtered = list.filter((p) => p.name.toLowerCase() !== trimmed.toLowerCase());
+    writeJson(LS_CUSTOM_EQ_PRESETS, [next, ...filtered]);
+  },
+  deleteCustomEqPreset: async (name: string): Promise<void> => {
+    const trimmed = name.trim();
+    if (isTauriEnv()) {
+      try {
+        await invoke<void>('delete_custom_eq_preset', { name: trimmed });
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    const list = readJson<CustomEqPreset[]>(LS_CUSTOM_EQ_PRESETS, []);
+    writeJson(
+      LS_CUSTOM_EQ_PRESETS,
+      list.filter((p) => p.name !== trimmed)
+    );
+  },
+
+  // Local Folders & Files (with localStorage fallback)
+  getLocalFolders: async (): Promise<string[]> => {
+    if (isTauriEnv()) {
+      try {
+        return await invoke<string[]>('get_local_folders');
+      } catch {
+        // fallback below
+      }
+    }
+    return readJson<string[]>(LS_LOCAL_FOLDERS, []);
+  },
+  addLocalFolder: async (path: string): Promise<Track[]> => {
+    const trimmed = path.trim();
+    if (!trimmed) return [];
+    if (isTauriEnv()) {
+      try {
+        const tracks = await invoke<Track[]>('add_local_folder', { path: trimmed });
+        writeJson(LS_LOCAL_TRACKS, tracks);
+        return tracks;
+      } catch {
+        // fallback below
+      }
+    }
+    const folders = readJson<string[]>(LS_LOCAL_FOLDERS, []);
+    if (!folders.includes(trimmed)) {
+      writeJson(LS_LOCAL_FOLDERS, [...folders, trimmed]);
+    }
+    return readJson<Track[]>(LS_LOCAL_TRACKS, []);
+  },
+  removeLocalFolder: async (path: string): Promise<void> => {
+    const trimmed = path.trim();
+    if (isTauriEnv()) {
+      try {
+        await invoke<void>('remove_local_folder', { path: trimmed });
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    const folders = readJson<string[]>(LS_LOCAL_FOLDERS, []);
+    writeJson(
+      LS_LOCAL_FOLDERS,
+      folders.filter((f) => f !== trimmed)
+    );
+  },
+  scanLocalFiles: async (): Promise<Track[]> => {
+    if (isTauriEnv()) {
+      try {
+        const tracks = await invoke<Track[]>('scan_local_files');
+        writeJson(LS_LOCAL_TRACKS, tracks);
+        return tracks;
+      } catch {
+        // fallback below
+      }
+    }
+    return readJson<Track[]>(LS_LOCAL_TRACKS, []);
+  },
+
+  // Search History (with localStorage fallback)
+  getSearchHistory: async (): Promise<string[]> => {
+    if (isTauriEnv()) {
+      try {
+        return await invoke<string[]>('get_search_history');
+      } catch {
+        // fallback below
+      }
+    }
+    return readJson<string[]>(LS_SEARCH_HISTORY, []);
+  },
+  addSearchHistory: async (query: string): Promise<void> => {
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    if (isTauriEnv()) {
+      try {
+        await invoke<void>('add_search_history', { query: trimmed });
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    const list = readJson<string[]>(LS_SEARCH_HISTORY, []);
+    const next = [trimmed, ...list.filter((q) => q.toLowerCase() !== trimmed.toLowerCase())].slice(0, 15);
+    writeJson(LS_SEARCH_HISTORY, next);
+  },
+  clearSearchHistory: async (): Promise<void> => {
+    if (isTauriEnv()) {
+      try {
+        await invoke<void>('clear_search_history');
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    writeJson(LS_SEARCH_HISTORY, []);
+  },
 };

@@ -4,9 +4,20 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, isTauriEnv } from '../lib/tauri';
 import { audioEngine, EQ_PRESETS } from '../lib/audioEngine';
 import { extractColorsFromImage } from '../lib/format';
+import {
+  applyGlassPrefsToDom,
+  DEFAULT_GLASS_PREFS,
+  loadGlassPrefs,
+  normalizeGlassPrefs,
+  saveAndApplyGlassPrefs,
+  type GlassPrefs,
+} from '../lib/themes';
 import type {
   AppInfo,
+  AudioFxMode,
+  BlockedArtist,
   CinemaStyle,
+  CustomEqPreset,
   FeedSourceFilter,
   HomeSection,
   InterfaceTheme,
@@ -18,6 +29,7 @@ import type {
   RepeatMode,
   SpotifyArtistDetail,
   SpotifyAuthStatus,
+  StreamResolution,
   Track,
   YtmAuthStatus,
 } from '../types/aether';
@@ -27,10 +39,20 @@ export type ActiveView =
   | 'search'
   | 'lyrics'
   | 'library'
+  | 'liked'
+  | 'local'
   | 'playlist'
   | 'artist'
+  | 'recents'
+  | 'themes'
   | 'stats'
   | 'settings';
+
+export interface NavEntry {
+  view: ActiveView;
+  playlistId?: string | null;
+  artistUri?: string | null;
+}
 
 export type ToastType = 'info' | 'success' | 'error';
 
@@ -69,9 +91,24 @@ interface PlayerStoreState {
   quickSearchOpen: boolean;
   swapSourceTrack: Track | null;
   interfaceTheme: InterfaceTheme;
+  glassPrefs: GlassPrefs;
+  navHistory: NavEntry[];
+  navIndex: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
   eqEnabled: boolean;
+  eqMode: 'basic' | 'pro';
+  autoPreamp: boolean;
+  audioFx: AudioFxMode;
+  auto8dSpeed: boolean;
   eqPreset: string;
   eqBands: number[];
+  customEqPresets: CustomEqPreset[];
+  lastStreamResolution: StreamResolution | null;
+  blockedArtists: BlockedArtist[];
+  localFolders: string[];
+  localTracks: Track[];
+  localFilesLoading: boolean;
   crossfadeSec: number;
   sleepTimerEndsAt: number | null;
   playlists: Playlist[];
@@ -157,6 +194,8 @@ interface PlayerStoreState {
 
   setActiveView: (view: ActiveView) => void;
   openPlaylist: (playlistId: string) => void;
+  goBack: () => void;
+  goForward: () => void;
   setCinemaOpen: (open: boolean) => void;
   setCinemaStyle: (style: CinemaStyle) => void;
   setEqOpen: (open: boolean) => void;
@@ -166,9 +205,23 @@ interface PlayerStoreState {
 
   setInterfaceTheme: (theme: InterfaceTheme) => void;
   toggleInterfaceTheme: () => void;
+  updateGlassPrefs: (patch: Partial<GlassPrefs>) => void;
+  resetGlassPrefs: () => void;
   setEqEnabled: (enabled: boolean) => void;
+  setEqMode: (mode: 'basic' | 'pro') => void;
+  setAutoPreamp: (enabled: boolean) => void;
+  setAudioFx: (fx: AudioFxMode) => void;
+  setAuto8dSpeed: (enabled: boolean) => void;
   setEqBand: (index: number, gain: number) => void;
   applyEqPreset: (presetName: string) => void;
+  saveCustomEqPreset: (name: string) => Promise<void>;
+  deleteCustomEqPreset: (name: string) => Promise<void>;
+  applyCustomEqPreset: (preset: CustomEqPreset) => void;
+  isArtistBlocked: (artistName: string) => boolean;
+  toggleBlockArtist: (artistName: string) => Promise<void>;
+  refreshLocalFiles: () => Promise<void>;
+  addLocalFolder: (path: string) => Promise<void>;
+  removeLocalFolder: (path: string) => Promise<void>;
   setCrossfadeSec: (sec: number) => void;
   setSleepTimer: (minutes: number | null) => void;
   setDiscordRpcEnabled: (enabled: boolean) => void;
@@ -180,7 +233,43 @@ interface PlayerStoreState {
 
 let playRequestId = 0;
 let homeRequestId = 0;
+let inFlightHomePromise: Promise<void> | null = null;
+const inFlightPreviewPromises = new Map<string, Promise<Playlist | null>>();
+let inFlightSyncPromise: Promise<void> | null = null;
 let lastBroadcastAt = 0;
+
+function normalizeArtistKey(artistName: string): string {
+  return artistName.split(',')[0].trim().toLowerCase();
+}
+
+function pushNavHistory(
+  state: Pick<PlayerStoreState, 'navHistory' | 'navIndex'>,
+  entry: NavEntry
+): { navHistory: NavEntry[]; navIndex: number; canGoBack: boolean; canGoForward: boolean } {
+  const current = state.navHistory[state.navIndex];
+  if (
+    current &&
+    current.view === entry.view &&
+    (current.playlistId ?? null) === (entry.playlistId ?? null) &&
+    (current.artistUri ?? null) === (entry.artistUri ?? null)
+  ) {
+    return {
+      navHistory: state.navHistory,
+      navIndex: state.navIndex,
+      canGoBack: state.navIndex > 0,
+      canGoForward: state.navIndex < state.navHistory.length - 1,
+    };
+  }
+  const truncated = state.navHistory.slice(0, state.navIndex + 1);
+  const nextHistory = [...truncated, entry].slice(-50);
+  const nextIndex = nextHistory.length - 1;
+  return {
+    navHistory: nextHistory,
+    navIndex: nextIndex,
+    canGoBack: nextIndex > 0,
+    canGoForward: false,
+  };
+}
 let toastTimer: number | null = null;
 let sleepInterval: number | null = null;
 let unlistenMiniplayer: (() => void) | null = null;
@@ -295,9 +384,24 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   quickSearchOpen: false,
   swapSourceTrack: null,
   interfaceTheme: 'liquid-glass',
+  glassPrefs: loadGlassPrefs(),
+  navHistory: [{ view: 'home' }],
+  navIndex: 0,
+  canGoBack: false,
+  canGoForward: false,
   eqEnabled: false,
+  eqMode: 'pro',
+  autoPreamp: false,
+  audioFx: 'none',
+  auto8dSpeed: false,
   eqPreset: 'Flat',
   eqBands: [...EQ_PRESETS.Flat],
+  customEqPresets: [],
+  lastStreamResolution: null,
+  blockedArtists: [],
+  localFolders: [],
+  localTracks: [],
+  localFilesLoading: false,
   crossfadeSec: 0,
   sleepTimerEndsAt: null,
   playlists: [],
@@ -325,6 +429,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({ initialized: true });
     applyAccentCssVars(get().accentColor, get().secondaryColor);
     applyThemeAttribute(get().interfaceTheme);
+    applyGlassPrefsToDom(get().glassPrefs);
 
     audioEngine.setCallbacks({
       onTimeUpdate: (posMs, durMs) => {
@@ -421,6 +526,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         }
 
         if (isTyping) return;
+
+        if (e.altKey && e.key === 'ArrowLeft') {
+          e.preventDefault();
+          get().goBack();
+          return;
+        }
+        if (e.altKey && e.key === 'ArrowRight') {
+          e.preventDefault();
+          get().goForward();
+          return;
+        }
 
         if (e.code === 'Space') {
           e.preventDefault();
@@ -579,6 +695,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         set({ interfaceTheme: 'liquid-glass' });
         applyThemeAttribute('liquid-glass');
       }),
+      api.getSetting('overglow_glass_prefs').then((raw) => {
+        if (!raw) return;
+        try {
+          const parsed = JSON.parse(raw) as Partial<GlassPrefs>;
+          const normalized = normalizeGlassPrefs(parsed);
+          set({ glassPrefs: normalized });
+          saveAndApplyGlassPrefs(normalized);
+        } catch {
+          // ignore
+        }
+      }),
+      api.getBlockedArtists().then((blockedArtists) => set({ blockedArtists })),
+      api.getCustomEqPresets().then((customEqPresets) => set({ customEqPresets })),
+      api.getLocalFolders().then((localFolders) => set({ localFolders })),
+      api.scanLocalFiles().then((localTracks) => set({ localTracks })),
       api.getSetting('eq').then((raw) => {
         if (!raw) return;
         try {
@@ -588,7 +719,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             bands?: number[];
           };
           const bands =
-            Array.isArray(parsed.bands) && parsed.bands.length === 10
+            Array.isArray(parsed.bands) && (parsed.bands.length === 10 || parsed.bands.length === 12)
               ? parsed.bands
               : [...EQ_PRESETS.Flat];
           const enabled = Boolean(parsed.enabled);
@@ -646,25 +777,33 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   setSearchQuery: (q) => set({ searchQuery: q }),
 
   navigateToSearch: (q) => {
-    set({
+    set((st) => ({
       searchQuery: q.trim(),
       activeView: 'search',
       quickSearchOpen: false,
-    });
+      ...pushNavHistory(st, { view: 'search' }),
+    }));
   },
 
   refreshHome: async (_sourceOverride) => {
     if (!isTauriEnv()) return;
+    if (inFlightHomePromise) return inFlightHomePromise;
     const reqId = ++homeRequestId;
     set({ homeLoading: true });
-    try {
-      const homeSections = await api.unifiedHome('spotify');
-      if (reqId !== homeRequestId) return;
-      set({ homeSections, homeLoading: false });
-    } catch {
-      if (reqId !== homeRequestId) return;
-      set({ homeLoading: false });
-    }
+    const task = (async () => {
+      try {
+        const homeSections = await api.unifiedHome('spotify');
+        if (reqId !== homeRequestId) return;
+        set({ homeSections, homeLoading: false });
+      } catch {
+        if (reqId !== homeRequestId) return;
+        set({ homeLoading: false });
+      } finally {
+        inFlightHomePromise = null;
+      }
+    })();
+    inFlightHomePromise = task;
+    return task;
   },
 
   refreshLibrary: async () => {
@@ -782,29 +921,35 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   syncAllAccounts: async (silent = false) => {
-    if (!isTauriEnv() || get().isSyncingAccounts) return;
+    if (!isTauriEnv()) return;
+    if (inFlightSyncPromise) return inFlightSyncPromise;
     set({ isSyncingAccounts: true });
-    try {
-      await api.syncAllAccounts();
-      await Promise.allSettled([
-        get().refreshSpotifyStatus(),
-        get().refreshYtmStatus(),
-        get().refreshLibrary(),
-        get().refreshHome(),
-      ]);
-      if (!silent) {
-        get().showToast('Synced your Liked Songs, Playlists & Home feed!', 'success');
+    const task = (async () => {
+      try {
+        await api.syncAllAccounts();
+        await Promise.allSettled([
+          get().refreshSpotifyStatus(),
+          get().refreshYtmStatus(),
+          get().refreshLibrary(),
+          get().refreshHome(),
+        ]);
+        if (!silent) {
+          get().showToast('Synced your Liked Songs, Playlists & Home feed!', 'success');
+        }
+      } catch (err) {
+        if (!silent) {
+          get().showToast(
+            `Sync failed: ${err instanceof Error ? err.message : String(err)}`,
+            'error'
+          );
+        }
+      } finally {
+        set({ isSyncingAccounts: false });
+        inFlightSyncPromise = null;
       }
-    } catch (err) {
-      if (!silent) {
-        get().showToast(
-          `Sync failed: ${err instanceof Error ? err.message : String(err)}`,
-          'error'
-        );
-      }
-    } finally {
-      set({ isSyncingAccounts: false });
-    }
+    })();
+    inFlightSyncPromise = task;
+    return task;
   },
 
   openSpotifyEntity: async (uri) => {
@@ -825,41 +970,53 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // If already in user's library, open it right away while refreshing tracks cleanly if needed
     const existing = get().playlists.find((p) => p.id === uri);
     if (existing && existing.tracks.length > 0) {
-      set({
+      set((st) => ({
         previewPlaylist: null,
         activeView: 'playlist',
         selectedPlaylistId: existing.id,
-      });
+        ...pushNavHistory(st, { view: 'playlist', playlistId: existing.id }),
+      }));
       return existing;
     }
 
+    const inflight = inFlightPreviewPromises.get(uri);
+    if (inflight) return inflight;
+
     set({ openingEntityUri: uri });
-    try {
-      const pl = await api.spotifyPreviewEntity(uri);
-      set({
-        openingEntityUri: null,
-        previewPlaylist: pl,
-        activeView: 'playlist',
-        selectedPlaylistId: pl.id,
-      });
-      return pl;
-    } catch (err) {
-      set({ openingEntityUri: null });
-      get().showToast(
-        `Could not open Spotify item: ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
-      return null;
-    }
+    const task = (async () => {
+      try {
+        const pl = await api.spotifyPreviewEntity(uri);
+        set((st) => ({
+          openingEntityUri: null,
+          previewPlaylist: pl,
+          activeView: 'playlist',
+          selectedPlaylistId: pl.id,
+          ...pushNavHistory(st, { view: 'playlist', playlistId: pl.id }),
+        }));
+        return pl;
+      } catch (err) {
+        set({ openingEntityUri: null });
+        get().showToast(
+          `Could not open Spotify item: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+        return null;
+      } finally {
+        inFlightPreviewPromises.delete(uri);
+      }
+    })();
+    inFlightPreviewPromises.set(uri, task);
+    return task;
   },
 
   openSpotifyArtist: async (uri) => {
     if (!isTauriEnv() || !uri) return null;
-    set({
+    set((st) => ({
       openingEntityUri: uri,
       artistLoading: true,
       activeView: 'artist',
-    });
+      ...pushNavHistory(st, { view: 'artist', artistUri: uri }),
+    }));
     try {
       const detail = await api.spotifyGetArtist(uri);
       set({
@@ -1074,6 +1231,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
       set((st) => ({
         durationMs: resolvedDuration,
+        lastStreamResolution: resolution,
         currentTrack:
           st.currentTrack && st.currentTrack.id === track.id
             ? {
@@ -1171,30 +1329,44 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   nextTrack: async () => {
-    const { queue, queueIndex, shuffle, repeatMode } = get();
+    const { queue, queueIndex, shuffle, repeatMode, isArtistBlocked } = get();
     if (queue.length === 0) return;
 
     if (shuffle && queue.length > 1) {
-      let randIdx = queueIndex;
-      let attempts = 0;
-      while (randIdx === queueIndex && attempts < 8) {
-        randIdx = Math.floor(Math.random() * queue.length);
-        attempts++;
+      const eligible: number[] = [];
+      for (let i = 0; i < queue.length; i++) {
+        if (i !== queueIndex && !isArtistBlocked(queue[i].artist)) {
+          eligible.push(i);
+        }
       }
-      await get().playTrack(queue[randIdx], queue, randIdx);
-      return;
+      if (eligible.length > 0) {
+        const randIdx = eligible[Math.floor(Math.random() * eligible.length)];
+        await get().playTrack(queue[randIdx], queue, randIdx);
+        return;
+      }
     }
 
-    const nextIdx = queueIndex + 1;
-    if (nextIdx < queue.length) {
-      await get().playTrack(queue[nextIdx], queue, nextIdx);
-    } else if (repeatMode === 'all') {
-      await get().playTrack(queue[0], queue, 0);
-    } else {
-      audioEngine.pause();
-      set({ isPlaying: false });
-      broadcastState(get(), true);
+    for (let step = 1; step <= queue.length; step++) {
+      const candidateIdx = queueIndex + step;
+      if (candidateIdx < queue.length) {
+        if (!isArtistBlocked(queue[candidateIdx].artist)) {
+          await get().playTrack(queue[candidateIdx], queue, candidateIdx);
+          return;
+        }
+      } else if (repeatMode === 'all') {
+        const wrappedIdx = candidateIdx % queue.length;
+        if (!isArtistBlocked(queue[wrappedIdx].artist)) {
+          await get().playTrack(queue[wrappedIdx], queue, wrappedIdx);
+          return;
+        }
+      } else {
+        break;
+      }
     }
+
+    audioEngine.pause();
+    set({ isPlaying: false });
+    broadcastState(get(), true);
   },
 
   prevTrack: async () => {
@@ -1422,6 +1594,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         await audioEngine.loadUrl(res.proxy_url, wasPlaying, resumeSec);
         set({
           isLoadingStream: false,
+          lastStreamResolution: res,
           durationMs: res.duration_ms > 0 ? res.duration_ms : get().durationMs,
         });
         broadcastState(get(), true);
@@ -1567,10 +1740,47 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
   },
 
-  setActiveView: (view) => set({ activeView: view }),
+  setActiveView: (view) =>
+    set((st) => ({
+      activeView: view,
+      ...pushNavHistory(st, { view }),
+    })),
 
   openPlaylist: (playlistId) =>
-    set({ activeView: 'playlist', selectedPlaylistId: playlistId, previewPlaylist: null }),
+    set((st) => ({
+      activeView: 'playlist',
+      selectedPlaylistId: playlistId,
+      previewPlaylist: null,
+      ...pushNavHistory(st, { view: 'playlist', playlistId }),
+    })),
+
+  goBack: () => {
+    const { navHistory, navIndex } = get();
+    if (navIndex <= 0) return;
+    const nextIdx = navIndex - 1;
+    const entry = navHistory[nextIdx];
+    set({
+      navIndex: nextIdx,
+      canGoBack: nextIdx > 0,
+      canGoForward: nextIdx < navHistory.length - 1,
+      activeView: entry.view,
+      selectedPlaylistId: entry.playlistId ?? null,
+    });
+  },
+
+  goForward: () => {
+    const { navHistory, navIndex } = get();
+    if (navIndex >= navHistory.length - 1) return;
+    const nextIdx = navIndex + 1;
+    const entry = navHistory[nextIdx];
+    set({
+      navIndex: nextIdx,
+      canGoBack: nextIdx > 0,
+      canGoForward: nextIdx < navHistory.length - 1,
+      activeView: entry.view,
+      selectedPlaylistId: entry.playlistId ?? null,
+    });
+  },
 
   setCinemaOpen: (open) => set({ cinemaOpen: open }),
   setCinemaStyle: (style) => set({ cinemaStyle: style }),
@@ -1589,11 +1799,133 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     applyThemeAttribute('liquid-glass');
   },
 
+  updateGlassPrefs: (patch) => {
+    const next = normalizeGlassPrefs({ ...get().glassPrefs, ...patch });
+    set({ glassPrefs: next });
+    saveAndApplyGlassPrefs(next);
+    if (isTauriEnv()) {
+      void api.setSetting('overglow_glass_prefs', JSON.stringify(next)).catch(() => {});
+    }
+  },
+
+  resetGlassPrefs: () => {
+    const def = { ...DEFAULT_GLASS_PREFS };
+    set({ glassPrefs: def });
+    saveAndApplyGlassPrefs(def);
+    if (isTauriEnv()) {
+      void api.setSetting('overglow_glass_prefs', JSON.stringify(def)).catch(() => {});
+    }
+  },
+
   setEqEnabled: (enabled) => {
     const { eqBands, eqPreset } = get();
     set({ eqEnabled: enabled });
     audioEngine.setEqBands(eqBands, enabled);
     persistEq(enabled, eqPreset, eqBands);
+  },
+
+  setEqMode: (mode) => {
+    set({ eqMode: mode });
+  },
+
+  setAutoPreamp: (enabled) => {
+    set({ autoPreamp: enabled });
+    (audioEngine as unknown as { setAutoPreamp?: (v: boolean) => void }).setAutoPreamp?.(enabled);
+  },
+
+  setAudioFx: (fx) => {
+    set({ audioFx: fx });
+    (audioEngine as unknown as { setFxMode?: (v: AudioFxMode) => void }).setFxMode?.(fx);
+  },
+
+  setAuto8dSpeed: (enabled) => {
+    set({ auto8dSpeed: enabled });
+    (audioEngine as unknown as { setAuto8dSpeed?: (v: boolean) => void }).setAuto8dSpeed?.(enabled);
+  },
+
+  saveCustomEqPreset: async (name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const gains = [...get().eqBands];
+    await api.saveCustomEqPreset(trimmed, gains);
+    const customEqPresets = await api.getCustomEqPresets();
+    set({ customEqPresets, eqPreset: trimmed });
+    get().showToast(`Saved EQ preset "${trimmed}"`, 'success');
+  },
+
+  deleteCustomEqPreset: async (name) => {
+    await api.deleteCustomEqPreset(name);
+    const customEqPresets = await api.getCustomEqPresets();
+    set({ customEqPresets });
+    get().showToast(`Deleted EQ preset "${name}"`, 'info');
+  },
+
+  applyCustomEqPreset: (preset) => {
+    const bands = [...preset.gains];
+    set({ eqBands: bands, eqPreset: preset.name, eqEnabled: true });
+    audioEngine.setEqBands(bands, true);
+    persistEq(true, preset.name, bands);
+  },
+
+  isArtistBlocked: (artistName) => {
+    if (!artistName) return false;
+    const key = normalizeArtistKey(artistName);
+    return get().blockedArtists.some((a) => a.artist_key === key);
+  },
+
+  toggleBlockArtist: async (artistName) => {
+    const trimmed = artistName.trim();
+    if (!trimmed) return;
+    const key = normalizeArtistKey(trimmed);
+    const already = get().blockedArtists.some((a) => a.artist_key === key);
+    if (already) {
+      await api.unblockArtist(key);
+      const blockedArtists = await api.getBlockedArtists();
+      set({ blockedArtists });
+      get().showToast(`Unblocked ${trimmed}`, 'info');
+    } else {
+      await api.blockArtist(trimmed);
+      const blockedArtists = await api.getBlockedArtists();
+      set({ blockedArtists });
+      get().showToast(`Won't play ${trimmed}`, 'info');
+    }
+  },
+
+  refreshLocalFiles: async () => {
+    set({ localFilesLoading: true });
+    try {
+      const [localFolders, localTracks] = await Promise.all([
+        api.getLocalFolders(),
+        api.scanLocalFiles(),
+      ]);
+      set({ localFolders, localTracks, localFilesLoading: false });
+    } catch {
+      set({ localFilesLoading: false });
+    }
+  },
+
+  addLocalFolder: async (path) => {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    set({ localFilesLoading: true });
+    try {
+      const tracks = await api.addLocalFolder(trimmed);
+      const localFolders = await api.getLocalFolders();
+      set({ localFolders, localTracks: tracks, localFilesLoading: false });
+      get().showToast(`Added local folder (${tracks.length} tracks)`, 'success');
+    } catch (err) {
+      set({ localFilesLoading: false });
+      get().showToast(
+        `Could not add folder: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  },
+
+  removeLocalFolder: async (path) => {
+    await api.removeLocalFolder(path);
+    await get().refreshLocalFiles();
+    get().showToast('Removed local folder', 'info');
   },
 
   setEqBand: (index, gain) => {

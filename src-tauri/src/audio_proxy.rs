@@ -28,8 +28,11 @@ const VISITOR_TTL: Duration = Duration::from_secs(7200); // 2 hours
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const VISIONOS_UA: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const ANDROID_VR_UA: &str =
+    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 const IOS_USER_AGENT: &str =
     "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const MIN_ACCEPTABLE_SCORE: f64 = 35.0;
 
 static VIDEO_ID_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#""videoId"\s*:\s*"([A-Za-z0-9_-]{11})""#).expect("valid videoId regex")
@@ -503,6 +506,203 @@ impl ProxyState {
         })
     }
 
+    /// Native Rust InnerTube ANDROID_VR 1.65.10 `/player` fallback (bypasses VISIONOS 403 / LOGIN_REQUIRED).
+    async fn resolve_via_innertube_android_vr(&self, video_id: &str) -> Result<CachedStream, String> {
+        let started = Instant::now();
+        let visitor = self.get_visitor_data().await;
+
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "ANDROID_VR",
+                    "clientVersion": "1.65.10",
+                    "deviceMake": "Oculus",
+                    "deviceModel": "Quest 3",
+                    "osName": "Android",
+                    "osVersion": "12L",
+                    "androidSdkVersion": 32,
+                    "userAgent": ANDROID_VR_UA,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+
+        let mut req = self
+            .http
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", ANDROID_VR_UA)
+            .header("X-Youtube-Client-Name", "28")
+            .header("X-Youtube-Client-Version", "1.65.10")
+            .header("Origin", "https://www.youtube.com");
+
+        if let Some(ref vis) = visitor {
+            req = req.header("X-Goog-Visitor-Id", vis);
+        }
+
+        let resp = req
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("InnerTube ANDROID_VR request failed: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("InnerTube ANDROID_VR returned HTTP {}", resp.status()));
+        }
+
+        let data: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("InnerTube ANDROID_VR JSON decode failed: {e}"))?;
+
+        let status = data
+            .pointer("/playabilityStatus/status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("UNKNOWN");
+        if status != "OK" {
+            let reason = data
+                .pointer("/playabilityStatus/reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("not playable");
+            return Err(format!(
+                "InnerTube ANDROID_VR playabilityStatus={status}: {reason}"
+            ));
+        }
+
+        let formats = data
+            .pointer("/streamingData/adaptiveFormats")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "InnerTube ANDROID_VR missing adaptiveFormats".to_string())?;
+
+        let mut best: Option<(u8, i64, String, String, i64, Option<u64>, Option<u32>)> = None;
+        for fmt in formats {
+            let Some(raw_mime) = fmt.get("mimeType").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if !raw_mime.starts_with("audio/") {
+                continue;
+            }
+            let Some(url) = fmt
+                .get("url")
+                .and_then(|v| v.as_str())
+                .filter(|u| u.starts_with("http"))
+            else {
+                continue;
+            };
+
+            let clean_mime = raw_mime
+                .split(';')
+                .next()
+                .unwrap_or("audio/mp4")
+                .trim()
+                .to_string();
+            let itag = fmt.get("itag").and_then(|v| v.as_u64()).map(|n| n as u32);
+            let pref_tier: u8 = if itag == Some(140) {
+                3
+            } else if clean_mime == "audio/mp4" || clean_mime == "audio/webm" {
+                2
+            } else {
+                1
+            };
+            let bitrate = fmt.get("bitrate").and_then(|v| v.as_i64()).unwrap_or(0);
+            let approx_ms = fmt
+                .get("approxDurationMs")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .unwrap_or(0);
+            let content_length = fmt
+                .get("contentLength")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                })
+                .filter(|&cl| cl > 0);
+
+            let replace = match &best {
+                None => true,
+                Some((b_tier, b_rate, _, _, _, _, _)) => (pref_tier, bitrate) > (*b_tier, *b_rate),
+            };
+            if replace {
+                best = Some((
+                    pref_tier,
+                    bitrate,
+                    clean_mime,
+                    url.to_string(),
+                    approx_ms,
+                    content_length,
+                    itag,
+                ));
+            }
+        }
+
+        let (_, bitrate, mime_type, url, mut duration_ms, content_length, itag) = best
+            .ok_or_else(|| "InnerTube ANDROID_VR returned no direct audio format URLs".to_string())?;
+
+        if duration_ms == 0 {
+            duration_ms = data
+                .pointer("/videoDetails/lengthSeconds")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .map(|s| s * 1000)
+                .unwrap_or(0);
+        }
+
+        tracing::info!(
+            "[AudioProxy] Resolved {} in {}ms via InnerTube ANDROID_VR (itag={:?} mime={} bitrate={} cl={:?})",
+            video_id,
+            started.elapsed().as_millis(),
+            itag,
+            mime_type,
+            bitrate,
+            content_length
+        );
+
+        Ok(CachedStream {
+            url,
+            mime_type,
+            duration_ms,
+            content_length,
+            itag,
+            user_agent: ANDROID_VR_UA.to_string(),
+            is_ios: false,
+            fetched_at: Instant::now(),
+        })
+    }
+
+    /// Export DB `ytm_cookies` into a Netscape cookies.txt file for yt-dlp fallback to bypass LOGIN_REQUIRED.
+    async fn export_yt_cookies_file(&self) -> Option<PathBuf> {
+        let db = self.db.read().await.clone()?;
+        let raw_cookies = db.get_setting("ytm_cookies").ok().flatten()?;
+        if raw_cookies.trim().is_empty() {
+            return None;
+        }
+        let path = std::env::temp_dir().join("aether_yt_cookies.txt");
+        let mut out = String::from("# Netscape HTTP Cookie File\n");
+        for part in raw_cookies.split(';') {
+            let trimmed = part.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let name = k.trim();
+                let val = v.trim();
+                if !name.is_empty() && !val.is_empty() {
+                    out.push_str(&format!(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{name}\t{val}\n"));
+                }
+            }
+        }
+        if tokio::fs::write(&path, out).await.is_ok() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
     async fn resolve_via_yt_dlp(
         &self,
         video_id: &str,
@@ -521,6 +721,7 @@ impl ProxyState {
             None => "140/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio".to_string(),
         };
 
+        let cookies_file = self.export_yt_cookies_file().await;
         let watch_url = format!("https://music.youtube.com/watch?v={video_id}");
         let mut cmd = tokio::process::Command::new(&yt_dlp);
         cmd.args([
@@ -530,8 +731,11 @@ impl ProxyState {
             &fmt_selector,
             "--print",
             "%(ext)s|%(duration)s|%(http_headers.User-Agent)s|%(url)s",
-            &watch_url,
         ]);
+        if let Some(ref ck_path) = cookies_file {
+            cmd.arg("--cookies").arg(ck_path);
+        }
+        cmd.arg(&watch_url);
 
         #[cfg(windows)]
         {
@@ -668,24 +872,34 @@ impl ProxyState {
             }
         }
 
-        // 1. Instant Primary: Native Rust InnerTube VISIONOS 1.02 (~350ms, unbroken full-file stream to EOF, zero 403s!)
+        // 1. Instant Primary: Native Rust InnerTube VISIONOS 1.02 -> ANDROID_VR -> yt-dlp (with cookies) -> IOS
         let entry = match self.resolve_via_innertube_visionos(video_id).await {
             Ok(v_entry) => v_entry,
             Err(v_err) => {
                 tracing::warn!(
-                    "[AudioProxy] InnerTube VISIONOS failed for {} ({}); falling back to yt-dlp",
+                    "[AudioProxy] InnerTube VISIONOS failed for {} ({}); trying ANDROID_VR",
                     video_id,
                     v_err
                 );
-                match self.resolve_via_yt_dlp(video_id, Some(140)).await {
-                    Ok(ytdlp_entry) => ytdlp_entry,
-                    Err(ytdlp_err) => {
+                match self.resolve_via_innertube_android_vr(video_id).await {
+                    Ok(vr_entry) => vr_entry,
+                    Err(vr_err) => {
                         tracing::warn!(
-                            "[AudioProxy] yt-dlp failed for {} ({}); falling back to InnerTube IOS",
+                            "[AudioProxy] InnerTube ANDROID_VR failed for {} ({}); falling back to yt-dlp",
                             video_id,
-                            ytdlp_err
+                            vr_err
                         );
-                        self.resolve_via_innertube_ios(video_id).await?
+                        match self.resolve_via_yt_dlp(video_id, Some(140)).await {
+                            Ok(ytdlp_entry) => ytdlp_entry,
+                            Err(ytdlp_err) => {
+                                tracing::warn!(
+                                    "[AudioProxy] yt-dlp failed for {} ({}); falling back to InnerTube IOS",
+                                    video_id,
+                                    ytdlp_err
+                                );
+                                self.resolve_via_innertube_ios(video_id).await?
+                            }
+                        }
                     }
                 }
             }
@@ -808,6 +1022,9 @@ fn score_candidate(orig: &Track, cand: &Track, rank: usize) -> f64 {
     let orig_has_non_ascii = orig.title.chars().any(|c| !c.is_ascii());
     let cand_has_non_ascii = cand.title.chars().any(|c| !c.is_ascii());
     let cross_script = orig_has_non_ascii != cand_has_non_ascii;
+    let orig_artist_non_ascii = orig.artist.chars().any(|c| !c.is_ascii());
+    let cand_artist_non_ascii = cand.artist.chars().any(|c| !c.is_ascii());
+    let cross_script_artist = orig_artist_non_ascii != cand_artist_non_ascii;
 
     let title_sim = token_jaccard(&orig_title_norm, &cand_title_norm)
         .max(token_jaccard(&orig_title_clean, &cand_title_norm));
@@ -845,8 +1062,12 @@ fn score_candidate(orig: &Track, cand: &Track, rank: usize) -> f64 {
         // Random third-party re-upload channel that just put the artist name in the video title
         score -= 10.0;
     } else if !artist_token_matched && !primary_first_token.is_empty() {
-        // Strictly penalize candidates that don't even contain the primary artist's first token
-        score -= 55.0;
+        // Strictly penalize unrelated same-script artists; apply lighter penalty for cross-script romanization
+        if cross_script_artist {
+            score -= 15.0;
+        } else {
+            score -= 55.0;
+        }
     }
 
     if orig.duration_ms > 0 && cand.duration_ms > 0 {
@@ -1010,7 +1231,34 @@ async fn fetch_deezer_track_isrc(http: &Client, deezer_id: u64) -> Option<String
         .filter(|s| !s.is_empty())
 }
 
-async fn search_ytm_by_isrc(http: &Client, isrc: &str) -> Option<String> {
+fn has_text_overlap_or_cross_script(a: &str, b: &str) -> bool {
+    let a_trim = a.trim();
+    let b_trim = b.trim();
+    if a_trim.is_empty() || b_trim.is_empty() {
+        return true;
+    }
+    let a_non_ascii = a_trim.chars().any(|c| !c.is_ascii());
+    let b_non_ascii = b_trim.chars().any(|c| !c.is_ascii());
+    if a_non_ascii != b_non_ascii {
+        return true;
+    }
+    let na = normalize_text(a_trim);
+    let nb = normalize_text(b_trim);
+    if na.is_empty() || nb.is_empty() {
+        return true;
+    }
+    if na.contains(&nb) || nb.contains(&na) {
+        return true;
+    }
+    token_jaccard(&na, &nb) > 0.0
+}
+
+async fn search_ytm_by_isrc(
+    http: &Client,
+    isrc: &str,
+    orig_title: &str,
+    orig_artist: &str,
+) -> Option<String> {
     let body = json!({
         "context": {
             "client": {
@@ -1052,24 +1300,64 @@ async fn search_ytm_by_isrc(http: &Client, isrc: &str) -> Option<String> {
     };
 
     let text = resp.text().await.ok()?;
-    VIDEO_ID_RE
+    let vid = VIDEO_ID_RE
         .captures(&text)
         .and_then(|caps| caps.get(1))
-        .map(|m| m.as_str().to_string())
+        .map(|m| m.as_str().to_string())?;
+
+    // Verify that the YTM ISRC response actually references the expected title or artist (when same-script)
+    let lower_text = text.to_ascii_lowercase();
+    let title_norm = normalize_text(&strip_title_extras(orig_title));
+    let artist_norm = normalize_text(orig_artist);
+    let title_ascii = !orig_title.chars().any(|c| !c.is_ascii());
+    let artist_ascii = !orig_artist.chars().any(|c| !c.is_ascii());
+    if title_ascii && artist_ascii {
+        let title_hit = title_norm
+            .split_whitespace()
+            .filter(|t| t.len() >= 2)
+            .any(|t| lower_text.contains(t));
+        let artist_hit = artist_norm
+            .split_whitespace()
+            .filter(|t| t.len() >= 2)
+            .any(|t| lower_text.contains(t));
+        if !title_norm.is_empty() && !artist_norm.is_empty() && !title_hit && !artist_hit {
+            tracing::warn!(
+                "[ISRC] Rejecting YTM ISRC video_id={} for '{}' by '{}' (no title/artist match in response)",
+                vid,
+                orig_title,
+                orig_artist
+            );
+            return None;
+        }
+    }
+
+    Some(vid)
 }
 
 fn pick_best_deezer_candidate(
     candidates: Vec<DeezerCandidate>,
     target_duration_ms: i64,
+    orig_title: &str,
+    orig_artist: &str,
 ) -> Option<DeezerCandidate> {
+    let cleaned_title = strip_title_extras(orig_title);
+    let filtered: Vec<DeezerCandidate> = candidates
+        .into_iter()
+        .take(10)
+        .filter(|c| {
+            let title_ok = has_text_overlap_or_cross_script(&cleaned_title, &c.title);
+            let artist_ok = has_text_overlap_or_cross_script(orig_artist, &c.artist);
+            title_ok && artist_ok
+        })
+        .collect();
+
     if target_duration_ms > 0 {
-        candidates
+        filtered
             .into_iter()
-            .take(10)
             .filter(|c| c.duration_ms > 0 && c.duration_ms.abs_diff(target_duration_ms) <= 15_000)
             .min_by_key(|c| c.duration_ms.abs_diff(target_duration_ms))
     } else {
-        candidates.into_iter().next()
+        filtered.into_iter().next()
     }
 }
 
@@ -1096,6 +1384,8 @@ async fn try_match_via_deezer_isrc(
     let mut chosen = pick_best_deezer_candidate(
         fetch_deezer_candidates(http, &strict_query).await,
         track.duration_ms,
+        cleaned_title,
+        primary_artist,
     );
 
     if chosen.is_none() {
@@ -1105,6 +1395,8 @@ async fn try_match_via_deezer_isrc(
             chosen = pick_best_deezer_candidate(
                 fetch_deezer_candidates(http, fallback_query).await,
                 track.duration_ms,
+                cleaned_title,
+                primary_artist,
             );
         }
     }
@@ -1116,7 +1408,7 @@ async fn try_match_via_deezer_isrc(
         _ => fetch_deezer_track_isrc(http, chosen.id).await?,
     };
 
-    let Some(vid) = search_ytm_by_isrc(http, &isrc).await else {
+    let Some(vid) = search_ytm_by_isrc(http, &isrc, cleaned_title, primary_artist).await else {
         tracing::info!(
             "[ISRC] No YTM match for '{}' (isrc={}); falling back to YTM search",
             track.title,
@@ -1256,6 +1548,22 @@ pub async fn match_track_to_ytm(
         ));
     };
 
+    if best_score < MIN_ACCEPTABLE_SCORE {
+        tracing::warn!(
+            "[Matcher] Rejecting low-confidence match for '{}' by '{}' -> '{}' by '{}' (score={:.1} < {:.1})",
+            track.title,
+            track.artist,
+            cand.title,
+            cand.artist,
+            best_score,
+            MIN_ACCEPTABLE_SCORE
+        );
+        return Err(format!(
+            "No confident YouTube Music audio match found for '{}' by '{}' (best score {:.1})",
+            track.title, track.artist, best_score
+        ));
+    }
+
     let vid = cand
         .ytm_video_id
         .clone()
@@ -1291,6 +1599,25 @@ pub async fn resolve_track_stream(
     proxy_port: u16,
     track: &Track,
 ) -> Result<StreamResolution, String> {
+    // Native local file streaming via /stream/local/{encoded_path}
+    if track.source == "local" || track.id.starts_with("local:") {
+        if let Some(raw_path) = track.id.strip_prefix("local:") {
+            let path = std::path::Path::new(raw_path);
+            if path.is_file() {
+                let mime_type = local_audio_mime(path).unwrap_or("audio/mpeg").to_string();
+                let encoded = urlencoding::encode(raw_path);
+                return Ok(StreamResolution {
+                    proxy_url: format!("http://127.0.0.1:{}/stream/local/{}", proxy_port, encoded),
+                    ytm_video_id: String::new(),
+                    duration_ms: track.duration_ms,
+                    mime_type,
+                    matched_title: Some(track.title.clone()),
+                    matched_artist: Some(track.artist.clone()),
+                });
+            }
+        }
+    }
+
     let matched = match_track_to_ytm(db, &proxy.http, track).await?;
     let cached = proxy.resolve_video_stream(&matched.ytm_video_id).await?;
 
@@ -1588,21 +1915,35 @@ async fn artwork_handler(
         return (StatusCode::BAD_REQUEST, "Invalid artwork URL").into_response();
     }
 
-    let resp = match state
+    let mut resp_res = state
         .http
         .get(&query.url)
         .header("User-Agent", BROWSER_UA)
         .send()
-        .await
-    {
+        .await;
+    if resp_res.is_err() {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        resp_res = state
+            .http
+            .get(&query.url)
+            .header("User-Agent", BROWSER_UA)
+            .send()
+            .await;
+    }
+
+    let resp = match resp_res {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!("[AudioProxy] /artwork fetch error: {e}");
+            tracing::debug!("[AudioProxy] /artwork fetch error (after retry): {e}");
             return (StatusCode::BAD_GATEWAY, "Artwork fetch failed").into_response();
         }
     };
 
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return (StatusCode::NOT_FOUND, "Artwork not found").into_response();
+    }
     if !resp.status().is_success() {
+        tracing::debug!("[AudioProxy] /artwork upstream status {}", resp.status());
         return (StatusCode::BAD_GATEWAY, "Upstream artwork error").into_response();
     }
 
@@ -1616,7 +1957,7 @@ async fn artwork_handler(
     let bytes = match resp.bytes().await {
         Ok(b) => b,
         Err(e) => {
-            tracing::warn!("[AudioProxy] /artwork body read error: {e}");
+            tracing::debug!("[AudioProxy] /artwork body read error: {e}");
             return (StatusCode::BAD_GATEWAY, "Artwork read failed").into_response();
         }
     };
@@ -1739,12 +2080,113 @@ async fn connect_page_handler() -> Html<&'static str> {
     )
 }
 
+fn local_audio_mime(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp3" => Some("audio/mpeg"),
+        "m4a" | "aac" => Some("audio/mp4"),
+        "flac" => Some("audio/flac"),
+        "ogg" => Some("audio/ogg"),
+        "wav" => Some("audio/wav"),
+        _ => None,
+    }
+}
+
+async fn local_stream_handler(
+    Path(encoded_path): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let decoded = match urlencoding::decode(&encoded_path) {
+        Ok(p) => p.into_owned(),
+        Err(_) => return (StatusCode::BAD_REQUEST, "Invalid local file path").into_response(),
+    };
+    let path = PathBuf::from(&decoded);
+    let Some(mime) = local_audio_mime(&path) else {
+        return (StatusCode::FORBIDDEN, "Unsupported audio file extension").into_response();
+    };
+
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(_) => return (StatusCode::NOT_FOUND, "Local audio file not found").into_response(),
+    };
+    let file_len = match file.metadata().await {
+        Ok(m) => m.len(),
+        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to stat file").into_response(),
+    };
+    if file_len == 0 {
+        return (StatusCode::NO_CONTENT, "").into_response();
+    }
+
+    let range_spec = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().strip_prefix("bytes="));
+
+    if let Some(spec) = range_spec {
+        if let Some((s_str, e_str)) = spec.split_once('-') {
+            let start = s_str.trim().parse::<u64>().unwrap_or(0);
+            let end = if e_str.trim().is_empty() {
+                file_len.saturating_sub(1)
+            } else {
+                e_str
+                    .trim()
+                    .parse::<u64>()
+                    .unwrap_or(file_len.saturating_sub(1))
+                    .min(file_len.saturating_sub(1))
+            };
+            if start >= file_len || start > end {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{file_len}"))
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+            }
+            let chunk_len = end - start + 1;
+            if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Seek failed").into_response();
+            }
+            let limited = file.take(chunk_len);
+            let stream = tokio_util::io::ReaderStream::new(limited);
+            return Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{file_len}"))
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(
+                    header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                    "Content-Length, Content-Range, Accept-Ranges",
+                )
+                .body(Body::from_stream(stream))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+    }
+
+    let stream = tokio_util::io::ReaderStream::new(file);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, file_len.to_string())
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Content-Length, Content-Range, Accept-Ranges",
+        )
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 pub const DEFAULT_PROXY_PORT: u16 = 43825;
 
 pub async fn start_proxy_server(state: Arc<ProxyState>) -> Result<u16, String> {
     let app = Router::new()
         .route("/health", get(health_handler))
         .route("/connect", get(connect_page_handler))
+        .route("/stream/local/{encoded_path}", get(local_stream_handler))
         .route("/stream/{video_id}", get(stream_handler))
         .route("/artwork", get(artwork_handler))
         .route("/auth/status", get(auth_status_handler))

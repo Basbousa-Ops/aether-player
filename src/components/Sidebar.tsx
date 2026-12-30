@@ -1,53 +1,127 @@
 import React, { useMemo, useState } from 'react';
 import {
-  BarChart3,
-  Home,
+  Clock,
+  Disc3,
+  Folder,
+  Heart,
   Library,
   ListMusic,
-  Mic2,
+  Palette,
   Plus,
-  RefreshCw,
   Search,
   Settings,
+  User,
 } from 'lucide-react';
 import { getThumbnailUrl } from '../lib/format';
 import { usePlayerStore, type ActiveView } from '../store/playerStore';
 
-export const Sidebar: React.FC = () => {
+interface SidebarProps {
+  width?: number;
+  compact?: boolean;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  width = 244,
+  compact = false,
+}) => {
   const activeView = usePlayerStore((s) => s.activeView);
   const selectedPlaylistId = usePlayerStore((s) => s.selectedPlaylistId);
   const setActiveView = usePlayerStore((s) => s.setActiveView);
   const openPlaylist = usePlayerStore((s) => s.openPlaylist);
   const playlists = usePlayerStore((s) => s.playlists);
-  const lyrics = usePlayerStore((s) => s.lyrics);
-  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const favorites = usePlayerStore((s) => s.favorites);
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const navigateToSearch = usePlayerStore((s) => s.navigateToSearch);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
-  const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
-  const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
-
-  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
-  const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
 
+  const [libTab, setLibTab] = useState<'playlists' | 'albums' | 'artists'>('playlists');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterText, setFilterText] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [newPlName, setNewPlName] = useState('');
 
   const filteredPlaylists = useMemo(() => {
-    return playlists.filter((p) => p.source === 'spotify' || p.source === 'local');
-  }, [playlists]);
+    const q = filterText.trim().toLowerCase();
+    return playlists.filter((p) => {
+      if (p.source !== 'spotify' && p.source !== 'local') return false;
+      if (q && !p.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [playlists, filterText]);
 
-  const navItems: { id: ActiveView; label: string; icon: React.ReactNode; badge?: boolean }[] = [
-    { id: 'home', label: 'Home', icon: <Home className="h-4 w-4" /> },
+  const derivedAlbums = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; artist: string; artwork_url: string; tracks: typeof favorites }
+    >();
+    const q = filterText.trim().toLowerCase();
+    for (const tr of favorites) {
+      if (!tr.album) continue;
+      const key = `${tr.album.toLowerCase()}::${tr.artist.toLowerCase()}`;
+      if (q && !tr.album.toLowerCase().includes(q) && !tr.artist.toLowerCase().includes(q)) {
+        continue;
+      }
+      const existing = map.get(key);
+      if (existing) {
+        existing.tracks.push(tr);
+      } else {
+        map.set(key, {
+          name: tr.album,
+          artist: tr.artist,
+          artwork_url: tr.artwork_url,
+          tracks: [tr],
+        });
+      }
+    }
+    return Array.from(map.values()).slice(0, 60);
+  }, [favorites, filterText]);
+
+  const derivedArtists = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; artwork_url: string; count: number; tracks: typeof favorites }
+    >();
+    const q = filterText.trim().toLowerCase();
+    for (const tr of favorites) {
+      if (!tr.artist) continue;
+      const primary = tr.artist.split(',')[0].trim();
+      const key = primary.toLowerCase();
+      if (q && !key.includes(q)) continue;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        existing.tracks.push(tr);
+      } else {
+        map.set(key, {
+          name: primary,
+          artwork_url: tr.artwork_url,
+          count: 1,
+          tracks: [tr],
+        });
+      }
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 60);
+  }, [favorites, filterText]);
+
+  const navItems: {
+    id: ActiveView;
+    label: string;
+    icon: React.ReactNode;
+    accentIcon?: boolean;
+  }[] = [
     { id: 'search', label: 'Search', icon: <Search className="h-4 w-4" /> },
     {
-      id: 'lyrics',
-      label: 'Spicy Lyrics',
-      icon: <Mic2 className="h-4 w-4" />,
-      badge: Boolean(currentTrack && lyrics && lyrics.lines.length > 0),
+      id: 'liked',
+      label: 'Liked Songs',
+      icon: <Heart className="h-4 w-4 fill-rose-400 text-rose-400" />,
+      accentIcon: true,
     },
-    { id: 'library', label: 'Library', icon: <Library className="h-4 w-4" /> },
-    { id: 'stats', label: 'Afterglow', icon: <BarChart3 className="h-4 w-4" /> },
-    { id: 'settings', label: 'Settings', icon: <Settings className="h-4 w-4" /> },
+    { id: 'recents', label: 'Recents', icon: <Clock className="h-4 w-4" /> },
+    { id: 'local', label: 'Local files', icon: <Folder className="h-4 w-4" /> },
+    { id: 'themes', label: 'Themes', icon: <Palette className="h-4 w-4" /> },
   ];
 
   const handleCreatePlaylist = async (e: React.FormEvent) => {
@@ -61,245 +135,356 @@ export const Sidebar: React.FC = () => {
     }
   };
 
-  const sourceDot = (source: 'local' | 'spotify' | 'ytm') => {
-    if (source === 'spotify') {
-      return (
-        <span
-          title="Spotify Playlist"
-          className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
-        />
-      );
-    }
-    if (source === 'ytm') {
-      return (
-        <span
-          title="YouTube Music Playlist"
-          className="h-2 w-2 shrink-0 rounded-full bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.8)]"
-        />
-      );
-    }
+  // Compact Covers-Only Rail Mode (Overglow style when dragged narrow)
+  if (compact) {
     return (
-      <span
-        title="Local Playlist"
-        className="h-2 w-2 shrink-0 rounded-full bg-violet-400/80"
-      />
-    );
-  };
+      <aside
+        style={{ width: `${width}px` }}
+        className="glass-panel flex shrink-0 flex-col items-center rounded-[22px] py-3 overflow-hidden select-none transition-[width] duration-150"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveView('home')}
+          title="Aether Home"
+          className="mb-2 text-[12px] font-extrabold tracking-tight text-white hover:opacity-90"
+        >
+          Aether
+        </button>
 
-  const anyConnected = Boolean(spotifyStatus?.connected);
+        <nav className="flex flex-col items-center gap-1.5">
+          {navItems.map((item) => {
+            const isActive = activeView === item.id;
+            return (
+              <button
+                key={item.label}
+                type="button"
+                title={item.label}
+                onClick={() => setActiveView(item.id)}
+                className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+                  isActive
+                    ? 'bg-white/[0.14] text-white'
+                    : 'text-white/65 hover:bg-white/[0.08] hover:text-white'
+                }`}
+              >
+                {item.icon}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            title="Open Library"
+            onClick={() => setActiveView('library')}
+            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+              activeView === 'library'
+                ? 'bg-white/[0.14] text-white'
+                : 'text-white/65 hover:bg-white/[0.08] hover:text-white'
+            }`}
+          >
+            <Library className="h-4 w-4" />
+          </button>
+        </nav>
+
+        <div className="my-2 h-px w-8 bg-white/10" />
+
+        <div className="aether-scroll flex-1 w-full overflow-y-auto flex flex-col items-center gap-2 px-1.5 py-1">
+          {filteredPlaylists.map((pl) => {
+            const isSelected = activeView === 'playlist' && selectedPlaylistId === pl.id;
+            const art = getThumbnailUrl(pl.artwork_url, proxyPort);
+            return (
+              <button
+                key={pl.id}
+                type="button"
+                title={pl.name}
+                onClick={() => openPlaylist(pl.id)}
+                className={`h-11 w-11 shrink-0 overflow-hidden rounded-xl transition-transform hover:scale-105 ${
+                  isSelected ? 'ring-2 ring-[var(--aether-accent)]' : 'bg-white/10'
+                }`}
+              >
+                {art ? (
+                  <img src={art} alt="" className="h-full w-full object-cover" />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-white/40">
+                    <ListMusic className="h-4 w-4" />
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="pt-2 border-t border-white/[0.07] w-full flex justify-center">
+          <button
+            type="button"
+            title="Settings"
+            onClick={() => setActiveView('settings')}
+            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+              activeView === 'settings'
+                ? 'bg-white/[0.14] text-white'
+                : 'text-white/65 hover:bg-white/[0.08] hover:text-white'
+            }`}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+      </aside>
+    );
+  }
 
   return (
-    <aside className="glass-panel ml-3 mt-3 mb-2 flex w-60 shrink-0 flex-col rounded-2xl overflow-hidden">
-      {/* Main Navigation */}
-      <nav className="p-2.5 space-y-0.5">
+    <aside
+      style={{ width: `${width}px` }}
+      className="glass-panel flex shrink-0 flex-col rounded-[22px] overflow-hidden select-none"
+    >
+      {/* Brand Title */}
+      <div className="px-4 pt-3.5 pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveView('home')}
+          className="text-[15px] font-bold tracking-tight text-white hover:opacity-90 transition-opacity"
+        >
+          Aether
+        </button>
+      </div>
+
+      {/* Primary Navigation */}
+      <nav className="px-2 space-y-0.5">
         {navItems.map((item) => {
           const isActive = activeView === item.id;
           return (
             <button
-              key={item.id}
+              key={item.label}
               type="button"
               onClick={() => setActiveView(item.id)}
-              className={`group relative flex w-full items-center justify-between rounded-xl px-3 py-2 text-[13px] font-medium transition-all duration-200 ${
+              className={`group flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-all duration-150 ${
                 isActive
-                  ? 'bg-white/[0.12] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
-                  : 'text-white/65 hover:bg-white/[0.06] hover:text-white'
+                  ? 'bg-white/[0.12] text-white'
+                  : 'text-white/75 hover:bg-white/[0.06] hover:text-white'
               }`}
             >
-              {isActive && (
-                <span
-                  className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full"
-                  style={{
-                    background:
-                      'linear-gradient(180deg, var(--aether-accent), var(--aether-secondary))',
-                    boxShadow: '0 0 12px var(--aether-accent)',
-                  }}
-                />
-              )}
-              <span className="flex items-center gap-3">
-                <span
-                  className={
-                    isActive
-                      ? 'text-white'
-                      : 'text-white/55 group-hover:text-white/90'
-                  }
-                >
-                  {item.icon}
-                </span>
-                <span>{item.label}</span>
+              <span
+                className={
+                  item.accentIcon
+                    ? ''
+                    : isActive
+                    ? 'text-white'
+                    : 'text-white/60 group-hover:text-white'
+                }
+              >
+                {item.icon}
               </span>
-              {item.badge && (
-                <span
-                  className="h-2 w-2 rounded-full animate-pulse"
-                  style={{
-                    backgroundColor: 'var(--aether-secondary)',
-                    boxShadow: '0 0 8px var(--aether-secondary)',
-                  }}
-                />
-              )}
+              <span>{item.label}</span>
             </button>
           );
         })}
       </nav>
 
-      {/* Account Status Strip (Spotify) */}
-      <div className="px-2.5 pb-2.5">
-        <div className="rounded-xl border border-white/[0.09] bg-white/[0.035] p-2.5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-white/45">
-              Account
-            </span>
-            <div className="flex items-center gap-1">
-              {anyConnected && (
-                <button
-                  type="button"
-                  disabled={isSyncingAccounts}
-                  onClick={() => void syncAllAccounts()}
-                  title="Sync Spotify library"
-                  className="flex items-center gap-1 rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] font-semibold text-white/75 hover:bg-white/15 hover:text-white transition-colors disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`h-2.5 w-2.5 ${isSyncingAccounts ? 'animate-spin' : ''}`}
-                  />
-                  <span>Sync</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Spotify Account Row */}
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  spotifyStatus?.connected
-                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
-                    : 'bg-emerald-400/35'
-                }`}
-              />
-              <span className="truncate text-[11.5px] font-medium text-white/80">
-                {spotifyStatus?.connected
-                  ? spotifyStatus.display_name || 'Spotify'
-                  : 'Spotify'}
-              </span>
-            </div>
-            {spotifyStatus?.connected ? (
-              <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
-                Live
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void loginSpotify()}
-                className="shrink-0 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/30 hover:text-white transition-colors"
-              >
-                Sign in
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="mx-3 h-px bg-white/[0.07]" />
-
-      {/* Playlists */}
-      <div className="flex flex-1 flex-col min-h-0 px-2.5 pt-2.5 pb-2">
-        {/* Playlists Header */}
-        <div className="flex items-center justify-between px-2 py-1">
-          <span className="text-[10px] font-bold uppercase tracking-widest text-white/40">
-            Playlists
-          </span>
+      {/* Clickable Library Header -> opens Library in main area */}
+      <div className="mt-4 px-3 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setActiveView('library')}
+          title="Open Library in main view"
+          className={`flex items-center gap-2 rounded-lg px-1.5 py-1 text-[13px] font-semibold transition-colors ${
+            activeView === 'library'
+              ? 'text-white bg-white/[0.08]'
+              : 'text-white/90 hover:text-white hover:bg-white/[0.06]'
+          }`}
+        >
+          <Library className="h-4 w-4 text-white/65" />
+          <span>Library</span>
+        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setFilterOpen((v) => !v)}
+            title="Filter library"
+            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/10 hover:text-white transition-colors"
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => setCreateOpen((v) => !v)}
-            title="New Playlist"
-            className="flex h-5 w-5 items-center justify-center rounded-md text-white/50 hover:bg-white/10 hover:text-white transition-colors"
+            title="Create local playlist"
+            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/10 hover:text-white transition-colors"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
+      </div>
 
-        {createOpen && (
-          <form
-            onSubmit={(e) => void handleCreatePlaylist(e)}
-            className="mb-2 flex items-center gap-1.5 px-1 animate-fade-up"
+      {/* Working Filter Pills: Playlists / Albums / Artists */}
+      <div className="mt-2 px-3 flex items-center gap-1.5">
+        {(['playlists', 'albums', 'artists'] as const).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            onClick={() => setLibTab(tab)}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-all ${
+              libTab === tab
+                ? 'bg-white text-[#14111b] shadow-sm'
+                : 'bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white'
+            }`}
           >
-            <input
-              type="text"
-              value={newPlName}
-              onChange={(e) => setNewPlName(e.target.value)}
-              placeholder="Playlist name…"
-              autoFocus
-              className="glass-input min-w-0 flex-1 rounded-lg px-2 py-1 text-xs text-white placeholder:text-white/40"
-            />
-            <button
-              type="submit"
-              className="accent-glow-btn rounded-lg px-2 py-1 text-[11px] font-semibold text-white"
-            >
-              Add
-            </button>
-          </form>
-        )}
+            {tab}
+          </button>
+        ))}
+      </div>
 
-        {/* Scrollable Playlist List */}
-        <div className="aether-scroll flex-1 overflow-y-auto space-y-0.5 pr-0.5">
-          {filteredPlaylists.length === 0 ? (
-            <div className="px-2 py-4 text-center text-[11px] text-white/35">
-              Sign in to Spotify or YouTube Music above to sync your playlists.
-            </div>
+      {filterOpen && (
+        <div className="mt-2 px-3">
+          <input
+            type="text"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder={`Filter ${libTab}...`}
+            className="glass-input w-full rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+          />
+        </div>
+      )}
+
+      {createOpen && (
+        <form onSubmit={(e) => void handleCreatePlaylist(e)} className="mt-2 px-3 flex gap-1.5">
+          <input
+            type="text"
+            value={newPlName}
+            onChange={(e) => setNewPlName(e.target.value)}
+            placeholder="New playlist name..."
+            className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+            autoFocus
+          />
+          <button
+            type="submit"
+            className="rounded-lg bg-white/15 px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25"
+          >
+            Add
+          </button>
+        </form>
+      )}
+
+      {/* Scrollable Library List (Playlists / Albums / Artists) */}
+      <div className="aether-scroll mt-2 flex-1 overflow-y-auto px-2 pb-2 space-y-0.5">
+        {libTab === 'playlists' &&
+          filteredPlaylists.map((pl) => {
+            const isSelected = activeView === 'playlist' && selectedPlaylistId === pl.id;
+            const art = getThumbnailUrl(pl.artwork_url, proxyPort);
+            return (
+              <button
+                key={pl.id}
+                type="button"
+                onClick={() => openPlaylist(pl.id)}
+                className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors ${
+                  isSelected
+                    ? 'bg-white/[0.12] text-white'
+                    : 'text-white/80 hover:bg-white/[0.06] hover:text-white'
+                }`}
+              >
+                <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-white/10">
+                  {art ? (
+                    <img src={art} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-white/40">
+                      <ListMusic className="h-4 w-4" />
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12.5px] font-semibold leading-tight text-white/95">
+                    {pl.name}
+                  </div>
+                  <div className="truncate text-[11px] text-white/45">
+                    Playlist, {pl.source === 'spotify' ? 'Spotify' : 'Local'}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+
+        {libTab === 'albums' &&
+          (derivedAlbums.length === 0 ? (
+            <div className="py-6 text-center text-xs text-white/40">No albums found</div>
           ) : (
-            filteredPlaylists.map((pl) => {
-              const isSelected =
-                activeView === 'playlist' && selectedPlaylistId === pl.id;
-              const art = getThumbnailUrl(
-                pl.artwork_url || pl.tracks[0]?.artwork_url,
-                proxyPort,
-                'card'
-              );
+            derivedAlbums.map((alb) => {
+              const art = getThumbnailUrl(alb.artwork_url, proxyPort);
               return (
                 <button
-                  key={pl.id}
+                  key={`${alb.name}-${alb.artist}`}
                   type="button"
-                  onClick={() => openPlaylist(pl.id)}
-                  className={`group flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-all ${
-                    isSelected
-                      ? 'bg-white/[0.12] text-white'
-                      : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
-                  }`}
+                  onClick={() => void playTrack(alb.tracks[0], alb.tracks, 0)}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.06] hover:text-white transition-colors"
                 >
-                  <div className="h-8 w-8 shrink-0 overflow-hidden rounded-lg bg-white/[0.07] border border-white/[0.08] flex items-center justify-center">
+                  <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-white/10">
                     {art ? (
-                      <img
-                        src={art}
-                        alt={pl.name}
-                        className="h-full w-full object-cover"
-                        loading="lazy"
-                        decoding="async"
-                      />
+                      <img src={art} alt="" className="h-full w-full object-cover" />
                     ) : (
-                      <ListMusic className="h-3.5 w-3.5 text-white/40" />
+                      <div className="flex h-full w-full items-center justify-center text-white/40">
+                        <Disc3 className="h-4 w-4" />
+                      </div>
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[12.5px] font-medium">
-                        {pl.name}
-                      </span>
-                      {sourceDot(pl.source)}
+                    <div className="truncate text-[12.5px] font-semibold leading-tight text-white/95">
+                      {alb.name}
                     </div>
-                    <div className="text-[10.5px] text-white/40 truncate">
-                      {pl.track_count || pl.tracks.length} tracks ·{' '}
-                      {pl.source === 'spotify'
-                        ? 'Spotify'
-                        : pl.source === 'ytm'
-                          ? 'YT Music'
-                          : 'Local'}
+                    <div className="truncate text-[11px] text-white/45">
+                      Album, {alb.artist}
                     </div>
                   </div>
                 </button>
               );
             })
-          )}
-        </div>
+          ))}
+
+        {libTab === 'artists' &&
+          (derivedArtists.length === 0 ? (
+            <div className="py-6 text-center text-xs text-white/40">No artists found</div>
+          ) : (
+            derivedArtists.map((ar) => {
+              const art = getThumbnailUrl(ar.artwork_url, proxyPort);
+              return (
+                <button
+                  key={ar.name}
+                  type="button"
+                  onClick={() => navigateToSearch(ar.name)}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.06] hover:text-white transition-colors"
+                >
+                  <div className="h-9 w-9 shrink-0 overflow-hidden rounded-full bg-white/10">
+                    {art ? (
+                      <img src={art} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-white/40">
+                        <User className="h-4 w-4" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[12.5px] font-semibold leading-tight text-white/95">
+                      {ar.name}
+                    </div>
+                    <div className="truncate text-[11px] text-white/45">
+                      Artist • {ar.count} liked
+                    </div>
+                  </div>
+                </button>
+              );
+            })
+          ))}
+      </div>
+
+      {/* Bottom Settings Link */}
+      <div className="border-t border-white/[0.07] p-2">
+        <button
+          type="button"
+          onClick={() => setActiveView('settings')}
+          className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-colors ${
+            activeView === 'settings'
+              ? 'bg-white/[0.12] text-white'
+              : 'text-white/75 hover:bg-white/[0.06] hover:text-white'
+          }`}
+        >
+          <Settings className="h-4 w-4 text-white/60" />
+          <span>Settings</span>
+        </button>
       </div>
     </aside>
   );

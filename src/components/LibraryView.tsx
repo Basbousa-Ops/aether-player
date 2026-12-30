@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -30,7 +30,22 @@ import {
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../types/aether';
 
-export const LibraryView: React.FC = () => {
+export interface LibraryViewProps {
+  mode?: 'library' | 'liked';
+}
+
+const VIRTUAL_THRESHOLD = 80;
+const VIRTUAL_ROW_HEIGHT = 60;
+const VIRTUAL_OVERSCAN = 12;
+
+function formatPlayCount(raw?: string | null): string {
+  if (!raw) return '';
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return raw;
+  return n.toLocaleString();
+}
+
+export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) => {
   const activeView = usePlayerStore((s) => s.activeView);
   const selectedPlaylistId = usePlayerStore((s) => s.selectedPlaylistId);
   const previewPlaylist = usePlayerStore((s) => s.previewPlaylist);
@@ -63,8 +78,11 @@ export const LibraryView: React.FC = () => {
   const [newDesc, setNewDesc] = useState('');
   const [importPopoverOpen, setImportPopoverOpen] = useState(false);
   const [urlInput, setUrlInput] = useState('');
-  const [visibleTrackCount, setVisibleTrackCount] = useState(60);
   const [playlistSearch, setPlaylistSearch] = useState('');
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const tableBodyRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(720);
   const [sortBy, setSortBy] = useState<
     | 'default'
     | 'added-desc'
@@ -72,14 +90,30 @@ export const LibraryView: React.FC = () => {
     | 'title-asc'
     | 'artist-asc'
     | 'released-desc'
+    | 'released-asc'
     | 'duration-desc'
   >('default');
 
   useEffect(() => {
-    setVisibleTrackCount(60);
     setPlaylistSearch('');
     setSortBy('default');
-  }, [selectedPlaylistId, activeView]);
+    setScrollTop(0);
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  }, [selectedPlaylistId, activeView, mode]);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    setViewportHeight(el.clientHeight || 720);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      setViewportHeight(el.clientHeight || 720);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [selectedPlaylistId, activeView, mode]);
 
   const filteredFavorites = useMemo(() => {
     return favorites.filter((t) => t.source === 'spotify' || t.source === 'local');
@@ -132,8 +166,9 @@ export const LibraryView: React.FC = () => {
   // ========================
   // DETAIL PLAYLIST / LIKED SONGS VIEW
   // ========================
-  if (activeView === 'playlist' && selectedPlaylistId) {
-    const isFavoritesView = selectedPlaylistId === '__favorites__';
+  const isLikedRoute = mode === 'liked' || activeView === 'liked';
+  if (isLikedRoute || (activeView === 'playlist' && selectedPlaylistId)) {
+    const isFavoritesView = isLikedRoute || selectedPlaylistId === '__favorites__';
     const savedPlaylist = isFavoritesView
       ? null
       : playlists.find((p) => p.id === selectedPlaylistId) ?? null;
@@ -147,9 +182,9 @@ export const LibraryView: React.FC = () => {
 
     const title = isFavoritesView ? 'Liked Songs' : playlist?.name || 'Playlist';
     const description = isFavoritesView
-      ? 'Your personal collection of Spotify Liked Songs'
+      ? 'Your personal collection of Liked Songs'
       : playlist?.description || '';
-    const tracks: Track[] = isFavoritesView ? filteredFavorites : playlist?.tracks ?? [];
+    const tracks: Track[] = isFavoritesView ? favorites : playlist?.tracks ?? [];
     const totalMs = tracks.reduce((acc, t) => acc + (t.duration_ms || 0), 0);
     const coverArt = isFavoritesView
       ? ''
@@ -160,7 +195,11 @@ export const LibraryView: React.FC = () => {
         );
 
     return (
-      <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6">
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
@@ -285,7 +324,6 @@ export const LibraryView: React.FC = () => {
                 value={playlistSearch}
                 onChange={(e) => {
                   setPlaylistSearch(e.target.value);
-                  setVisibleTrackCount(60);
                 }}
                 placeholder="Search in this playlist…"
                 className="glass-input w-full rounded-full py-2 pl-9 pr-8 text-xs text-white placeholder:text-white/40"
@@ -316,6 +354,7 @@ export const LibraryView: React.FC = () => {
                   <option value="title-asc">Title (A–Z)</option>
                   <option value="artist-asc">Artist (A–Z)</option>
                   <option value="released-desc">Release Date (Newest)</option>
+                  <option value="released-asc">Release Date (Oldest)</option>
                   <option value="duration-desc">Duration (Longest)</option>
                 </select>
               </div>
@@ -354,8 +393,22 @@ export const LibraryView: React.FC = () => {
                 return a.track.title.localeCompare(b.track.title);
               case 'artist-asc':
                 return a.track.artist.localeCompare(b.track.artist);
-              case 'released-desc':
-                return (b.track.release_date || '').localeCompare(a.track.release_date || '');
+              case 'released-desc': {
+                const da = a.track.release_date || '';
+                const db = b.track.release_date || '';
+                if (!da && !db) return a.origIdx - b.origIdx;
+                if (!da) return 1;
+                if (!db) return -1;
+                return db.localeCompare(da);
+              }
+              case 'released-asc': {
+                const da = a.track.release_date || '';
+                const db = b.track.release_date || '';
+                if (!da && !db) return a.origIdx - b.origIdx;
+                if (!da) return 1;
+                if (!db) return -1;
+                return da.localeCompare(db);
+              }
               case 'duration-desc':
                 return (b.track.duration_ms || 0) - (a.track.duration_ms || 0);
               default:
@@ -381,20 +434,41 @@ export const LibraryView: React.FC = () => {
             );
           }
 
+          const isVirtualized = displayTracks.length > VIRTUAL_THRESHOLD;
+          const listOffsetTop = tableBodyRef.current?.offsetTop ?? 340;
+          const relScroll = Math.max(0, scrollTop - listOffsetTop);
+          const startIdx = isVirtualized
+            ? Math.max(0, Math.floor(relScroll / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN)
+            : 0;
+          const endIdx = isVirtualized
+            ? Math.min(
+                displayTracks.length,
+                Math.ceil((relScroll + viewportHeight) / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN
+              )
+            : displayTracks.length;
+          const topSpacer = isVirtualized ? startIdx * VIRTUAL_ROW_HEIGHT : 0;
+          const bottomSpacer = isVirtualized
+            ? Math.max(0, (displayTracks.length - endIdx) * VIRTUAL_ROW_HEIGHT)
+            : 0;
+          const visibleSlice = displayTracks.slice(startIdx, endIdx);
+
           return (
           <div className="glass-panel rounded-3xl overflow-hidden">
-            <div className="grid grid-cols-[44px_minmax(200px,2fr)_minmax(110px,1fr)_110px_110px_60px_92px] items-center gap-3 border-b border-white/[0.07] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-white/40">
+            <div className="grid grid-cols-[44px_minmax(190px,2fr)_minmax(100px,1fr)_90px_104px_104px_56px_92px] items-center gap-3 border-b border-white/[0.07] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-white/40">
               <span className="text-center">#</span>
               <span>Track</span>
               <span className="hidden lg:block">Album</span>
+              <span className="hidden xl:block text-right">Plays</span>
               <span className="hidden sm:block">Date Added</span>
               <span className="hidden md:block">Released</span>
               <span className="text-right">Time</span>
               <span className="text-right">Actions</span>
             </div>
 
-            <div className="divide-y divide-white/[0.05]">
-              {displayTracks.slice(0, visibleTrackCount).map((track, idx) => {
+            <div ref={tableBodyRef} className="divide-y divide-white/[0.05]">
+              {topSpacer > 0 && <div style={{ height: topSpacer }} aria-hidden="true" />}
+              {visibleSlice.map((track, sliceIdx) => {
+                const idx = startIdx + sliceIdx;
                 const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
                 const isCurrent = currentTrack?.id === track.id;
                 const isFav = favorites.some((f) => f.id === track.id);
@@ -403,13 +477,16 @@ export const LibraryView: React.FC = () => {
                   track.added_at && !track.added_at.startsWith('1970-01-01')
                     ? track.added_at
                     : null;
-                const addedLabel = formatReleaseDate(rawAdded);
+                const addedLabel = rawAdded
+                  ? formatReleaseDate(rawAdded) || rawAdded.slice(0, 10)
+                  : '';
+                const playsLabel = formatPlayCount(track.play_count_text);
 
                 return (
                   <div
                     key={`${track.id}-${idx}`}
                     onClick={() => void playTrack(track, displayTracks, idx)}
-                    className={`group grid grid-cols-[44px_minmax(200px,2fr)_minmax(110px,1fr)_110px_110px_60px_92px] items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors hover:bg-white/[0.07] ${
+                    className={`group grid grid-cols-[44px_minmax(190px,2fr)_minmax(100px,1fr)_90px_104px_104px_56px_92px] items-center gap-3 px-4 ${isVirtualized ? 'h-[60px]' : 'py-2.5'} cursor-pointer transition-colors hover:bg-white/[0.07] ${
                       isCurrent ? 'bg-white/[0.10]' : ''
                     }`}
                   >
@@ -447,10 +524,16 @@ export const LibraryView: React.FC = () => {
                             className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
                               track.source === 'spotify'
                                 ? 'bg-emerald-500/20 text-emerald-300'
-                                : 'bg-rose-500/20 text-rose-300'
+                                : track.source === 'local'
+                                  ? 'bg-cyan-500/20 text-cyan-300'
+                                  : 'bg-rose-500/20 text-rose-300'
                             }`}
                           >
-                            {track.source === 'spotify' ? 'SP' : 'YTM'}
+                            {track.source === 'spotify'
+                              ? 'SP'
+                              : track.source === 'local'
+                                ? 'LOC'
+                                : 'YTM'}
                           </span>
                         </div>
                         <div className="truncate text-xs text-white/55">
@@ -461,6 +544,10 @@ export const LibraryView: React.FC = () => {
 
                     <div className="hidden lg:block truncate text-xs text-white/50">
                       {track.album || '—'}
+                    </div>
+
+                    <div className="hidden xl:block text-right font-mono text-xs tabular-nums text-white/50">
+                      {playsLabel || '—'}
                     </div>
 
                     <div className="hidden sm:flex items-center gap-1 text-xs text-white/60">
@@ -528,18 +615,8 @@ export const LibraryView: React.FC = () => {
                   </div>
                 );
               })}
+              {bottomSpacer > 0 && <div style={{ height: bottomSpacer }} aria-hidden="true" />}
             </div>
-            {displayTracks.length > visibleTrackCount && (
-              <div className="flex items-center justify-center border-t border-white/[0.06] py-3.5">
-                <button
-                  type="button"
-                  onClick={() => setVisibleTrackCount((c) => c + 80)}
-                  className="glass-pill rounded-full px-5 py-2 text-xs font-semibold text-white/85 hover:text-white"
-                >
-                  Load more tracks ({displayTracks.length - visibleTrackCount} remaining)
-                </button>
-              </div>
-            )}
           </div>
           );
         })()}

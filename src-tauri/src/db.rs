@@ -3,7 +3,22 @@ use std::sync::Mutex;
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockedArtist {
+    pub artist_key: String,
+    pub artist_name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomEqPreset {
+    pub name: String,
+    pub gains: Vec<f64>,
+    pub updated_at: String,
+}
 
 use crate::models::{
     ListeningStats, LoopyConfig, LyricLine, LyricsData, Playlist, SkipZone, TopItem, Track,
@@ -143,6 +158,28 @@ impl Database {
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS blocked_artists (
+                artist_key TEXT PRIMARY KEY,
+                artist_name TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS custom_eq_presets (
+                name TEXT PRIMARY KEY,
+                gains_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS local_folders (
+                path TEXT PRIMARY KEY,
+                added_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS search_history (
+                query TEXT PRIMARY KEY,
+                searched_at TEXT NOT NULL
             );
             ",
         )
@@ -1042,6 +1079,179 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
         conn.execute("DELETE FROM settings WHERE key = ?1", params![key])
             .map_err(|e| format!("Failed to delete setting {key}: {e}"))?;
+        Ok(())
+    }
+
+    // ─── Blocked Artists ──────────────────────────────────────────────────────
+
+    pub fn get_blocked_artists(&self) -> Result<Vec<BlockedArtist>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT artist_key, artist_name, created_at FROM blocked_artists ORDER BY created_at DESC",
+            )
+            .map_err(|e| format!("Failed to prepare blocked_artists query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BlockedArtist {
+                    artist_key: row.get(0)?,
+                    artist_name: row.get(1)?,
+                    created_at: row.get(2)?,
+                })
+            })
+            .map_err(|e| format!("Failed to query blocked_artists: {e}"))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn block_artist(&self, artist_name: &str) -> Result<(), String> {
+        let trimmed = artist_name.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let key = trimmed.to_lowercase();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO blocked_artists (artist_key, artist_name, created_at) VALUES (?1, ?2, ?3)",
+            params![key, trimmed, now],
+        )
+        .map_err(|e| format!("Failed to block artist {trimmed}: {e}"))?;
+        Ok(())
+    }
+
+    pub fn unblock_artist(&self, artist_key: &str) -> Result<(), String> {
+        let key = artist_key.trim().to_lowercase();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "DELETE FROM blocked_artists WHERE artist_key = ?1",
+            params![key],
+        )
+        .map_err(|e| format!("Failed to unblock artist {artist_key}: {e}"))?;
+        Ok(())
+    }
+
+    // ─── Custom EQ Presets ────────────────────────────────────────────────────
+
+    pub fn get_custom_eq_presets(&self) -> Result<Vec<CustomEqPreset>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, gains_json, updated_at FROM custom_eq_presets ORDER BY updated_at DESC",
+            )
+            .map_err(|e| format!("Failed to prepare custom_eq_presets query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let name: String = row.get(0)?;
+                let gains_json: String = row.get(1)?;
+                let updated_at: String = row.get(2)?;
+                let gains: Vec<f64> = serde_json::from_str(&gains_json).unwrap_or_default();
+                Ok(CustomEqPreset {
+                    name,
+                    gains,
+                    updated_at,
+                })
+            })
+            .map_err(|e| format!("Failed to query custom_eq_presets: {e}"))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn save_custom_eq_preset(&self, name: &str, gains: &[f64]) -> Result<(), String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Preset name cannot be empty".to_string());
+        }
+        let gains_json = serde_json::to_string(gains)
+            .map_err(|e| format!("Failed to serialize EQ gains: {e}"))?;
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "INSERT INTO custom_eq_presets (name, gains_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET gains_json = excluded.gains_json, updated_at = excluded.updated_at",
+            params![trimmed, gains_json, now],
+        )
+        .map_err(|e| format!("Failed to save custom EQ preset {trimmed}: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_custom_eq_preset(&self, name: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "DELETE FROM custom_eq_presets WHERE name = ?1",
+            params![name.trim()],
+        )
+        .map_err(|e| format!("Failed to delete custom EQ preset {name}: {e}"))?;
+        Ok(())
+    }
+
+    // ─── Local Folders ────────────────────────────────────────────────────────
+
+    pub fn get_local_folders(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let mut stmt = conn
+            .prepare("SELECT path FROM local_folders ORDER BY added_at DESC")
+            .map_err(|e| format!("Failed to prepare local_folders query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("Failed to query local_folders: {e}"))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn add_local_folder(&self, path: &str) -> Result<(), String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("Folder path cannot be empty".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO local_folders (path, added_at) VALUES (?1, ?2)",
+            params![trimmed, now],
+        )
+        .map_err(|e| format!("Failed to add local folder {trimmed}: {e}"))?;
+        Ok(())
+    }
+
+    pub fn remove_local_folder(&self, path: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "DELETE FROM local_folders WHERE path = ?1",
+            params![path.trim()],
+        )
+        .map_err(|e| format!("Failed to remove local folder {path}: {e}"))?;
+        Ok(())
+    }
+
+    // ─── Search History ───────────────────────────────────────────────────────
+
+    pub fn get_search_history(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let mut stmt = conn
+            .prepare("SELECT query FROM search_history ORDER BY searched_at DESC LIMIT 15")
+            .map_err(|e| format!("Failed to prepare search_history query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("Failed to query search_history: {e}"))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn add_search_history(&self, query: &str) -> Result<(), String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "INSERT INTO search_history (query, searched_at) VALUES (?1, ?2) ON CONFLICT(query) DO UPDATE SET searched_at = excluded.searched_at",
+            params![trimmed, now],
+        )
+        .map_err(|e| format!("Failed to add search history: {e}"))?;
+        Ok(())
+    }
+
+    pub fn clear_search_history(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute("DELETE FROM search_history", [])
+            .map_err(|e| format!("Failed to clear search_history: {e}"))?;
         Ok(())
     }
 }
