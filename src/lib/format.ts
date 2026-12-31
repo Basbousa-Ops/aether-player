@@ -182,10 +182,10 @@ export function getThumbnailUrl(
     if (size === 'hero') {
       targetParam =
         resolvedQuality === 'low'
-          ? '=w300-h300-l85-rj'
+          ? '=w400-h400-l85-rj'
           : resolvedQuality === 'highest'
             ? '=w1080-h1080-l95-rj'
-            : '=w544-h544-l90-rj';
+            : '=w640-h640-l92-rj';
     } else if (size === 'thumb') {
       targetParam =
         resolvedQuality === 'low'
@@ -207,22 +207,29 @@ export function getThumbnailUrl(
     } else if (/=s\d+[^&?]*/.test(optimized)) {
       optimized = optimized.replace(/=s\d+[^&?]*/, targetParam);
     }
-  } else if (
-    (size === 'thumb' || size === 'card') &&
-    resolvedQuality !== 'highest' &&
-    optimized.includes('i.scdn.co/image/ab67616d0000b273')
-  ) {
-    // Only downgrade known-safe Spotify album hash (640px -> 300px); keep playlists (ab67706f) & artists (ab676161) untouched.
-    optimized = optimized.replace('ab67616d0000b273', 'ab67616d00001e02');
-  } else if (
-    (size === 'thumb' || size === 'card') &&
-    resolvedQuality !== 'highest' &&
-    optimized.includes('sndcdn.com')
-  ) {
-    optimized = optimized.replace(
-      '-t500x500.',
-      size === 'thumb' ? '-large.' : '-t200x200.'
-    );
+  } else if (optimized.includes('i.scdn.co/image/')) {
+    if (size === 'hero') {
+      // Upgrade small Spotify album thumbnails (64x64 / 300x300) to full 640x640 hero art.
+      optimized = optimized
+        .replace('ab67616d00004851', 'ab67616d0000b273')
+        .replace('ab67616d00001e02', 'ab67616d0000b273');
+    } else if (
+      resolvedQuality !== 'highest' &&
+      optimized.includes('ab67616d0000b273')
+    ) {
+      // Only downgrade known-safe Spotify album hash (640px -> 300px); keep playlists (ab67706f) & artists (ab676161) untouched.
+      optimized = optimized.replace('ab67616d0000b273', 'ab67616d00001e02');
+    }
+  } else if (optimized.includes('sndcdn.com')) {
+    if (size === 'hero') {
+      // Upgrade SoundCloud thumbnails (-t50x50 / -large / -t200x200 / -t300x300) to -t500x500.
+      optimized = optimized.replace(/-(t50x50|large|t200x200|t300x300)\./, '-t500x500.');
+    } else if (resolvedQuality !== 'highest') {
+      optimized = optimized.replace(
+        '-t500x500.',
+        size === 'thumb' ? '-large.' : '-t200x200.'
+      );
+    }
   }
 
   return getProxiedArtworkUrl(optimized, proxyPort);

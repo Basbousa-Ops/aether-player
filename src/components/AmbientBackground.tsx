@@ -140,7 +140,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     img.onload = () => {
       if (cancelled) return;
       ctx.clearRect(0, 0, 96, 64);
-      ctx.filter = 'blur(8px) saturate(1.5)';
+      ctx.filter = 'blur(9px) saturate(1.85) brightness(1.08)';
       ctx.drawImage(img, -24, -24, 144, 112);
       ctx.filter = 'none';
     };
@@ -180,12 +180,13 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       ].join(', ');
     }
   } else {
-    // Music-reactive Overglow obsidian-velvet backdrop
+    // Music-reactive Overglow luminous multi-tone obsidian-velvet backdrop
     backgroundImage = [
-      `radial-gradient(ellipse 68% 58% at 18% 12%, rgba(${ar}, ${ag}, ${ab}, ${(0.20 * boost).toFixed(3)}) 0%, transparent 65%)`,
-      `radial-gradient(ellipse 62% 54% at 84% 18%, rgba(${sr}, ${sg}, ${sb}, ${(0.16 * boost).toFixed(3)}) 0%, transparent 65%)`,
-      `radial-gradient(ellipse 70% 50% at 50% 92%, rgba(${ar}, ${ag}, ${ab}, ${(0.12 * boost).toFixed(3)}) 0%, transparent 62%)`,
-      `linear-gradient(180deg, rgba(10, 9, 16, 0.25) 0%, rgba(7, 6, 12, 0.62) 100%)`,
+      `radial-gradient(ellipse 70% 60% at 16% 12%, rgba(${ar}, ${ag}, ${ab}, ${(0.28 * boost).toFixed(3)}) 0%, transparent 66%)`,
+      `radial-gradient(ellipse 64% 56% at 84% 16%, rgba(${sr}, ${sg}, ${sb}, ${(0.22 * boost).toFixed(3)}) 0%, transparent 66%)`,
+      `radial-gradient(ellipse 72% 52% at 52% 94%, rgba(${ar}, ${ag}, ${ab}, ${(0.16 * boost).toFixed(3)}) 0%, transparent 64%)`,
+      `radial-gradient(ellipse 50% 42% at 24% 82%, rgba(${sr}, ${sg}, ${sb}, ${(0.12 * boost).toFixed(3)}) 0%, transparent 62%)`,
+      `linear-gradient(180deg, rgba(10, 9, 16, 0.22) 0%, rgba(7, 6, 12, 0.58) 100%)`,
     ].join(', ');
   }
 
@@ -343,7 +344,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
         width={96}
         height={64}
         className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-700 ${
-          blurredArtUrl ? 'opacity-[0.22]' : 'opacity-0'
+          blurredArtUrl ? 'opacity-[0.30]' : 'opacity-0'
         }`}
       />
       {prefs.sceneId !== 'calm' && (

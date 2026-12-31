@@ -391,13 +391,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Working Filter Pills: Playlists / Albums / Artists */}
-      <div className="mt-2 px-3 flex items-center gap-1.5">
+      <div className="no-scrollbar mt-2 px-3 flex flex-nowrap items-center gap-1.5 overflow-x-auto">
         {(['playlists', 'albums', 'artists'] as const).map((tab) => (
           <button
             key={tab}
             type="button"
             onClick={() => setLibTab(tab)}
-            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+            className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
               libTab === tab
                 ? 'bg-white text-[#14111b] shadow-sm'
                 : 'bg-white/[0.06] border border-white/[0.08] text-white/70 hover:bg-white/[0.12] hover:text-white'
@@ -410,13 +410,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Source Filter Pills: All / Spotify / YouTube / SoundCloud */}
       {libTab === 'playlists' && (
-        <div className="mt-1.5 px-3 flex flex-wrap items-center gap-1">
+        <div className="no-scrollbar mt-1.5 px-3 flex flex-nowrap items-center gap-1 overflow-x-auto">
           {SIDEBAR_SOURCE_TABS.map((s) => (
             <button
               key={s.id}
               type="button"
               onClick={() => setSourceFilter(s.id)}
-              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
                 sourceFilter === s.id
                   ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow-sm'
                   : 'bg-white/[0.05] text-white/55 hover:bg-white/[0.11] hover:text-white'

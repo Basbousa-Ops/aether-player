@@ -60,7 +60,7 @@ export const SettingsView: React.FC = () => {
   }, [isSearching, trimmedQuery, settingsTab]);
 
   const searchInput = (compact = false) => (
-    <div className={`relative ${compact ? 'w-52 sm:w-64' : 'w-full'}`}>
+    <div className={`relative ${compact ? 'w-44 sm:w-56' : 'w-full'}`}>
       <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/45" />
       <input
         type="text"
@@ -86,45 +86,44 @@ export const SettingsView: React.FC = () => {
   return (
     <div
       ref={rootRef}
-      className={`flex h-full min-w-0 overflow-hidden px-1 pb-4 ${
-        isCollapsed ? 'flex-col gap-3' : 'flex-row gap-4'
+      className={`flex h-full min-w-0 flex-row overflow-hidden px-1 pb-4 ${
+        isCollapsed ? 'gap-2.5' : 'gap-4'
       }`}
     >
-      {/* Navigation: Vertical Rail (Expanded) OR Horizontal Icon-Only Pill Bar (Collapsed) */}
+      {/* Navigation: Vertical Expanded Sidebar OR Compact Vertical Icon-Only Rail */}
       {isCollapsed ? (
-        <nav
+        <aside
           aria-label="Settings sections"
-          className="glass-panel no-scrollbar flex shrink-0 items-center justify-between gap-1.5 overflow-x-auto rounded-2xl p-1.5"
+          className="glass-panel aether-scroll flex w-[58px] shrink-0 flex-col items-center gap-1.5 overflow-y-auto rounded-2xl py-2.5 px-1.5"
         >
-          <div className="flex items-center gap-1.5">
-            {OVERGLOW_SETTINGS_TABS.map((t) => {
-              const active = !isSearching && settingsTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  title={t.label}
-                  aria-label={t.label}
-                  onClick={() => {
-                    setSettingsTab(t.id);
-                    if (isSearching) setSearchQuery('');
-                  }}
-                  className={`flex items-center justify-center rounded-xl p-1.5 transition-all ${
-                    active
-                      ? 'bg-white/[0.18] ring-1 ring-white/30 shadow-sm'
-                      : 'opacity-80 hover:bg-white/[0.08] hover:opacity-100'
-                  }`}
+          {OVERGLOW_SETTINGS_TABS.map((t) => {
+            const active = !isSearching && settingsTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                title={t.label}
+                aria-label={t.label}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => {
+                  setSettingsTab(t.id);
+                  if (isSearching) setSearchQuery('');
+                }}
+                className={`group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform duration-150 active:scale-95 ${
+                  active
+                    ? 'bg-white/[0.16] ring-1 ring-white/25 shadow-sm'
+                    : 'opacity-80 hover:bg-white/[0.08] hover:opacity-100'
+                }`}
+              >
+                <span
+                  className={`flex h-7 w-7 items-center justify-center rounded-[9px] shadow-sm ${t.squircleClass}`}
                 >
-                  <span
-                    className={`flex h-7 w-7 items-center justify-center rounded-[9px] shadow-sm ${t.squircleClass}`}
-                  >
-                    {t.icon}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </nav>
+                  {t.icon}
+                </span>
+              </button>
+            );
+          })}
+        </aside>
       ) : (
         <aside
           aria-label="Settings sections"
@@ -142,11 +141,12 @@ export const SettingsView: React.FC = () => {
                 <button
                   key={t.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => {
                     setSettingsTab(t.id);
                     if (isSearching) setSearchQuery('');
                   }}
-                  className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold transition-all ${
+                  className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold transition-colors ${
                     active
                       ? 'bg-white/[0.14] text-white shadow-sm'
                       : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
@@ -215,53 +215,58 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Rendered Panels or Live Cross-Tab Search Results */}
-        {matchingSections.length === 0 ? (
-          <div className="glass-panel rounded-3xl py-14 px-6 text-center space-y-2.5">
-            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-white/[0.06] border border-white/10 text-white/50">
-              <Search className="h-5 w-5" />
+        <div
+          key={isSearching ? 'search' : settingsTab}
+          className="animate-tab-enter space-y-4"
+        >
+          {matchingSections.length === 0 ? (
+            <div className="glass-panel rounded-3xl py-14 px-6 text-center space-y-2.5">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-white/[0.06] border border-white/10 text-white/50">
+                <Search className="h-5 w-5" />
+              </div>
+              <div className="text-sm font-bold text-white">
+                No settings matching &ldquo;{searchQuery.trim()}&rdquo;
+              </div>
+              <p className="text-xs text-white/50">
+                Try searching for equalizer, fonts, zoom, crossfade, cache, discord, or
+                shortcuts.
+              </p>
             </div>
-            <div className="text-sm font-bold text-white">
-              No settings matching &ldquo;{searchQuery.trim()}&rdquo;
-            </div>
-            <p className="text-xs text-white/50">
-              Try searching for equalizer, fonts, zoom, crossfade, cache, discord, or
-              shortcuts.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {matchingSections.map((section) => {
-              const tabMeta = OVERGLOW_SETTINGS_TABS.find((t) => t.id === section.tab);
-              return (
-                <div key={section.id} className="space-y-1.5">
-                  {isSearching && tabMeta && (
-                    <div className="flex items-center justify-between px-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSettingsTab(tabMeta.id);
-                          setSearchQuery('');
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold text-white/85 hover:bg-white/[0.12] hover:text-white transition-colors"
-                      >
-                        <span
-                          className={`flex h-4 w-4 items-center justify-center rounded-[5px] ${tabMeta.squircleClass}`}
+          ) : (
+            <div className="space-y-4">
+              {matchingSections.map((section) => {
+                const tabMeta = OVERGLOW_SETTINGS_TABS.find((t) => t.id === section.tab);
+                return (
+                  <div key={section.id} className="space-y-1.5">
+                    {isSearching && tabMeta && (
+                      <div className="flex items-center justify-between px-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettingsTab(tabMeta.id);
+                            setSearchQuery('');
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold text-white/85 hover:bg-white/[0.12] hover:text-white transition-colors"
                         >
-                          {tabMeta.icon}
-                        </span>
-                        <span>{tabMeta.label}</span>
-                        <span className="text-white/40">·</span>
-                        <span className="text-white/70">{section.title}</span>
-                        <ArrowUpRight className="h-3 w-3 text-white/50" />
-                      </button>
-                    </div>
-                  )}
-                  {section.render(searchQuery)}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                          <span
+                            className={`flex h-4 w-4 items-center justify-center rounded-[5px] ${tabMeta.squircleClass}`}
+                          >
+                            {tabMeta.icon}
+                          </span>
+                          <span>{tabMeta.label}</span>
+                          <span className="text-white/40">·</span>
+                          <span className="text-white/70">{section.title}</span>
+                          <ArrowUpRight className="h-3 w-3 text-white/50" />
+                        </button>
+                      </div>
+                    )}
+                    {section.render(searchQuery)}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

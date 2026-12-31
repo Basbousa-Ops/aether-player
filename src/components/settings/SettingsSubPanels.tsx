@@ -2459,23 +2459,31 @@ const AboutPanelCard: React.FC = () => {
     }
   };
 
+  const versionStr = appInfo?.version || '0.1.0';
+  const themeLabel =
+    OVERGLOW_THEMES.find((th) => th.id === glassPrefs.themeId)?.name ||
+    glassPrefs.themeId;
+
   return (
     <div className="space-y-4">
-      <section className="glass-panel rounded-3xl p-6 space-y-5">
+      {/* Consumer-grade Hero Version Card */}
+      <section className="glass-panel rounded-3xl p-6 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[var(--aether-accent)] via-[var(--aether-secondary)] to-indigo-600 shadow-lg border border-white/25">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[20px] bg-gradient-to-br from-[var(--aether-accent)] via-[var(--aether-secondary)] to-indigo-600 shadow-[0_10px_28px_-8px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.32)] border border-white/20">
               <Disc3 className="h-8 w-8 text-white" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-lg font-extrabold text-white">Aether Player</h3>
-                <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 font-mono text-[11px] font-bold text-white">
-                  v{appInfo?.version || '0.1.0'}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-xl font-extrabold tracking-tight text-white">
+                  Aether
+                </h3>
+                <span className="rounded-full border border-white/15 bg-white/[0.08] px-2.5 py-0.5 text-[11px] font-semibold text-white/85">
+                  Version {versionStr}
                 </span>
               </div>
-              <p className="text-xs text-white/60 mt-0.5">
-                Overglow Liquid Glass Music Player · Parametric DSP &amp; Spicy Lyrics
+              <p className="text-xs text-white/55 mt-1">
+                Liquid glass desktop music player crafted for high-fidelity listening and expressive lyrics.
               </p>
             </div>
           </div>
@@ -2484,48 +2492,53 @@ const AboutPanelCard: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleCopyDebugInfo()}
-              className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white hover:text-white"
+              className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/85 hover:text-white"
             >
               <Copy className="h-3.5 w-3.5" />
-              Copy debug info
+              Copy diagnostics
             </button>
             <button
               type="button"
               onClick={() => setLicenseOpen(true)}
-              className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white/85 hover:text-white"
+              className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/85 hover:text-white"
             >
               <FileText className="h-3.5 w-3.5" />
-              View license
+              License
             </button>
           </div>
         </div>
 
-        {/* Runtime Diagnostics Summary */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-white/[0.07]">
-          <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2.5">
-            <div className="text-[10.5px] text-white/45">Runtime</div>
-            <div className="text-xs font-bold text-white mt-0.5">
-              {isTauriEnv() ? 'Tauri Desktop' : 'Web Browser'}
-            </div>
+        {/* Subtle Consumer-Grade Specs List */}
+        <div className="divide-y divide-white/[0.06] rounded-2xl border border-white/[0.08] bg-white/[0.025] px-4">
+          <div className="flex items-center justify-between gap-4 py-3 text-xs">
+            <span className="text-white/50">Application</span>
+            <span className="font-medium text-white/90">
+              Aether Desktop {versionStr}
+            </span>
           </div>
-          <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2.5">
-            <div className="text-[10.5px] text-white/45">Sample Rate</div>
-            <div className="font-mono text-xs font-bold text-white mt-0.5">
-              {telemetry.sampleRate} Hz
-            </div>
+          <div className="flex items-center justify-between gap-4 py-3 text-xs">
+            <span className="text-white/50">Audio Engine</span>
+            <span className="font-medium text-white/90">
+              Web Audio DSP · {(telemetry.sampleRate / 1000).toFixed(1)} kHz
+            </span>
           </div>
-          <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2.5">
-            <div className="text-[10.5px] text-white/45">Stream Engine</div>
-            <div className="text-xs font-bold text-white mt-0.5">
-              {appInfo?.yt_dlp_ready ? 'yt-dlp Ready' : 'Standby'}
-            </div>
+          <div className="flex items-center justify-between gap-4 py-3 text-xs">
+            <span className="text-white/50">Appearance</span>
+            <span className="font-medium text-white/90">
+              {themeLabel} · {appearanceSettings.zoomPercent}% scale
+            </span>
           </div>
-          <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2.5">
-            <div className="text-[10.5px] text-white/45">Theme &amp; Zoom</div>
-            <div className="text-xs font-bold text-white mt-0.5 truncate">
-              {glassPrefs.themeId} · {appearanceSettings.zoomPercent}%
-            </div>
+          <div className="flex items-center justify-between gap-4 py-3 text-xs">
+            <span className="text-white/50">Platform</span>
+            <span className="font-medium text-white/90">
+              {isTauriEnv() ? 'Windows Desktop' : 'Web Preview'}
+            </span>
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-white/40">
+          <span>Designed with Liquid Glass optics &amp; real-time synced lyrics.</span>
+          <span>MIT Licensed</span>
         </div>
       </section>
 

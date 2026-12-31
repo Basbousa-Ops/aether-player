@@ -9,8 +9,10 @@ import {
   Heart,
   Link2,
   ListMusic,
+  ListPlus,
   Loader2,
   LogIn,
+  MoreHorizontal,
   Music,
   Play,
   Plus,
@@ -85,6 +87,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
   const setActiveView = usePlayerStore((s) => s.setActiveView);
   const openPlaylist = usePlayerStore((s) => s.openPlaylist);
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const playNext = usePlayerStore((s) => s.playNext);
+  const addToQueue = usePlayerStore((s) => s.addToQueue);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
   const deletePlaylist = usePlayerStore((s) => s.deletePlaylist);
@@ -104,6 +108,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
   const [importPopoverOpen, setImportPopoverOpen] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [playlistSearch, setPlaylistSearch] = useState('');
+  const [trackMenu, setTrackMenu] = useState<{
+    track: Track;
+    list: Track[];
+    index: number;
+    left: number;
+    top: number;
+    alignRight: boolean;
+  } | null>(null);
+  const trackMenuRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const tableBodyRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -123,10 +136,50 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
     setPlaylistSearch('');
     setSortBy('default');
     setScrollTop(0);
+    setTrackMenu(null);
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
   }, [selectedPlaylistId, activeView, mode]);
+
+  useEffect(() => {
+    if (!trackMenu) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (trackMenuRef.current && e.target instanceof Node && !trackMenuRef.current.contains(e.target)) {
+        setTrackMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTrackMenu(null);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [trackMenu]);
+
+  const openTrackMenu = (
+    e: React.MouseEvent,
+    track: Track,
+    list: Track[],
+    index: number
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 216;
+    const menuHeight = 250;
+    const margin = 12;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const alignRight = e.clientX + menuWidth + margin > vw;
+    const rawLeft = alignRight ? e.clientX - menuWidth : e.clientX;
+    const left = Math.max(margin, Math.min(vw - menuWidth - margin, rawLeft));
+    const rawTop = e.clientY + menuHeight + margin > vh ? e.clientY - menuHeight : e.clientY;
+    const top = Math.max(margin, Math.min(vh - menuHeight - margin, rawTop));
+    setTrackMenu({ track, list, index, left, top, alignRight });
+  };
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -506,6 +559,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                   <div
                     key={`${track.id}-${idx}`}
                     onClick={() => void playTrack(track, displayTracks, idx)}
+                    onContextMenu={(e) => openTrackMenu(e, track, displayTracks, idx)}
                     className={`group grid grid-cols-[36px_minmax(0,1fr)_52px_88px] @[640px]:grid-cols-[36px_minmax(0,1fr)_96px_52px_88px] @[780px]:grid-cols-[36px_minmax(0,1.6fr)_96px_96px_52px_88px] @[920px]:grid-cols-[40px_minmax(0,2fr)_minmax(0,1fr)_96px_96px_56px_92px] @[1060px]:grid-cols-[40px_minmax(0,2fr)_minmax(0,1fr)_84px_96px_96px_56px_92px] items-center gap-3 px-4 ${isVirtualized ? 'h-[60px]' : 'min-h-[var(--row-height,48px)] py-2'} cursor-pointer transition-colors hover:bg-white/[0.07] ${
                       isCurrent ? 'bg-white/[0.10]' : ''
                     }`}
@@ -602,6 +656,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                         <ArrowLeftRight className="h-3.5 w-3.5" />
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={(e) => openTrackMenu(e, track, displayTracks, idx)}
+                        title="Track options"
+                        aria-label="Track options"
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-white/45 hover:bg-white/10 hover:text-white"
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
+
                       {!isFavoritesView && playlist && isSavedInLibrary && (
                         <button
                           type="button"
@@ -620,6 +684,98 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
               })}
               {bottomSpacer > 0 && <div style={{ height: bottomSpacer }} aria-hidden="true" />}
             </div>
+
+            {trackMenu && (
+              <div
+                ref={trackMenuRef}
+                style={{ left: trackMenu.left, top: trackMenu.top }}
+                className={`glass-menu ${
+                  trackMenu.alignRight ? 'animate-iris-tr' : 'animate-iris-tl'
+                } fixed z-50 w-[216px] rounded-2xl p-1.5 text-xs text-white`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    void playTrack(trackMenu.track, trackMenu.list, trackMenu.index);
+                    setTrackMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                >
+                  <Play className="h-3.5 w-3.5 text-white/65" />
+                  <span>Play now</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playNext(trackMenu.track);
+                    setTrackMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                >
+                  <ListPlus className="h-3.5 w-3.5 text-white/65" />
+                  <span>Play next</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addToQueue(trackMenu.track);
+                    setTrackMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                >
+                  <ListMusic className="h-3.5 w-3.5 text-white/65" />
+                  <span>Add to queue</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void toggleFavorite(trackMenu.track);
+                    setTrackMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                >
+                  <Heart
+                    className={`h-3.5 w-3.5 ${
+                      favorites.some((f) => f.id === trackMenu.track.id)
+                        ? 'fill-rose-400 text-rose-400'
+                        : 'text-white/65'
+                    }`}
+                  />
+                  <span>
+                    {favorites.some((f) => f.id === trackMenu.track.id)
+                      ? 'Remove from Liked'
+                      : 'Save to Liked'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSwapSourceTrack(trackMenu.track);
+                    setTrackMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5 text-white/65" />
+                  <span>Swap Audio Source</span>
+                </button>
+                {!isFavoritesView && playlist && isSavedInLibrary && (
+                  <>
+                    <div className="my-1 h-px bg-white/10" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void removeTrackFromPlaylist(playlist.id, trackMenu.track.id);
+                        setTrackMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-rose-300 hover:bg-rose-500/20 hover:text-rose-200"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Remove from playlist</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
           );
         })()}
@@ -713,7 +869,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
             {importPopoverOpen && (
               <form
                 onSubmit={(e) => void handleImportUrl(e)}
-                className="glass-modal absolute right-0 top-11 z-40 w-80 rounded-2xl p-4 space-y-2.5 animate-fade-up"
+                className="glass-menu animate-iris-tr absolute right-0 top-11 z-40 w-80 rounded-2xl p-4 space-y-2.5"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-white">
@@ -794,7 +950,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                 )}
                 {PLAYLIST_SOURCE_BADGE[pl.source] && (
                   <span
-                    className={`absolute left-2 top-2 inline-flex items-center rounded-full border px-2 py-0.5 text-[9.5px] font-bold backdrop-blur-md ${PLAYLIST_SOURCE_BADGE[pl.source].className}`}
+                    className={`absolute left-2 top-2 inline-flex items-center rounded-full border px-2 py-0.5 text-[9.5px] font-bold bg-[#100e1a]/85 ${PLAYLIST_SOURCE_BADGE[pl.source].className}`}
                   >
                     {PLAYLIST_SOURCE_BADGE[pl.source].label}
                   </span>

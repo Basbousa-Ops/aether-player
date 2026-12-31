@@ -231,7 +231,7 @@ export const HomeView: React.FC = () => {
   const anyConnected = Boolean(spotifyStatus?.connected);
 
   const heroTrack = currentTrack || favorites[0] || null;
-  const heroArt = heroTrack ? getThumbnailUrl(heroTrack.artwork_url, proxyPort, 'card') : null;
+  const heroArt = heroTrack ? getThumbnailUrl(heroTrack.artwork_url, proxyPort, 'hero') : null;
   const isHeroLiked = heroTrack ? favorites.some((f) => f.id === heroTrack.id) : false;
 
   const totalMins = Math.round((stats?.total_ms ?? 0) / 60000);
@@ -325,9 +325,9 @@ export const HomeView: React.FC = () => {
         className="hero-banner @container group relative overflow-hidden rounded-[var(--radius,26px)] border border-white/[0.11] px-7 py-6 min-h-[224px] flex flex-col justify-between transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
         style={{
           background:
-            'linear-gradient(125deg, rgba(16,15,24,0.86) 0%, color-mix(in srgb, var(--accent, var(--aether-accent)) 22%, rgba(18,16,28,0.88)) 100%)',
+            'radial-gradient(ellipse 68% 85% at 88% 18%, color-mix(in srgb, var(--accent, var(--aether-accent)) 30%, transparent) 0%, transparent 64%), radial-gradient(ellipse 56% 78% at 14% 92%, color-mix(in srgb, var(--aether-secondary) 24%, transparent) 0%, transparent 62%), linear-gradient(125deg, rgba(16,15,24,0.86) 0%, color-mix(in srgb, var(--accent, var(--aether-accent)) 20%, rgba(18,16,28,0.88)) 100%)',
           boxShadow:
-            'inset 0 1px 0 rgba(255,255,255,0.18), inset 0 1px 16px rgba(255,255,255,0.04), inset 0 -1px 0 rgba(0,0,0,0.32), 0 14px 36px -12px rgba(0,0,0,0.56), 0 28px 64px -20px rgba(0,0,0,0.68)',
+            'inset 0 1px 0 rgba(255,255,255,0.14), inset 0 1px 16px rgba(255,255,255,0.05), inset 0 -1px 0 rgba(0,0,0,0.34), 0 14px 36px -12px rgba(0,0,0,0.56), 0 28px 64px -20px rgba(0,0,0,0.68)',
         }}
       >
 
@@ -539,9 +539,9 @@ export const HomeView: React.FC = () => {
         </button>
       </div>
 
-      {/* 4. Quick Picks 2-Column Jump-Back-In Grid */}
+      {/* 4. Quick Picks 3-Column Jump-Back-In Grid */}
       {quickPicks.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 py-0.5">
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 py-0.5">
           {quickPicks.map((pl) => {
             const art = getThumbnailUrl(pl.artwork_url, proxyPort, 'thumb');
             return (

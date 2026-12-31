@@ -214,8 +214,26 @@ export function renderCinemaLookFrame(
 
     case 'aurora': {
       ctx.globalCompositeOperation = 'screen';
+      // Soft volumetric light-ray curtains rising behind the aurora ribbons
+      const rayCount = isThumb ? 3 : 6;
+      for (let r = 0; r < rayCount; r++) {
+        const rx = w * ((r + 0.5) / rayCount) + Math.sin(t * 0.32 + r * 1.3) * w * 0.08;
+        const rayW = w * (0.14 + (r % 2) * 0.05) * patScale;
+        const rayGrad = ctx.createLinearGradient(rx, 0, rx + Math.sin(t * 0.25 + r) * rayW * 0.4, h * 0.88);
+        rayGrad.addColorStop(0, rgba(r % 2 === 0 ? aRgb : bRgb, (0.22 + beat * 0.14) * bright * colorMul));
+        rayGrad.addColorStop(0.55, rgba(r % 2 === 0 ? bRgb : aRgb, 0.08 * bright * colorMul));
+        rayGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = rayGrad;
+        ctx.beginPath();
+        ctx.moveTo(rx - rayW * 0.35, 0);
+        ctx.lineTo(rx + rayW * 0.35, 0);
+        ctx.lineTo(rx + rayW * 0.95, h);
+        ctx.lineTo(rx - rayW * 0.95, h);
+        ctx.closePath();
+        ctx.fill();
+      }
       for (let band = 0; band < 4; band++) {
-        const baseY = h * (0.22 + band * 0.17);
+        const baseY = h * (0.2 + band * 0.17);
         const amp = (24 + beat * 55) * patScale * (isThumb ? 0.32 : 1);
         ctx.beginPath();
         ctx.moveTo(0, h);
@@ -230,8 +248,8 @@ export function renderCinemaLookFrame(
         ctx.lineTo(w, h);
         ctx.closePath();
         const grad = ctx.createLinearGradient(0, baseY - amp, 0, h);
-        grad.addColorStop(0, rgba(band % 2 === 0 ? aRgb : bRgb, 0.34 * bright * colorMul));
-        grad.addColorStop(0.55, rgba(band % 2 === 0 ? bRgb : aRgb, 0.12 * bright));
+        grad.addColorStop(0, rgba(band % 2 === 0 ? aRgb : bRgb, 0.38 * bright * colorMul));
+        grad.addColorStop(0.5, rgba(band % 2 === 0 ? bRgb : aRgb, 0.15 * bright * colorMul));
         grad.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = grad;
         ctx.fill();

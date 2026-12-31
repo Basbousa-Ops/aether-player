@@ -849,6 +849,7 @@ export const CinemaMode: React.FC = () => {
   const lyricsSettings = usePlayerStore((s) => s.lyricsSettings);
   const lyricsTranslation = usePlayerStore((s) => s.lyricsTranslation);
   const artworkQuality = usePlayerStore((s) => s.appearanceSettings.artworkQuality);
+  const reduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const repeatMode = usePlayerStore((s) => s.repeatMode);
   const shuffle = usePlayerStore((s) => s.shuffle);
@@ -1310,7 +1311,7 @@ export const CinemaMode: React.FC = () => {
         accent={accentColor}
         secondary={secondaryColor}
         coverImage={loadedCoverImg}
-        active={cinemaOpen && isPlaying}
+        active={cinemaOpen && isPlaying && !reduceMotion}
       />
 
       {/* TOP BAR: Minimal Auto-Hiding HUD */}
@@ -1542,7 +1543,7 @@ export const CinemaMode: React.FC = () => {
               <StageVisualizerCanvas
                 accent={activePalette.hexA}
                 secondary={activePalette.hexB}
-                active={cinemaOpen && isPlaying}
+                active={cinemaOpen && isPlaying && !reduceMotion}
               />
             </div>
           </div>
@@ -1723,7 +1724,7 @@ export const CinemaMode: React.FC = () => {
             <OrbitVisualizerCanvas
               accent={activePalette.hexA}
               secondary={activePalette.hexB}
-              active={cinemaOpen && isPlaying}
+              active={cinemaOpen && isPlaying && !reduceMotion}
             />
             <div className="relative z-10 flex flex-col items-center gap-6 text-center">
               <CinemaCoverArt
@@ -2449,7 +2450,7 @@ export const CinemaMode: React.FC = () => {
       {cinemaDrawerOpen && (
         <aside
           onClick={(e) => e.stopPropagation()}
-          className="glass-modal fixed right-5 top-18 bottom-28 z-40 flex w-[calc(100vw-2.5rem)] max-w-[404px] flex-col overflow-hidden rounded-3xl bg-[#0b0d17]/90 shadow-2xl animate-panel-slide"
+          className="glass-menu animate-iris-tr fixed right-5 top-18 bottom-28 z-40 flex w-[calc(100vw-2.5rem)] max-w-[404px] flex-col overflow-hidden rounded-3xl shadow-2xl"
         >
           {/* Drawer Header + 5-Tab Bar */}
           <div className="border-b border-white/10 px-4 pt-3.5 pb-2.5 space-y-2.5">
@@ -2503,7 +2504,7 @@ export const CinemaMode: React.FC = () => {
                   {CINEMA_LOOKS.map((look) => {
                     const selected = lookId === look.id;
                     const shouldAnimateThumb =
-                      isPlaying && hoveredLookId === look.id;
+                      isPlaying && !reduceMotion && hoveredLookId === look.id;
                     return (
                       <button
                         key={look.id}
@@ -2515,8 +2516,8 @@ export const CinemaMode: React.FC = () => {
                         onClick={() => updateCinemaConfig({ lookId: look.id })}
                         className={`group relative flex flex-col overflow-hidden rounded-2xl border text-left transition-all ${
                           selected
-                            ? 'border-[var(--aether-accent)] bg-white/[0.12] ring-2 ring-[var(--aether-accent)]/40'
-                            : 'border-white/10 bg-white/[0.04] hover:border-white/25 hover:bg-white/[0.08]'
+                            ? 'border-[var(--aether-accent)] bg-white/[0.12] ring-2 ring-[var(--aether-accent)]/40 hover:border-white/75'
+                            : 'border-white/10 bg-white/[0.04] hover:border-white/75 hover:bg-white/[0.08]'
                         }`}
                       >
                         <div className="relative h-20 w-full overflow-hidden bg-black">

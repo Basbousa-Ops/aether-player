@@ -217,6 +217,7 @@ export const ExpandedPlayer: React.FC = () => {
   const secondaryColor = usePlayerStore((s) => s.secondaryColor);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const artworkQuality = usePlayerStore((s) => s.appearanceSettings.artworkQuality);
+  const reduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
   const cinemaConfig = usePlayerStore((s) => s.cinemaConfig);
   const canGoBack = usePlayerStore((s) => s.canGoBack);
 
@@ -378,7 +379,7 @@ export const ExpandedPlayer: React.FC = () => {
       <WaveRibbonCanvas
         accent={accentColor}
         secondary={secondaryColor}
-        active={isPlaying && Boolean(currentTrack)}
+        active={isPlaying && Boolean(currentTrack) && !reduceMotion}
       />
 
       {/* Top Header */}
@@ -892,17 +893,22 @@ export const ExpandedPlayer: React.FC = () => {
                     </button>
                   </div>
                   {activeLine ? (
-                    <div className="space-y-1">
+                    <div className="space-y-1.5 overflow-hidden">
                       <p
+                        key={`active-${activeIdx}`}
                         dir={isRtlText(activeLine.text) ? 'rtl' : 'ltr'}
-                        className="text-sm sm:text-base font-bold text-white leading-snug"
+                        className="origin-left text-sm sm:text-base font-bold text-white leading-snug transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] scale-[1.02] opacity-100"
+                        style={{
+                          textShadow: '0 0 18px rgba(255, 255, 255, 0.35)',
+                        }}
                       >
                         {activeLine.text}
                       </p>
                       {nextLine && (
                         <p
+                          key={`next-${activeIdx + 1}`}
                           dir={isRtlText(nextLine.text) ? 'rtl' : 'ltr'}
-                          className="text-xs text-white/50 truncate"
+                          className="origin-left text-xs text-white/45 truncate transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] scale-[0.98] opacity-65"
                         >
                           {nextLine.text}
                         </p>

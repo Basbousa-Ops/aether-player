@@ -5,6 +5,7 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clapperboard,
   Disc3,
@@ -604,7 +605,7 @@ export const PlayerBar: React.FC = () => {
               </button>
 
               {speedOpen && (
-                <div className="glass-modal absolute bottom-11 right-0 z-50 w-[336px] rounded-2xl bg-[#0d101f]/95 p-4 text-xs space-y-3.5 animate-fade-up">
+                <div className="glass-menu animate-iris-br absolute bottom-11 right-0 z-50 w-[min(336px,calc(100vw-24px))] max-h-[min(460px,calc(100vh-120px))] overflow-y-auto aether-scroll rounded-2xl p-4 text-xs space-y-3.5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 text-[var(--aether-accent)]" />
@@ -792,474 +793,473 @@ export const PlayerBar: React.FC = () => {
               </button>
 
               {moreOpen && (
-                <div className="glass-modal absolute bottom-11 right-0 z-50 w-56 rounded-2xl bg-[#0d101f]/95 p-1.5 text-xs text-white shadow-2xl animate-fade-up">
-                  {/* Song options > */}
-                  <div
-                    className="relative"
-                    onMouseEnter={() => {
-                      setActiveSubmenu('song');
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveSubmenu((cur) => (cur === 'song' ? null : 'song'));
-                        setSongNestedMenu(null);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition-colors ${
-                        activeSubmenu === 'song'
-                          ? 'bg-white/[0.12] text-white'
-                          : 'text-white/85 hover:bg-white/[0.1] hover:text-white'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 font-medium">
-                        <Disc3 className="h-3.5 w-3.5 text-white/65" />
-                        Song options
-                      </span>
-                      <ChevronRight className="h-3.5 w-3.5 text-white/45" />
-                    </button>
+                <div className="glass-menu animate-iris-br absolute bottom-11 right-0 z-50 w-[min(248px,calc(100vw-24px))] max-h-[min(460px,calc(100vh-120px))] overflow-y-auto aether-scroll rounded-2xl p-1.5 text-xs text-white">
+                  {activeSubmenu === null && (
+                    <>
+                      {/* Song options > */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSubmenu('song');
+                          setSongNestedMenu(null);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 transition-colors hover:bg-white/[0.1] hover:text-white"
+                      >
+                        <span className="flex items-center gap-2.5 font-medium">
+                          <Disc3 className="h-3.5 w-3.5 text-white/65" />
+                          Song options
+                        </span>
+                        <ChevronRight className="h-3.5 w-3.5 text-white/45" />
+                      </button>
 
-                    {activeSubmenu === 'song' && (
-                      <div className="glass-modal absolute bottom-0 right-full mr-1.5 z-50 max-h-[min(360px,52vh)] w-56 overflow-y-auto aether-scroll rounded-2xl bg-[#0d101f]/95 p-1.5 text-xs text-white shadow-2xl">
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            void togglePlay();
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          {isPlaying ? (
-                            <Pause className="h-3.5 w-3.5 text-white/65" />
-                          ) : (
-                            <Play className="h-3.5 w-3.5 text-white/65" />
-                          )}
-                          <span>{isPlaying ? 'Pause' : 'Play'}</span>
-                        </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toggleRightPanelTab('details');
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                      >
+                        <span className="flex items-center gap-2.5 font-medium">
+                          <Info className="h-3.5 w-3.5 text-white/65" />
+                          Song details
+                        </span>
+                      </button>
 
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            if (currentTrack) playNext(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          <ListPlus className="h-3.5 w-3.5 text-white/65" />
-                          <span>Play next</span>
-                        </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveView('settings');
+                          setSettingsTab('equalizer');
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                      >
+                        <span className="flex items-center gap-2.5 font-medium">
+                          <Sliders className="h-3.5 w-3.5 text-white/65" />
+                          Equalizer
+                        </span>
+                      </button>
 
-                        {/* Add to playlist (inline accordion — viewport safe) */}
-                        <div>
-                          <button
-                            type="button"
-                            disabled={!currentTrack}
-                            onClick={() =>
-                              setSongNestedMenu((c) => (c === 'playlist' ? null : 'playlist'))
-                            }
-                            className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors disabled:opacity-35 ${
-                              songNestedMenu === 'playlist'
-                                ? 'bg-white/[0.1] text-white'
-                                : 'text-white/85 hover:bg-white/[0.12] hover:text-white'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2.5">
-                              <Plus className="h-3.5 w-3.5 text-white/65" />
-                              Add to playlist
-                            </span>
-                            {songNestedMenu === 'playlist' ? (
-                              <ChevronDown className="h-3.5 w-3.5 text-white/55" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5 text-white/45" />
-                            )}
-                          </button>
+                      {/* Audio output > */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSubmenu('audio');
+                          setSongNestedMenu(null);
+                          void loadAudioOutputs();
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 transition-colors hover:bg-white/[0.1] hover:text-white"
+                      >
+                        <span className="flex items-center gap-2.5 font-medium">
+                          <Radio className="h-3.5 w-3.5 text-white/65" />
+                          Audio output
+                        </span>
+                        <ChevronRight className="h-3.5 w-3.5 text-white/45" />
+                      </button>
 
-                          {songNestedMenu === 'playlist' && currentTrack && (
-                            <div className="my-1 ml-2 max-h-40 overflow-y-auto aether-scroll rounded-xl border border-white/10 bg-white/[0.04] p-1 space-y-0.5">
-                              {userPlaylists.length === 0 ? (
-                                <div className="px-2.5 py-1.5 text-[11px] text-white/45">
-                                  No playlists yet
-                                </div>
-                              ) : (
-                                userPlaylists.map((pl) => (
-                                  <button
-                                    key={pl.id}
-                                    type="button"
-                                    onClick={() => {
-                                      void addTrackToPlaylist(pl.id, currentTrack);
-                                      setMoreOpen(false);
-                                    }}
-                                    className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/85 hover:bg-white/[0.12] hover:text-white"
-                                  >
-                                    {pl.name}
-                                  </button>
-                                ))
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            if (currentTrack) void toggleFavorite(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          <Heart
+                      {/* 8D sound quick toggle */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAudioFx(audioFx === '8d' ? 'none' : '8d');
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                      >
+                        <span className="flex items-center gap-2.5 font-medium">
+                          <Sparkles
                             className={`h-3.5 w-3.5 ${
-                              isFav ? 'fill-rose-400 text-rose-400' : 'text-white/65'
+                              audioFx === '8d' ? 'text-[var(--aether-accent)]' : 'text-white/65'
                             }`}
                           />
-                          <span>{isFav ? 'Unlike' : 'Like'}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            if (currentTrack) addToQueue(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                          8D sound
+                        </span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                            audioFx === '8d'
+                              ? 'bg-[var(--aether-accent)]/25 text-[var(--aether-accent)]'
+                              : 'bg-white/10 text-white/45'
+                          }`}
                         >
-                          <ListMusic className="h-3.5 w-3.5 text-white/65" />
-                          <span>Add to queue</span>
-                        </button>
+                          {audioFx === '8d' ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
 
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            if (currentTrack) setSwapSourceTrack(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          <ArrowLeftRight className="h-3.5 w-3.5 text-white/65" />
-                          <span>Swap Audio Source</span>
-                        </button>
+                      <div className="my-1 h-px bg-white/10" />
 
-                        {/* Sleep timer (inline accordion — viewport safe) */}
-                        <div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSongNestedMenu((c) => (c === 'sleep' ? null : 'sleep'))
-                            }
-                            className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors ${
-                              songNestedMenu === 'sleep'
-                                ? 'bg-white/[0.1] text-white'
-                                : 'text-white/85 hover:bg-white/[0.12] hover:text-white'
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          if (currentTrack) setCinemaOpen(true);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <span className="flex items-center gap-2.5 font-medium">
+                          <Clapperboard className="h-3.5 w-3.5 text-white/65" />
+                          Cinema mode
+                        </span>
+                        <span className="font-mono text-[10px] text-white/40">C</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void toggleMiniplayer();
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                      >
+                        <span className="flex items-center gap-2.5 font-medium">
+                          <PictureInPicture2
+                            className={`h-3.5 w-3.5 ${
+                              miniplayerOpen ? 'text-[var(--aether-accent)]' : 'text-white/65'
                             }`}
-                          >
-                            <span className="flex items-center gap-2.5">
-                              <Moon
-                                className={`h-3.5 w-3.5 ${
-                                  sleepTimerMode !== 'off'
-                                    ? 'text-indigo-300'
-                                    : 'text-white/65'
-                                }`}
-                              />
-                              <span>Sleep timer</span>
-                            </span>
-                            {songNestedMenu === 'sleep' ? (
-                              <ChevronDown className="h-3.5 w-3.5 text-white/55" />
+                          />
+                          Mini player
+                        </span>
+                        <span className="font-mono text-[10px] text-white/40">
+                          Ctrl+Shift+M
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void toggleFullscreen();
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                      >
+                        <span className="flex items-center gap-2.5 font-medium">
+                          {isFullscreen ? (
+                            <Minimize2 className="h-3.5 w-3.5 text-[var(--aether-accent)]" />
+                          ) : (
+                            <Maximize2 className="h-3.5 w-3.5 text-white/65" />
+                          )}
+                          {isFullscreen ? 'Exit full screen' : 'Full screen'}
+                        </span>
+                        <span className="font-mono text-[10px] text-white/40">F11</span>
+                      </button>
+                    </>
+                  )}
+
+                  {activeSubmenu === 'song' && (
+                    <div className="animate-tab-enter space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSubmenu(null);
+                          setSongNestedMenu(null);
+                        }}
+                        className="mb-1 flex w-full items-center gap-2 rounded-xl border-b border-white/10 px-2.5 py-1.5 text-left text-[11px] font-bold uppercase tracking-wider text-white/65 hover:bg-white/[0.08] hover:text-white"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        <span>Song options</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          void togglePlay();
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        {isPlaying ? (
+                          <Pause className="h-3.5 w-3.5 text-white/65" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5 text-white/65" />
+                        )}
+                        <span>{isPlaying ? 'Pause' : 'Play'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          if (currentTrack) playNext(currentTrack);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <ListPlus className="h-3.5 w-3.5 text-white/65" />
+                        <span>Play next</span>
+                      </button>
+
+                      {/* Add to playlist (inline accordion — viewport safe) */}
+                      <div>
+                        <button
+                          type="button"
+                          disabled={!currentTrack}
+                          onClick={() =>
+                            setSongNestedMenu((c) => (c === 'playlist' ? null : 'playlist'))
+                          }
+                          className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors disabled:opacity-35 ${
+                            songNestedMenu === 'playlist'
+                              ? 'bg-white/[0.1] text-white'
+                              : 'text-white/85 hover:bg-white/[0.12] hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Plus className="h-3.5 w-3.5 text-white/65" />
+                            Add to playlist
+                          </span>
+                          {songNestedMenu === 'playlist' ? (
+                            <ChevronDown className="h-3.5 w-3.5 text-white/55" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 text-white/45" />
+                          )}
+                        </button>
+
+                        {songNestedMenu === 'playlist' && currentTrack && (
+                          <div className="my-1 ml-2 max-h-36 overflow-y-auto aether-scroll rounded-xl border border-white/10 bg-white/[0.04] p-1 space-y-0.5">
+                            {userPlaylists.length === 0 ? (
+                              <div className="px-2.5 py-1.5 text-[11px] text-white/45">
+                                No playlists yet
+                              </div>
                             ) : (
-                              <ChevronRight className="h-3.5 w-3.5 text-white/45" />
+                              userPlaylists.map((pl) => (
+                                <button
+                                  key={pl.id}
+                                  type="button"
+                                  onClick={() => {
+                                    void addTrackToPlaylist(pl.id, currentTrack);
+                                    setMoreOpen(false);
+                                  }}
+                                  className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/85 hover:bg-white/[0.12] hover:text-white"
+                                >
+                                  {pl.name}
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          if (currentTrack) void toggleFavorite(currentTrack);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <Heart
+                          className={`h-3.5 w-3.5 ${
+                            isFav ? 'fill-rose-400 text-rose-400' : 'text-white/65'
+                          }`}
+                        />
+                        <span>{isFav ? 'Unlike' : 'Like'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          if (currentTrack) addToQueue(currentTrack);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <ListMusic className="h-3.5 w-3.5 text-white/65" />
+                        <span>Add to queue</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          if (currentTrack) setSwapSourceTrack(currentTrack);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5 text-white/65" />
+                        <span>Swap Audio Source</span>
+                      </button>
+
+                      {/* Sleep timer (inline accordion — viewport safe) */}
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSongNestedMenu((c) => (c === 'sleep' ? null : 'sleep'))
+                          }
+                          className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors ${
+                            songNestedMenu === 'sleep'
+                              ? 'bg-white/[0.1] text-white'
+                              : 'text-white/85 hover:bg-white/[0.12] hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Moon
+                              className={`h-3.5 w-3.5 ${
+                                sleepTimerMode !== 'off'
+                                  ? 'text-indigo-300'
+                                  : 'text-white/65'
+                              }`}
+                            />
+                            <span>Sleep timer</span>
+                          </span>
+                          {songNestedMenu === 'sleep' ? (
+                            <ChevronDown className="h-3.5 w-3.5 text-white/55" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 text-white/45" />
+                          )}
+                        </button>
+
+                        {songNestedMenu === 'sleep' && (
+                          <div className="my-1 ml-2 rounded-xl border border-white/10 bg-white/[0.04] p-1 space-y-0.5">
+                            {SLEEP_OPTIONS.map((opt) => {
+                              const isActiveOpt =
+                                (opt.endOfTrack && sleepTimerMode === 'end_of_track') ||
+                                (!opt.endOfTrack && opt.minutes === null && sleepTimerMode === 'off');
+                              return (
+                                <button
+                                  key={opt.label}
+                                  type="button"
+                                  onClick={() => {
+                                    if (opt.endOfTrack) {
+                                      setSleepTimerEndOfTrack();
+                                    } else {
+                                      setSleepTimer(opt.minutes);
+                                    }
+                                    setMoreOpen(false);
+                                  }}
+                                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/85 hover:bg-white/[0.12] hover:text-white"
+                                >
+                                  <span>{opt.label}</span>
+                                  {isActiveOpt && (
+                                    <Check className="h-3 w-3 text-[var(--aether-accent)]" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="my-1 h-px bg-white/10" />
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          if (currentTrack) void startTrackRadio(currentTrack);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <Radio className="h-3.5 w-3.5 text-white/65" />
+                        <span>Go to Track Radio</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          if (currentTrack) setCreditsTrack(currentTrack);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-white/65" />
+                        <span>Track Credits</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          if (currentTrack) void downloadTrack(currentTrack);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <Download className="h-3.5 w-3.5 text-white/65" />
+                        <span>Download Track</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          void handleGoToArtist(currentTrack?.artist);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <User className="h-3.5 w-3.5 text-white/65" />
+                        <span>Go to artist</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        onClick={() => {
+                          void handleCopyShareLink();
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <Share2 className="h-3.5 w-3.5 text-white/65" />
+                        <span>Share / Copy link</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!currentTrack || savingPicture}
+                        onClick={() => {
+                          void handleSaveAsPicture();
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5 text-white/65" />
+                        <span>Save as a picture</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {activeSubmenu === 'audio' && (
+                    <div className="animate-tab-enter space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubmenu(null)}
+                        className="mb-1 flex w-full items-center gap-2 rounded-xl border-b border-white/10 px-2.5 py-1.5 text-left text-[11px] font-bold uppercase tracking-wider text-white/65 hover:bg-white/[0.08] hover:text-white"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        <span>Output Device</span>
+                      </button>
+                      {(audioOutputs.length > 0
+                        ? audioOutputs
+                        : [{ deviceId: 'default', label: 'System Default' }]
+                      ).map((dev) => {
+                        const selected = audioOutputDeviceId === dev.deviceId;
+                        return (
+                          <button
+                            key={dev.deviceId}
+                            type="button"
+                            onClick={() => {
+                              void setAudioOutputDevice(dev.deviceId);
+                              setMoreOpen(false);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
+                          >
+                            <span className="truncate">{dev.label}</span>
+                            {selected && (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-[var(--aether-accent)]" />
                             )}
                           </button>
-
-                          {songNestedMenu === 'sleep' && (
-                            <div className="my-1 ml-2 rounded-xl border border-white/10 bg-white/[0.04] p-1 space-y-0.5">
-                              {SLEEP_OPTIONS.map((opt) => {
-                                const isActiveOpt =
-                                  (opt.endOfTrack && sleepTimerMode === 'end_of_track') ||
-                                  (!opt.endOfTrack && opt.minutes === null && sleepTimerMode === 'off');
-                                return (
-                                  <button
-                                    key={opt.label}
-                                    type="button"
-                                    onClick={() => {
-                                      if (opt.endOfTrack) {
-                                        setSleepTimerEndOfTrack();
-                                      } else {
-                                        setSleepTimer(opt.minutes);
-                                      }
-                                      setMoreOpen(false);
-                                    }}
-                                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/85 hover:bg-white/[0.12] hover:text-white"
-                                  >
-                                    <span>{opt.label}</span>
-                                    {isActiveOpt && (
-                                      <Check className="h-3 w-3 text-[var(--aether-accent)]" />
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="my-1 h-px bg-white/10" />
-
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            if (currentTrack) void startTrackRadio(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          <Radio className="h-3.5 w-3.5 text-white/65" />
-                          <span>Go to Track Radio</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            if (currentTrack) setCreditsTrack(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          <FileText className="h-3.5 w-3.5 text-white/65" />
-                          <span>Track Credits</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            if (currentTrack) void downloadTrack(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          <Download className="h-3.5 w-3.5 text-white/65" />
-                          <span>Download Track</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            void handleGoToArtist(currentTrack?.artist);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          <User className="h-3.5 w-3.5 text-white/65" />
-                          <span>Go to artist</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={!currentTrack}
-                          onClick={() => {
-                            void handleCopyShareLink();
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          <Share2 className="h-3.5 w-3.5 text-white/65" />
-                          <span>Share / Copy link</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={!currentTrack || savingPicture}
-                          onClick={() => {
-                            void handleSaveAsPicture();
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                        >
-                          <ImageIcon className="h-3.5 w-3.5 text-white/65" />
-                          <span>Save as a picture</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toggleRightPanelTab('details');
-                      setMoreOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                  >
-                    <span className="flex items-center gap-2.5 font-medium">
-                      <Info className="h-3.5 w-3.5 text-white/65" />
-                      Song details
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveView('settings');
-                      setSettingsTab('equalizer');
-                      setMoreOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                  >
-                    <span className="flex items-center gap-2.5 font-medium">
-                      <Sliders className="h-3.5 w-3.5 text-white/65" />
-                      Equalizer
-                    </span>
-                  </button>
-
-                  {/* Audio output > */}
-                  <div
-                    className="relative"
-                    onMouseEnter={() => {
-                      setActiveSubmenu('audio');
-                      setSongNestedMenu(null);
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveSubmenu((c) => (c === 'audio' ? null : 'audio'));
-                        setSongNestedMenu(null);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition-colors ${
-                        activeSubmenu === 'audio'
-                          ? 'bg-white/[0.12] text-white'
-                          : 'text-white/85 hover:bg-white/[0.1] hover:text-white'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 font-medium">
-                        <Radio className="h-3.5 w-3.5 text-white/65" />
-                        Audio output
-                      </span>
-                      <ChevronRight className="h-3.5 w-3.5 text-white/45" />
-                    </button>
-
-                    {activeSubmenu === 'audio' && (
-                      <div className="glass-modal absolute bottom-0 right-full mr-1.5 z-50 max-h-56 w-56 overflow-y-auto aether-scroll rounded-2xl bg-[#0d101f]/95 p-1.5 text-xs shadow-2xl">
-                        <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white/45">
-                          Output Device
-                        </div>
-                        {(audioOutputs.length > 0
-                          ? audioOutputs
-                          : [{ deviceId: 'default', label: 'System Default' }]
-                        ).map((dev) => {
-                          const selected = audioOutputDeviceId === dev.deviceId;
-                          return (
-                            <button
-                              key={dev.deviceId}
-                              type="button"
-                              onClick={() => {
-                                void setAudioOutputDevice(dev.deviceId);
-                                setMoreOpen(false);
-                              }}
-                              className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                            >
-                              <span className="truncate">{dev.label}</span>
-                              {selected && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-[var(--aether-accent)]" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 8D sound quick toggle */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAudioFx(audioFx === '8d' ? 'none' : '8d');
-                      setMoreOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                  >
-                    <span className="flex items-center gap-2.5 font-medium">
-                      <Sparkles
-                        className={`h-3.5 w-3.5 ${
-                          audioFx === '8d' ? 'text-[var(--aether-accent)]' : 'text-white/65'
-                        }`}
-                      />
-                      8D sound
-                    </span>
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                        audioFx === '8d'
-                          ? 'bg-[var(--aether-accent)]/25 text-[var(--aether-accent)]'
-                          : 'bg-white/10 text-white/45'
-                      }`}
-                    >
-                      {audioFx === '8d' ? 'ON' : 'OFF'}
-                    </span>
-                  </button>
-
-                  <div className="my-1 h-px bg-white/10" />
-
-                  <button
-                    type="button"
-                    disabled={!currentTrack}
-                    onClick={() => {
-                      if (currentTrack) setCinemaOpen(true);
-                      setMoreOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white disabled:opacity-35"
-                  >
-                    <span className="flex items-center gap-2.5 font-medium">
-                      <Clapperboard className="h-3.5 w-3.5 text-white/65" />
-                      Cinema mode
-                    </span>
-                    <span className="font-mono text-[10px] text-white/40">C</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void toggleMiniplayer();
-                      setMoreOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                  >
-                    <span className="flex items-center gap-2.5 font-medium">
-                      <PictureInPicture2
-                        className={`h-3.5 w-3.5 ${
-                          miniplayerOpen ? 'text-[var(--aether-accent)]' : 'text-white/65'
-                        }`}
-                      />
-                      Mini player
-                    </span>
-                    <span className="font-mono text-[10px] text-white/40">
-                      Ctrl+Shift+M
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void toggleFullscreen();
-                      setMoreOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                  >
-                    <span className="flex items-center gap-2.5 font-medium">
-                      {isFullscreen ? (
-                        <Minimize2 className="h-3.5 w-3.5 text-[var(--aether-accent)]" />
-                      ) : (
-                        <Maximize2 className="h-3.5 w-3.5 text-white/65" />
-                      )}
-                      {isFullscreen ? 'Exit full screen' : 'Full screen'}
-                    </span>
-                    <span className="font-mono text-[10px] text-white/40">F11</span>
-                  </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
