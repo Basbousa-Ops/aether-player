@@ -56,6 +56,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
 
   const [prefs, setPrefs] = useState<GlassPrefs>(() => storeGlassPrefs || loadGlassPrefs());
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const blurCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     setPrefs(storeGlassPrefs);
@@ -121,6 +122,38 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     currentTrack?.artwork_url
       ? getThumbnailUrl(currentTrack.artwork_url, proxyPort, 'card', artworkQuality)
       : '';
+
+  // Pre-blur album backdrop ONCE per track change into a tiny 96x64 offscreen canvas (0.0% idle GPU/CPU)
+  useEffect(() => {
+    const canvas = blurCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (!blurredArtUrl) {
+      ctx.clearRect(0, 0, 96, 64);
+      return;
+    }
+
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      ctx.clearRect(0, 0, 96, 64);
+      ctx.filter = 'blur(8px) saturate(1.5)';
+      ctx.drawImage(img, -24, -24, 144, 112);
+      ctx.filter = 'none';
+    };
+    img.onerror = () => {
+      if (cancelled) return;
+      ctx.clearRect(0, 0, 96, 64);
+    };
+    img.src = blurredArtUrl;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [blurredArtUrl]);
 
   let backgroundColor = customBackground || activeTheme.bg;
   let backgroundImage: string;
@@ -305,13 +338,14 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
         transition: 'background-color 0.8s ease, background-image 0.8s ease',
       }}
     >
-      {blurredArtUrl && (
-        <img
-          src={blurredArtUrl}
-          alt=""
-          className="absolute inset-0 h-full w-full scale-125 object-cover opacity-[0.22] blur-[72px] saturate-150 transition-opacity duration-700"
-        />
-      )}
+      <canvas
+        ref={blurCanvasRef}
+        width={96}
+        height={64}
+        className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-700 ${
+          blurredArtUrl ? 'opacity-[0.22]' : 'opacity-0'
+        }`}
+      />
       {prefs.sceneId !== 'calm' && (
         <canvas
           ref={canvasRef}

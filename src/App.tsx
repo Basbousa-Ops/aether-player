@@ -116,21 +116,6 @@ const MainDesktopApp: React.FC = () => {
     };
   }, []);
 
-  // Mouse-following specular glass lighting across all .glass-* and .hero-banner surfaces
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
-      const glass = target.closest('.glass-panel, .glass-pill, .glass-card, .glass-dock, .hero-banner') as HTMLElement | null;
-      if (!glass) return;
-      const r = glass.getBoundingClientRect();
-      glass.style.setProperty('--mx', `${(e.clientX - r.left).toFixed(1)}px`);
-      glass.style.setProperty('--my', `${(e.clientY - r.top).toFixed(1)}px`);
-    };
-    window.addEventListener('pointermove', onMove, { passive: true });
-    return () => window.removeEventListener('pointermove', onMove);
-  }, []);
-
   // Drag-to-resize sidebar (snaps to 72px covers-only rail when dragged narrow!)
   useEffect(() => {
     if (!isResizingSidebar) return;
@@ -287,7 +272,7 @@ const MainDesktopApp: React.FC = () => {
         )}
 
         {/* Right Side: Top Floating Pills -> [Main + RightPanel] -> Full-width Floating Capsule PlayerBar */}
-        <div className="relative flex flex-1 min-w-0 flex-col gap-[var(--gap,12px)] overflow-hidden">
+        <div className="relative flex flex-1 min-h-0 min-w-0 flex-col gap-[var(--gap,12px)] overflow-visible">
           <TitleBar
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}

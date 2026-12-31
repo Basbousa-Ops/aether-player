@@ -159,13 +159,14 @@ export function setStoredArtworkQuality(quality: ArtworkQuality): void {
 
 /**
  * Memory-smart artwork URL optimizer:
- * - 'card': downsizes Google/YTM =w544-h544 -> quality-scaled size to save GPU texture RAM across grids/rows.
- * - 'hero': upgrades Google/YTM =w226-h226 -> quality-scaled high-res for Now Playing / Cinema / Playlist covers.
+ * - 'thumb': compact thumbnails (40–56px UI rows/bars) to minimize decoded GPU texture RAM.
+ * - 'card': downsizes album/playlist cards (~155px grids) cleanly for HiDPI displays.
+ * - 'hero': high-res artwork for Now Playing / Cinema / Playlist covers.
  */
 export function getThumbnailUrl(
   artworkUrl?: string | null,
   proxyPort?: number | null,
-  size: 'card' | 'hero' = 'card',
+  size: 'thumb' | 'card' | 'hero' = 'card',
   quality?: ArtworkQuality
 ): string {
   if (!artworkUrl) return '';
@@ -185,6 +186,13 @@ export function getThumbnailUrl(
           : resolvedQuality === 'highest'
             ? '=w1080-h1080-l95-rj'
             : '=w544-h544-l90-rj';
+    } else if (size === 'thumb') {
+      targetParam =
+        resolvedQuality === 'low'
+          ? '=w96-h96-l80-rj'
+          : resolvedQuality === 'highest'
+            ? '=w180-h180-l90-rj'
+            : '=w120-h120-l85-rj';
     } else {
       targetParam =
         resolvedQuality === 'low'
@@ -199,6 +207,22 @@ export function getThumbnailUrl(
     } else if (/=s\d+[^&?]*/.test(optimized)) {
       optimized = optimized.replace(/=s\d+[^&?]*/, targetParam);
     }
+  } else if (
+    (size === 'thumb' || size === 'card') &&
+    resolvedQuality !== 'highest' &&
+    optimized.includes('i.scdn.co/image/ab67616d0000b273')
+  ) {
+    // Only downgrade known-safe Spotify album hash (640px -> 300px); keep playlists (ab67706f) & artists (ab676161) untouched.
+    optimized = optimized.replace('ab67616d0000b273', 'ab67616d00001e02');
+  } else if (
+    (size === 'thumb' || size === 'card') &&
+    resolvedQuality !== 'highest' &&
+    optimized.includes('sndcdn.com')
+  ) {
+    optimized = optimized.replace(
+      '-t500x500.',
+      size === 'thumb' ? '-large.' : '-t200x200.'
+    );
   }
 
   return getProxiedArtworkUrl(optimized, proxyPort);

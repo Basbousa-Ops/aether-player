@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   Clock,
@@ -21,7 +21,167 @@ import {
   getTimeGreeting,
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
-import type { HomeCard, Track } from '../types/aether';
+import type { HomeCard, ListeningStats, Track } from '../types/aether';
+
+const DAILY_LISTENING_STORAGE_KEY = 'aether_daily_listening_v1';
+
+interface DailyListeningEntry {
+  ms: number;
+  plays: number;
+}
+
+interface DailyListeningLedger {
+  lastTotalMs: number;
+  lastTotalPlays: number;
+  days: Record<string, DailyListeningEntry>;
+}
+
+interface DailyListeningBar {
+  key: string;
+  height: number;
+  title: string;
+  isToday: boolean;
+}
+
+function getLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getLast7Days(): { key: string; label: string }[] {
+  const now = new Date();
+  const days: { key: string; label: string }[] = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+    days.push({
+      key: getLocalDateKey(dt),
+      label: dt.toLocaleDateString('en-US', {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+      }),
+    });
+  }
+  return days;
+}
+
+function readDailyListeningLedger(): DailyListeningLedger {
+  try {
+    const raw = localStorage.getItem(DAILY_LISTENING_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<DailyListeningLedger>;
+      const days: Record<string, DailyListeningEntry> = {};
+      if (parsed.days && typeof parsed.days === 'object') {
+        for (const [k, v] of Object.entries(parsed.days)) {
+          if (v && typeof v === 'object') {
+            const ms = Number((v as DailyListeningEntry).ms);
+            const plays = Number((v as DailyListeningEntry).plays);
+            days[k] = {
+              ms: Number.isFinite(ms) && ms > 0 ? ms : 0,
+              plays: Number.isFinite(plays) && plays > 0 ? plays : 0,
+            };
+          }
+        }
+      }
+      return {
+        lastTotalMs:
+          Number.isFinite(parsed.lastTotalMs) && (parsed.lastTotalMs ?? 0) >= 0
+            ? (parsed.lastTotalMs as number)
+            : 0,
+        lastTotalPlays:
+          Number.isFinite(parsed.lastTotalPlays) && (parsed.lastTotalPlays ?? 0) >= 0
+            ? (parsed.lastTotalPlays as number)
+            : 0,
+        days,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { lastTotalMs: 0, lastTotalPlays: 0, days: {} };
+}
+
+function build7DayBars(ledger: DailyListeningLedger): DailyListeningBar[] {
+  const windowDays = getLast7Days();
+  const entries = windowDays.map((d) => ledger.days[d.key] ?? { ms: 0, plays: 0 });
+  const maxMs = Math.max(...entries.map((e) => e.ms), 0);
+  const maxPlays = Math.max(...entries.map((e) => e.plays), 0);
+
+  return windowDays.map((d, idx) => {
+    const entry = entries[idx];
+    const mins = Math.round(entry.ms / 60000);
+    const playLabel = entry.plays === 1 ? 'play' : 'plays';
+    let height = 4;
+    if (entry.ms > 0 || entry.plays > 0) {
+      const ratio =
+        maxMs > 0
+          ? entry.ms / maxMs
+          : maxPlays > 0
+            ? entry.plays / maxPlays
+            : 0;
+      height = Math.max(6, Math.min(36, Math.round(4 + ratio * 32)));
+    }
+    return {
+      key: d.key,
+      height,
+      title: `${d.label}: ${mins} min · ${entry.plays} ${playLabel}`,
+      isToday: idx === 6,
+    };
+  });
+}
+
+function reconcileDailyListening(stats: ListeningStats | null): DailyListeningBar[] {
+  const ledger = readDailyListeningLedger();
+  const windowDays = getLast7Days();
+  const validKeys = new Set(windowDays.map((d) => d.key));
+  const prunedDays: Record<string, DailyListeningEntry> = {};
+  for (const key of Object.keys(ledger.days)) {
+    if (validKeys.has(key)) {
+      prunedDays[key] = ledger.days[key];
+    }
+  }
+  ledger.days = prunedDays;
+
+  if (stats) {
+    const todayKey = windowDays[windowDays.length - 1].key;
+    const totalMs = Math.max(0, stats.total_ms || 0);
+    const totalPlays = Math.max(0, stats.total_plays || 0);
+    const hasHistory = Object.keys(ledger.days).length > 0;
+
+    if (!hasHistory && ledger.lastTotalMs === 0 && ledger.lastTotalPlays === 0) {
+      if (totalPlays > 0 || totalMs > 0) {
+        ledger.days[todayKey] = { ms: totalMs, plays: totalPlays };
+      }
+    } else {
+      const deltaMs =
+        totalMs >= ledger.lastTotalMs ? totalMs - ledger.lastTotalMs : totalMs;
+      const deltaPlays =
+        totalPlays >= ledger.lastTotalPlays
+          ? totalPlays - ledger.lastTotalPlays
+          : totalPlays;
+      if (deltaMs > 0 || deltaPlays > 0) {
+        const cur = ledger.days[todayKey] ?? { ms: 0, plays: 0 };
+        ledger.days[todayKey] = {
+          ms: cur.ms + deltaMs,
+          plays: cur.plays + deltaPlays,
+        };
+      }
+    }
+
+    ledger.lastTotalMs = totalMs;
+    ledger.lastTotalPlays = totalPlays;
+
+    try {
+      localStorage.setItem(DAILY_LISTENING_STORAGE_KEY, JSON.stringify(ledger));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  return build7DayBars(ledger);
+}
 
 export const HomeView: React.FC = () => {
   const homeSections = usePlayerStore((s) => s.homeSections);
@@ -48,13 +208,30 @@ export const HomeView: React.FC = () => {
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
 
   const [activeChip, setActiveChip] = useState<'all' | 'music' | 'podcasts' | 'audiobooks'>('all');
+  const [dailyBars, setDailyBars] = useState<DailyListeningBar[]>(() =>
+    build7DayBars(readDailyListeningLedger())
+  );
+  const heroRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setDailyBars(reconcileDailyListening(stats));
+  }, [stats?.total_ms, stats?.total_plays]);
+
+  useEffect(() => {
+    return () => {
+      if (heroRafRef.current !== null) {
+        window.cancelAnimationFrame(heroRafRef.current);
+        heroRafRef.current = null;
+      }
+    };
+  }, []);
 
   const displayName = spotifyStatus?.display_name || null;
   const firstName = displayName ? displayName.trim().split(/\s+/)[0] : null;
   const anyConnected = Boolean(spotifyStatus?.connected);
 
   const heroTrack = currentTrack || favorites[0] || null;
-  const heroArt = heroTrack ? getThumbnailUrl(heroTrack.artwork_url, proxyPort) : null;
+  const heroArt = heroTrack ? getThumbnailUrl(heroTrack.artwork_url, proxyPort, 'card') : null;
   const isHeroLiked = heroTrack ? favorites.some((f) => f.id === heroTrack.id) : false;
 
   const totalMins = Math.round((stats?.total_ms ?? 0) / 60000);
@@ -118,16 +295,33 @@ export const HomeView: React.FC = () => {
   };
 
   const handleHeroPointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
-    e.currentTarget.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
+    const el = e.currentTarget;
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    if (heroRafRef.current !== null) {
+      window.cancelAnimationFrame(heroRafRef.current);
+    }
+    heroRafRef.current = window.requestAnimationFrame(() => {
+      heroRafRef.current = null;
+      const rect = el.getBoundingClientRect();
+      el.style.setProperty('--mx', `${Math.round(clientX - rect.left)}px`);
+      el.style.setProperty('--my', `${Math.round(clientY - rect.top)}px`);
+    });
+  };
+
+  const handleHeroPointerLeave = () => {
+    if (heroRafRef.current !== null) {
+      window.cancelAnimationFrame(heroRafRef.current);
+      heroRafRef.current = null;
+    }
   };
 
   return (
-    <div className="aether-scroll animate-view-enter h-full overflow-y-auto px-2 pb-6 space-y-5 min-w-0">
+    <div className="aether-scroll animate-view-enter h-full overflow-y-auto px-2 pt-1 pb-6 space-y-5 min-w-0">
       {/* 1. Overglow Cinematic Hero Banner (Theme-Adaptive + Subtle Specular Sheen) */}
       <section
         onPointerMove={handleHeroPointerMove}
+        onPointerLeave={handleHeroPointerLeave}
         className="hero-banner @container group relative overflow-hidden rounded-[var(--radius,26px)] border border-white/[0.11] px-7 py-6 min-h-[224px] flex flex-col justify-between transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
         style={{
           background:
@@ -137,9 +331,9 @@ export const HomeView: React.FC = () => {
         }}
       >
 
-        {/* Animated Glowing Ribbon Wave SVG */}
+        {/* Glowing Ribbon Wave SVG (Static + Gentle Hover Transition) */}
         <svg
-          className="hero-wave animate-hero-wave pointer-events-none absolute inset-0 h-full w-full opacity-60"
+          className="hero-wave pointer-events-none absolute inset-0 h-full w-full opacity-60 transition-opacity duration-500 group-hover:opacity-80"
           viewBox="0 0 900 220"
           preserveAspectRatio="none"
         >
@@ -194,13 +388,18 @@ export const HomeView: React.FC = () => {
           {heroArt && (
             <div className="pointer-events-none relative shrink-0 hidden @[560px]:flex items-center justify-center">
               <div
-                className="hero-halo animate-hero-halo absolute h-36 w-36 lg:h-40 lg:w-40 rounded-full bg-gradient-to-tr from-cyan-400/50 via-purple-400/55 to-rose-400/60 blur-lg"
+                className="hero-halo absolute h-40 w-40 lg:h-44 lg:w-44 rounded-full opacity-75 transition-opacity duration-500 group-hover:opacity-100"
+                style={{
+                  background:
+                    'radial-gradient(circle, color-mix(in srgb, var(--accent, var(--aether-accent)) 42%, transparent) 0%, color-mix(in srgb, var(--aether-secondary) 26%, transparent) 48%, transparent 72%)',
+                }}
               />
               <div className="relative h-28 w-28 lg:h-36 lg:w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl transition-transform duration-500 group-hover:scale-[1.03]">
                 <img
                   src={heroArt}
                   alt=""
                   className="h-full w-full rounded-full object-cover"
+                  decoding="async"
                 />
               </div>
             </div>
@@ -277,13 +476,16 @@ export const HomeView: React.FC = () => {
 
         {/* Right 7-Day Mini Bars */}
         <div className="hidden sm:flex items-end gap-1.5 h-10">
-          {[4, 4, 4, 4, 4, 6, 36].map((h, i) => (
+          {dailyBars.map((bar) => (
             <div
-              key={i}
-              className="w-2 rounded-full"
+              key={bar.key}
+              title={bar.title}
+              className="w-2 rounded-full transition-all duration-300"
               style={{
-                height: `${h}px`,
-                backgroundColor: i === 6 ? '#f9b4a8' : 'rgba(255,255,255,0.22)',
+                height: `${bar.height}px`,
+                backgroundColor: bar.isToday
+                  ? 'var(--accent, var(--aether-accent))'
+                  : 'rgba(255,255,255,0.22)',
               }}
             />
           ))}
@@ -291,7 +493,7 @@ export const HomeView: React.FC = () => {
       </section>
 
       {/* 3. Filter Pills (Crisp white active pill like Overglow) */}
-      <div className="flex items-center gap-2 pt-1">
+      <div className="flex items-center gap-2 pt-1 py-0.5">
         {(
           [
             ['all', 'All'],
@@ -339,9 +541,9 @@ export const HomeView: React.FC = () => {
 
       {/* 4. Quick Picks 2-Column Jump-Back-In Grid */}
       {quickPicks.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 py-0.5">
           {quickPicks.map((pl) => {
-            const art = getThumbnailUrl(pl.artwork_url, proxyPort);
+            const art = getThumbnailUrl(pl.artwork_url, proxyPort, 'thumb');
             return (
               <button
                 key={pl.id}
@@ -399,7 +601,10 @@ export const HomeView: React.FC = () => {
 
       {/* Recently Played Strip */}
       {recentTracks.length > 0 && (
-        <section className="space-y-3">
+        <section
+          className="space-y-3 -mx-2 px-2 pb-2"
+          style={{ contentVisibility: 'auto', containIntrinsicSize: '0 220px' }}
+        >
           <div className="flex items-center gap-2">
             <Clock className="h-4 w-4 text-[var(--aether-secondary)]" />
             <h2 className="text-lg font-bold tracking-tight text-white">
@@ -407,9 +612,9 @@ export const HomeView: React.FC = () => {
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 py-0.5">
             {recentTracks.map((track, idx) => {
-              const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
+              const art = getThumbnailUrl(track.artwork_url, proxyPort, 'thumb');
               const isCurrent = currentTrack?.id === track.id;
               const rel = formatReleaseDate(track.release_date);
               return (
@@ -454,7 +659,7 @@ export const HomeView: React.FC = () => {
                     )}
                   </div>
                   {isCurrent && isPlaying && (
-                    <span className="mr-1.5 h-2 w-2 rounded-full bg-[var(--aether-secondary)] animate-pulse shadow-[0_0_8px_var(--aether-secondary)]" />
+                    <span className="mr-1.5 h-2 w-2 rounded-full bg-[var(--aether-secondary)] shadow-[0_0_8px_var(--aether-secondary)]" />
                   )}
                 </button>
               );
@@ -490,7 +695,8 @@ export const HomeView: React.FC = () => {
           return (
             <section
               key={`${section.source}-${section.title}-${sIdx}`}
-              className="space-y-3.5"
+              className="space-y-3.5 -mx-2 px-2 pb-2"
+              style={{ contentVisibility: 'auto', containIntrinsicSize: '0 260px' }}
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <h2 className="truncate text-xl font-bold tracking-tight text-white">
@@ -561,7 +767,7 @@ export const HomeView: React.FC = () => {
 
                           {/* Subtle Kind Pill Badge for Mix/Playlist/Album */}
                           {isEntity && (
-                            <span className="absolute left-2 top-2 inline-flex items-center rounded-full border border-white/15 bg-black/60 px-2 py-0.5 text-[9.5px] font-bold text-white/90 backdrop-blur-md">
+                            <span className="absolute left-2 top-2 inline-flex items-center rounded-full border border-white/15 bg-black/75 px-2 py-0.5 text-[9.5px] font-bold text-white/90">
                               {card.kind === 'album' ? 'Album' : 'Playlist'}
                             </span>
                           )}

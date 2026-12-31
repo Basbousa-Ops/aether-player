@@ -92,10 +92,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header
       data-tauri-drag-region
-      className="relative z-30 flex h-9 min-w-0 shrink-0 items-center justify-between gap-2 select-none"
+      className="relative z-30 flex min-h-10 py-0.5 min-w-0 shrink-0 items-center justify-between gap-2 overflow-visible select-none"
     >
       {/* Left: Individual Overglow Floating Glass Pills */}
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-visible">
         <button
           type="button"
           onClick={() => (onToggleSidebar ? onToggleSidebar() : setActiveView('library'))}
@@ -169,7 +169,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       {/* Right: RightPanel Toggle + Profile Pill + Floating Window Controls Capsule */}
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2 overflow-visible">
 
         {onToggleRightPanel && (
           <button

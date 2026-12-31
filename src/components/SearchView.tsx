@@ -311,7 +311,7 @@ export const SearchView: React.FC = () => {
           )}
 
           {!isArtist && (
-            <span className="absolute left-2 top-2 inline-flex items-center rounded-full border border-white/15 bg-black/65 px-2 py-0.5 text-[9.5px] font-bold text-white/90 backdrop-blur-md">
+            <span className="absolute left-2 top-2 inline-flex items-center rounded-full border border-white/15 bg-black/75 px-2 py-0.5 text-[9.5px] font-bold text-white/90">
               {ent.kind === 'album' ? 'Album' : 'Playlist'}
             </span>
           )}
@@ -373,7 +373,7 @@ export const SearchView: React.FC = () => {
 
       <div className="divide-y divide-white/[0.05]">
         {tracks.map((track, idx) => {
-          const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
+          const art = getThumbnailUrl(track.artwork_url, proxyPort, 'thumb');
           const isCurrent = currentTrack?.id === track.id;
           const isFav = favorites.some((f) => f.id === track.id);
           const rel = formatReleaseDate(track.release_date);
@@ -392,7 +392,7 @@ export const SearchView: React.FC = () => {
                 <div className="flex items-center justify-center text-xs text-white/45">
                   <span className="group-hover:hidden">
                     {isCurrent ? (
-                      <span className="inline-block h-2 w-2 rounded-full bg-[var(--aether-secondary)] animate-pulse" />
+                      <span className="inline-block h-2 w-2 rounded-full bg-[var(--aether-secondary)] shadow-[0_0_8px_var(--aether-secondary)]" />
                     ) : (
                       idx + 1
                     )}

@@ -259,7 +259,7 @@ export const PlayerBar: React.FC = () => {
   };
 
   const isFav = currentTrack ? favorites.some((f) => f.id === currentTrack.id) : false;
-  const artUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'card', artworkQuality);
+  const artUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'thumb', artworkQuality);
   const releaseLabel = formatReleaseDate(currentTrack?.release_date);
   const currentAnalysis = currentTrack ? trackAnalysis[currentTrack.id] ?? null : null;
   const bpmKeyLabel = currentAnalysis
@@ -293,7 +293,7 @@ export const PlayerBar: React.FC = () => {
     muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
 
   return (
-    <footer className="relative z-30 shrink-0">
+    <footer className="relative z-30 shrink-0 overflow-visible">
       {/* Stream error quick recovery strip */}
       {streamError && currentTrack && (
         <div className="mb-1.5 flex items-center justify-between rounded-2xl border border-rose-400/35 bg-rose-950/80 px-3.5 py-1.5 text-xs text-rose-100 backdrop-blur-xl animate-fade-up">
@@ -311,10 +311,10 @@ export const PlayerBar: React.FC = () => {
         </div>
       )}
 
-      <div className="glass-dock @container rounded-[var(--radius,26px)] px-2.5 @[820px]:px-4 py-2">
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(210px,360px)_minmax(0,1fr)] items-center gap-2 @[820px]:gap-3">
+      <div className="glass-dock @container overflow-visible rounded-[var(--radius,26px)] px-2.5 @[820px]:px-4 py-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(210px,360px)_minmax(0,1fr)] items-center gap-2 @[820px]:gap-3 overflow-visible">
           {/* LEFT: Now Playing Info */}
-          <div className="flex min-w-0 items-center gap-2 @[820px]:gap-3">
+          <div className="flex min-w-0 items-center gap-2 @[820px]:gap-3 overflow-visible py-0.5 pl-0.5">
             <button
               type="button"
               onClick={() => setActiveView(activeView === 'expanded' ? 'home' : 'expanded')}
@@ -439,8 +439,8 @@ export const PlayerBar: React.FC = () => {
           </div>
 
           {/* CENTER: Transport Controls + Loopy Seekbar */}
-          <div className="flex w-full min-w-0 flex-col items-center gap-1">
-            <div className="flex items-center gap-1 @[820px]:gap-2">
+          <div className="flex w-full min-w-0 flex-col items-center gap-1 overflow-visible">
+            <div className="flex items-center gap-1 @[820px]:gap-2 overflow-visible py-0.5">
               <button
                 type="button"
                 onClick={toggleShuffle}
@@ -528,7 +528,7 @@ export const PlayerBar: React.FC = () => {
           </div>
 
           {/* RIGHT: Panel Toggles, Speed & Vibes, Volume, More Controls */}
-          <div className="flex min-w-0 items-center justify-end gap-0.5 @[860px]:gap-1">
+          <div className="flex min-w-0 items-center justify-end gap-0.5 @[860px]:gap-1 overflow-visible py-0.5 pr-0.5">
             <button
               type="button"
               onClick={() => toggleRightPanelTab('lyrics')}
