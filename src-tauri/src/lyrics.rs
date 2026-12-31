@@ -666,7 +666,7 @@ async fn fetch_spotify_color_lyrics(
             "[Lyrics] Spotify color-lyrics for {} returned 401; refreshing token & retrying once",
             sid
         );
-        if let Ok(fresh) = crate::spotify::ensure_fresh_spotify_token(db, http, true).await {
+        if let Ok(fresh) = crate::spotify::ensure_fresh_spotify_token_after_401(db, http, &token).await {
             token = fresh;
             client_token = db
                 .get_setting("spotify_client_token")

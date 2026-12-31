@@ -83,6 +83,8 @@ static PROXY_PORT: OnceLock<u16> = OnceLock::new();
 static SILENT_REFRESH_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 static SILENT_REFRESH_WAITER: Lazy<Mutex<Option<oneshot::Sender<SpotifyCapturePayload>>>> =
     Lazy::new(|| Mutex::new(None));
+static SILENT_REFRESH_FAILED_TOKEN: Lazy<std::sync::Mutex<Option<String>>> =
+    Lazy::new(|| std::sync::Mutex::new(None));
 
 pub fn init_runtime(app: AppHandle, proxy_port: u16) {
     let _ = APP_HANDLE.set(app);
@@ -364,7 +366,7 @@ async fn pathfinder_query(
                 "[Spotify] Pathfinder '{}' returned 401; forcing silent token refresh & retrying once",
                 operation_name
             );
-            token = ensure_fresh_spotify_token(db, http, true).await?;
+            token = ensure_fresh_spotify_token_after_401(db, http, &token).await?;
             client_token = db.get_setting(KEY_CLIENT_TOKEN)?.filter(|s| !s.is_empty());
             pathfinder_post_once(
                 http,
@@ -777,11 +779,12 @@ fn build_spotify_capture_script(proxy_port: u16) -> String {
   const origFetch = window.fetch.bind(window);
   let lastKey = '';
   let latestClientToken = null;
+  let pendingCapture = null;
 
-  function sendCapture(token, clientToken, expiresAtMs) {{
+  function flushCapture(token, clientToken, expiresAtMs) {{
     if (!token || typeof token !== 'string' || token.length <= 40) return;
     const ct = clientToken || latestClientToken || null;
-    const key = token + '|' + (ct ? '1' : '0');
+    const key = token + '|' + (ct || '');
     if (key === lastKey) return;
     lastKey = key;
     const body = JSON.stringify({{
@@ -796,6 +799,50 @@ fn build_spotify_capture_script(proxy_port: u16) -> String {
     }}).catch(function() {{}});
   }}
 
+  function onClientToken(ct) {{
+    if (!ct || typeof ct !== 'string') return;
+    const trimmed = ct.trim();
+    if (!trimmed) return;
+    latestClientToken = trimmed;
+    if (pendingCapture) {{
+      const pc = pendingCapture;
+      pendingCapture = null;
+      clearTimeout(pc.timer);
+      flushCapture(pc.token, latestClientToken, pc.expiresAtMs);
+    }}
+  }}
+
+  function sendCapture(token, clientToken, expiresAtMs) {{
+    if (!token || typeof token !== 'string' || token.length <= 40) return;
+    const ct = clientToken || latestClientToken || null;
+    if (ct) {{
+      if (pendingCapture) {{
+        clearTimeout(pendingCapture.timer);
+        pendingCapture = null;
+      }}
+      flushCapture(token, ct, expiresAtMs);
+      return;
+    }}
+    const key = token + '|';
+    if (key === lastKey) return;
+    if (pendingCapture) {{
+      clearTimeout(pendingCapture.timer);
+      const prevExp = pendingCapture.expiresAtMs;
+      pendingCapture = null;
+      if (expiresAtMs == null && typeof prevExp === 'number') {{
+        expiresAtMs = prevExp;
+      }}
+    }}
+    const capturedExp = typeof expiresAtMs === 'number' ? expiresAtMs : null;
+    const timer = setTimeout(function() {{
+      if (pendingCapture && pendingCapture.token === token) {{
+        pendingCapture = null;
+      }}
+      flushCapture(token, latestClientToken, capturedExp);
+    }}, 600);
+    pendingCapture = {{ token: token, expiresAtMs: capturedExp, timer: timer }};
+  }}
+
   function inspectHeaders(hdrs) {{
     if (!hdrs) return null;
     let auth = null;
@@ -803,19 +850,19 @@ fn build_spotify_capture_script(proxy_port: u16) -> String {
       if (hdrs instanceof Headers) {{
         auth = hdrs.get('authorization') || hdrs.get('Authorization');
         const ct = hdrs.get('client-token') || hdrs.get('Client-Token');
-        if (ct) latestClientToken = ct;
+        if (ct) onClientToken(ct);
       }} else if (Array.isArray(hdrs)) {{
         for (const pair of hdrs) {{
           if (!Array.isArray(pair) || pair.length < 2) continue;
           const k = String(pair[0]).toLowerCase();
           if (k === 'authorization') auth = String(pair[1]);
-          else if (k === 'client-token') latestClientToken = String(pair[1]);
+          else if (k === 'client-token') onClientToken(String(pair[1]));
         }}
       }} else if (typeof hdrs === 'object') {{
         for (const k of Object.keys(hdrs)) {{
           const lk = k.toLowerCase();
           if (lk === 'authorization') auth = String(hdrs[k]);
-          else if (lk === 'client-token') latestClientToken = String(hdrs[k]);
+          else if (lk === 'client-token') onClientToken(String(hdrs[k]));
         }}
       }}
     }} catch (_) {{}}
@@ -838,11 +885,20 @@ fn build_spotify_capture_script(proxy_port: u16) -> String {
     }} catch (_) {{}}
 
     const promise = origFetch(input, init);
-    if (urlStr.includes('/api/token') || urlStr.includes('get_access_token')) {{
+    if (urlStr.includes('clienttoken.spotify.com')) {{
       promise.then(function(resp) {{
         try {{
           resp.clone().json().then(function(data) {{
-            if (data && typeof data.accessToken === 'string' && data.accessToken.length > 40) {{
+            const ct = data && data.granted_token && data.granted_token.token;
+            if (ct) onClientToken(ct);
+          }}).catch(function() {{}});
+        }} catch (_) {{}}
+      }}).catch(function() {{}});
+    }} else if (urlStr.includes('/api/token') || urlStr.includes('get_access_token')) {{
+      promise.then(function(resp) {{
+        try {{
+          resp.clone().json().then(function(data) {{
+            if (data && !data.isAnonymous && typeof data.accessToken === 'string' && data.accessToken.length > 40) {{
               sendCapture(data.accessToken, latestClientToken, data.accessTokenExpirationTimestampMs || null);
             }}
           }}).catch(function() {{}});
@@ -856,13 +912,23 @@ fn build_spotify_capture_script(proxy_port: u16) -> String {
   const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
   XMLHttpRequest.prototype.open = function(method, url) {{
     this.__aetherUrl = typeof url === 'string' ? url : '';
+    if (this.__aetherUrl.includes('clienttoken.spotify.com') && !this.__aetherCtHooked) {{
+      this.__aetherCtHooked = true;
+      this.addEventListener('load', function() {{
+        try {{
+          const data = JSON.parse(this.responseText);
+          const ct = data && data.granted_token && data.granted_token.token;
+          if (ct) onClientToken(ct);
+        }} catch (_) {{}}
+      }});
+    }}
     return origOpen.apply(this, arguments);
   }};
   XMLHttpRequest.prototype.setRequestHeader = function(name, value) {{
     try {{
       const lname = String(name).toLowerCase();
       if (lname === 'client-token' && value) {{
-        latestClientToken = String(value);
+        onClientToken(String(value));
       }} else if (lname === 'authorization' && typeof value === 'string' && value.startsWith('Bearer ')) {{
         const u = this.__aetherUrl || '';
         if (u.includes('api.spotify.com') || u.includes('api-partner.spotify.com')) {{
@@ -915,6 +981,18 @@ pub async fn complete_webview_login(
     let token = payload.access_token.trim().to_string();
     if token.len() <= 40 {
         return Err("Captured Spotify token is too short".to_string());
+    }
+
+    {
+        let failed_guard = SILENT_REFRESH_FAILED_TOKEN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if failed_guard.as_deref() == Some(token.as_str()) {
+            tracing::info!(
+                "[Spotify] Ignoring captured token matching active failed_token while hidden refresh awaits a fresh token"
+            );
+            return Ok(());
+        }
     }
 
     let expires_at = match payload.expires_at_ms {
@@ -1257,6 +1335,17 @@ async fn spotify_home_inner(db: &Database, http: &Client) -> Result<Vec<HomeSect
     Ok(sections)
 }
 
+fn has_spotify_credentials(db: &Database) -> bool {
+    let has = |key: &str| -> bool {
+        db.get_setting(key)
+            .ok()
+            .flatten()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    };
+    has(KEY_ACCESS_TOKEN) || has(KEY_SP_DC) || has(KEY_REFRESH_TOKEN)
+}
+
 pub async fn spotify_search(
     db: &Database,
     http: &Client,
@@ -1266,7 +1355,7 @@ pub async fn spotify_search(
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    if ensure_valid_access_token(db, http).await.is_err() {
+    if !has_spotify_credentials(db) {
         return Ok(Vec::new());
     }
 
@@ -1560,7 +1649,7 @@ pub async fn spotify_search_all(
             artists: Vec::new(),
         });
     }
-    if ensure_valid_access_token(db, http).await.is_err() {
+    if !has_spotify_credentials(db) {
         return Ok(SpotifySearchResults {
             top_result: None,
             tracks: Vec::new(),
@@ -2753,7 +2842,11 @@ p { margin:0; color:#a1a1b5; font-size:14px; }
     spotify_get_status(db)
 }
 
-async fn refresh_spotify_token_via_sp_dc(db: &Database, http: &Client) -> Result<String, String> {
+async fn refresh_spotify_token_via_sp_dc(
+    db: &Database,
+    http: &Client,
+    failed_token: Option<&str>,
+) -> Result<String, String> {
     let sp_dc = db
         .get_setting(KEY_SP_DC)?
         .map(|s| s.trim().to_string())
@@ -2865,6 +2958,13 @@ async fn refresh_spotify_token_via_sp_dc(db: &Database, http: &Client) -> Result
     let token = new_access_token
         .ok_or_else(|| "Silent sp_dc token refresh did not yield a valid accessToken".to_string())?;
 
+    if let Some(ft) = failed_token.map(str::trim).filter(|s| !s.is_empty()) {
+        if token.trim() == ft {
+            tracing::warn!("[Spotify] sp_dc refresh returned the same failed token; treating as stale");
+            return Err("Silent sp_dc token refresh returned the same failed accessToken".to_string());
+        }
+    }
+
     db.set_setting(KEY_ACCESS_TOKEN, &token)?;
     db.set_setting(KEY_EXPIRES_AT, &new_expires_at.to_string())?;
 
@@ -2914,7 +3014,21 @@ async fn refresh_spotify_token_via_sp_dc(db: &Database, http: &Client) -> Result
     Ok(token)
 }
 
-async fn refresh_spotify_token_via_hidden_webview(db: &Database) -> Result<String, String> {
+struct FailedTokenResetGuard;
+
+impl Drop for FailedTokenResetGuard {
+    fn drop(&mut self) {
+        let mut guard = SILENT_REFRESH_FAILED_TOKEN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+}
+
+async fn refresh_spotify_token_via_hidden_webview(
+    db: &Database,
+    failed_token: Option<&str>,
+) -> Result<String, String> {
     let app = APP_HANDLE
         .get()
         .ok_or_else(|| "AppHandle not initialized for silent WebView refresh".to_string())?;
@@ -2925,21 +3039,35 @@ async fn refresh_spotify_token_via_hidden_webview(db: &Database) -> Result<Strin
     // Single-flight guard so concurrent 401s don't spawn multiple hidden windows
     let _guard = SILENT_REFRESH_LOCK.lock().await;
 
+    let failed_trimmed = failed_token.map(str::trim).filter(|s| !s.is_empty());
+
     // Re-check DB in case another task just finished refreshing while we waited for the lock
     let now = Utc::now().timestamp();
     if let (Ok(Some(tok)), Ok(Some(exp_str))) = (
         db.get_setting(KEY_ACCESS_TOKEN),
         db.get_setting(KEY_EXPIRES_AT),
     ) {
-        if !tok.is_empty() {
+        let tok_trimmed = tok.trim();
+        if !tok_trimmed.is_empty() {
             if let Ok(exp) = exp_str.parse::<i64>() {
-                if exp > now + 900 {
+                let not_failed = failed_trimmed.map_or(true, |ft| tok_trimmed != ft);
+                if exp > now + 900 && not_failed {
                     tracing::info!("[Spotify] Silent refresh already completed by peer task");
                     return Ok(tok);
                 }
             }
         }
     }
+
+    let _ = db.invalidate_expiry_if_token_matches(KEY_ACCESS_TOKEN, KEY_EXPIRES_AT, failed_trimmed);
+
+    {
+        let mut failed_guard = SILENT_REFRESH_FAILED_TOKEN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *failed_guard = failed_trimmed.map(|s| s.to_string());
+    }
+    let _failed_reset_guard = FailedTokenResetGuard;
 
     tracing::info!(
         "[Spotify] Starting automatic silent hidden-WebView token refresh (port={})",
@@ -2962,7 +3090,7 @@ async fn refresh_spotify_token_via_hidden_webview(db: &Database) -> Result<Strin
         .map_err(|e| format!("Invalid open.spotify.com URL: {e}"))?;
     let init_script = build_spotify_capture_script(proxy_port);
 
-    let win = WebviewWindowBuilder::new(
+    let win = match WebviewWindowBuilder::new(
         app,
         "spotify-silent-refresh",
         WebviewUrl::External(open_url),
@@ -2974,7 +3102,14 @@ async fn refresh_spotify_token_via_hidden_webview(db: &Database) -> Result<Strin
     .decorations(false)
     .initialization_script(&init_script)
     .build()
-    .map_err(|e| format!("Failed to create hidden Spotify refresh WebView: {e}"))?;
+    {
+        Ok(w) => w,
+        Err(e) => {
+            let mut waiter = SILENT_REFRESH_WAITER.lock().await;
+            *waiter = None;
+            return Err(format!("Failed to create hidden Spotify refresh WebView: {e}"));
+        }
+    };
 
     let result = tokio::time::timeout(Duration::from_secs(15), rx).await;
 
@@ -3014,6 +3149,23 @@ pub async fn ensure_fresh_spotify_token(
     http: &Client,
     force_refresh: bool,
 ) -> Result<String, String> {
+    ensure_fresh_spotify_token_inner(db, http, force_refresh, None).await
+}
+
+pub async fn ensure_fresh_spotify_token_after_401(
+    db: &Database,
+    http: &Client,
+    failed_token: &str,
+) -> Result<String, String> {
+    ensure_fresh_spotify_token_inner(db, http, true, Some(failed_token)).await
+}
+
+async fn ensure_fresh_spotify_token_inner(
+    db: &Database,
+    http: &Client,
+    force_refresh: bool,
+    failed_token: Option<&str>,
+) -> Result<String, String> {
     let access_token = db.get_setting(KEY_ACCESS_TOKEN)?;
     let expires_at: i64 = db
         .get_setting(KEY_EXPIRES_AT)?
@@ -3021,25 +3173,72 @@ pub async fn ensure_fresh_spotify_token(
         .unwrap_or(0);
 
     let now = Utc::now().timestamp();
+    let failed_trimmed = failed_token.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(ft) = failed_trimmed {
+        if let Some(ref cur) = access_token {
+            let cur_t = cur.trim();
+            if !cur_t.is_empty()
+                && cur_t != ft
+                && expires_at > 0
+                && now < expires_at.saturating_sub(900)
+            {
+                return Ok(cur.clone());
+            }
+        }
+        db.invalidate_expiry_if_token_matches(KEY_ACCESS_TOKEN, KEY_EXPIRES_AT, Some(ft))?;
+    } else if force_refresh {
+        let cur_tok = access_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        db.invalidate_expiry_if_token_matches(KEY_ACCESS_TOKEN, KEY_EXPIRES_AT, cur_tok)?;
+    }
+
+    let effective_failed: Option<String> = failed_trimmed.map(|s| s.to_string()).or_else(|| {
+        if force_refresh {
+            access_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        } else {
+            None
+        }
+    });
+
     // Consider token stale if within 15 minutes of expiry (i.e. >45 min old on a 60 min token) or force_refresh
     let is_fresh = !force_refresh
-        && access_token.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
-        && (expires_at == 0 || now < expires_at.saturating_sub(900));
+        && access_token
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        && (expires_at > 0 && now < expires_at.saturating_sub(900));
 
     if is_fresh {
         return Ok(access_token.unwrap());
     }
 
     // 1. Try silent web refresh via saved sp_dc cookie
-    if let Ok(refreshed) = refresh_spotify_token_via_sp_dc(db, http).await {
+    if let Ok(refreshed) =
+        refresh_spotify_token_via_sp_dc(db, http, effective_failed.as_deref()).await
+    {
         return Ok(refreshed);
     }
 
     // 2. Fallback: Automatic silent hidden-WebView refresh (handles Spotify's TOTP requirement seamlessly!)
-    if access_token.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
-        || db.get_setting(KEY_SP_DC)?.map(|s| !s.is_empty()).unwrap_or(false)
+    if access_token
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || db
+            .get_setting(KEY_SP_DC)?
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
     {
-        if let Ok(refreshed) = refresh_spotify_token_via_hidden_webview(db).await {
+        if let Ok(refreshed) =
+            refresh_spotify_token_via_hidden_webview(db, effective_failed.as_deref()).await
+        {
             return Ok(refreshed);
         }
     }
@@ -3067,19 +3266,26 @@ pub async fn ensure_fresh_spotify_token(
                 .await
                 .map_err(|e| format!("Failed to parse refreshed Spotify token: {e}"))?;
 
-            let new_expires_at = Utc::now().timestamp() + tokens.expires_in.saturating_sub(60);
-            db.set_setting(KEY_ACCESS_TOKEN, &tokens.access_token)?;
-            if let Some(ref rt) = tokens.refresh_token {
-                db.set_setting(KEY_REFRESH_TOKEN, rt)?;
+            let is_same_failed = effective_failed
+                .as_deref()
+                .map(|ft| tokens.access_token.trim() == ft)
+                .unwrap_or(false);
+            if !is_same_failed {
+                let new_expires_at =
+                    Utc::now().timestamp() + tokens.expires_in.saturating_sub(60);
+                db.set_setting(KEY_ACCESS_TOKEN, &tokens.access_token)?;
+                if let Some(ref rt) = tokens.refresh_token {
+                    db.set_setting(KEY_REFRESH_TOKEN, rt)?;
+                }
+                db.set_setting(KEY_EXPIRES_AT, &new_expires_at.to_string())?;
+                return Ok(tokens.access_token);
             }
-            db.set_setting(KEY_EXPIRES_AT, &new_expires_at.to_string())?;
-            return Ok(tokens.access_token);
         }
     }
 
-    // 3. Fallback to existing token if not forced
+    // 4. Fallback to existing token if not forced
     if !force_refresh {
-        if let Some(tok) = access_token.filter(|s| !s.is_empty()) {
+        if let Some(tok) = access_token.filter(|s| !s.trim().is_empty()) {
             return Ok(tok);
         }
     }

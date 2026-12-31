@@ -1082,6 +1082,38 @@ impl Database {
         Ok(())
     }
 
+    pub fn invalidate_expiry_if_token_matches(
+        &self,
+        token_key: &str,
+        expiry_key: &str,
+        expected_token: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let should_invalidate = match expected_token.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(expected) => {
+                let current: Option<String> = conn
+                    .query_row(
+                        "SELECT value FROM settings WHERE key = ?1",
+                        params![token_key],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("Failed to check setting {token_key}: {e}"))?;
+                current.as_deref().map(str::trim) == Some(expected)
+            }
+            None => true,
+        };
+
+        if should_invalidate {
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, '0') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![expiry_key],
+            )
+            .map_err(|e| format!("Failed to invalidate setting {expiry_key}: {e}"))?;
+        }
+        Ok(())
+    }
+
     // ─── Blocked Artists ──────────────────────────────────────────────────────
 
     pub fn get_blocked_artists(&self) -> Result<Vec<BlockedArtist>, String> {
