@@ -28,6 +28,7 @@ import { QuickSearchModal } from './components/QuickSearchModal';
 import { QueueDrawer } from './components/QueueDrawer';
 import { SwapSourceModal } from './components/SwapSourceModal';
 import { TrackCreditsModal } from './components/TrackCreditsModal';
+import { BrowserConnectModal } from './components/BrowserConnectModal';
 import { MiniplayerApp } from './components/MiniplayerApp';
 
 const MainDesktopApp: React.FC = () => {
@@ -44,6 +45,8 @@ const MainDesktopApp: React.FC = () => {
   const rightOpen = usePlayerStore((s) => s.rightOpen);
   const setRightOpen = usePlayerStore((s) => s.setRightOpen);
   const language = usePlayerStore((s) => s.generalSettings.language);
+  const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
+  const trackAnalysis = usePlayerStore((s) => s.trackAnalysis);
 
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
@@ -169,6 +172,15 @@ const MainDesktopApp: React.FC = () => {
       },
     });
   }, []);
+
+  useEffect(() => {
+    if (!currentTrackId || !isPlaying) return;
+    if (trackAnalysis[currentTrackId]) return;
+    audioEngine.analyzeCurrentTrack(currentTrackId);
+    return () => {
+      audioEngine.cancelTrackAnalysis();
+    };
+  }, [currentTrackId, isPlaying, trackAnalysis]);
 
   useEffect(() => {
     if (!isTauriEnv()) return;
@@ -302,6 +314,7 @@ const MainDesktopApp: React.FC = () => {
       <QuickSearchModal />
       <SwapSourceModal />
       <TrackCreditsModal />
+      <BrowserConnectModal />
       <CinemaMode />
 
       {/* Drag-and-Drop .css Theme Overlay */}
