@@ -147,18 +147,55 @@ const ToggleSwitch: React.FC<{
     role="switch"
     aria-checked={checked}
     aria-label={ariaLabel}
+    data-checked={checked ? 'true' : 'false'}
     onClick={() => onChange(!checked)}
-    className={`h-6 w-11 shrink-0 rounded-full p-0.5 transition-colors ${
-      checked ? 'bg-[var(--aether-accent)]' : 'bg-white/15'
-    }`}
+    className="overglow-toggle"
   >
-    <div
-      className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${
-        checked ? 'translate-x-5' : 'translate-x-0'
-      }`}
-    />
+    <span className="overglow-toggle-knob" />
   </button>
 );
+
+const OverglowSlider: React.FC<{
+  min: number;
+  max: number;
+  step?: number;
+  value: number;
+  onChange: (next: number) => void;
+  ariaLabel: string;
+  className?: string;
+  /** When true, always disables fill/thumb position transition so external synced sliders mirror frame-for-frame with zero lag. */
+  instant?: boolean;
+}> = ({ min, max, step = 1, value, onChange, ariaLabel, className = 'flex-1', instant = false }) => {
+  const [dragging, setDragging] = useState(false);
+  const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
+
+  return (
+    <div
+      className={`overglow-slider ${className}`}
+      data-dragging={dragging ? 'true' : 'false'}
+      data-instant={instant ? 'true' : 'false'}
+    >
+      <div className="overglow-slider-track">
+        <div className="overglow-slider-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="overglow-slider-thumb" style={{ left: `${pct}%` }} />
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        aria-label={ariaLabel}
+        onPointerDown={() => setDragging(true)}
+        onPointerUp={() => setDragging(false)}
+        onPointerCancel={() => setDragging(false)}
+        onBlur={() => setDragging(false)}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        className="overglow-slider-input"
+      />
+    </div>
+  );
+};
 
 const SettingRow: React.FC<{
   title: string;
@@ -397,7 +434,8 @@ const PlaybackControlsCard: React.FC = () => {
     };
   }, []);
 
-  const volumePercent = Math.round((muted ? 0 : volume) * 100);
+  const effectiveVolume = muted ? 0 : volume;
+  const volumePercent = Math.round(effectiveVolume * 100);
 
   return (
     <section className="glass-panel rounded-3xl p-6 space-y-4">
@@ -424,17 +462,16 @@ const PlaybackControlsCard: React.FC = () => {
               <Volume2 className="h-4 w-4" />
             )}
           </button>
-          <input
-            type="range"
+          <OverglowSlider
             min={0}
             max={1}
             step={0.01}
-            value={muted ? 0 : volume}
-            onChange={(e) => setVolume(parseFloat(e.target.value))}
-            aria-label="Master Volume"
-            className="glass-range flex-1"
+            value={effectiveVolume}
+            onChange={(v) => setVolume(v)}
+            ariaLabel="Master Volume"
+            instant
           />
-          <span className="w-10 text-right font-mono text-xs font-semibold text-white/75">
+          <span className="w-10 text-right font-mono text-xs font-semibold tabular-nums text-white/75">
             {volumePercent}%
           </span>
         </div>
@@ -529,15 +566,13 @@ const PlaybackControlsCard: React.FC = () => {
         description="Smoothly fade between tracks during transitions."
       >
         <div className="flex items-center gap-3 w-48">
-          <input
-            type="range"
+          <OverglowSlider
             min={0}
             max={12}
             step={1}
             value={crossfadeSec}
-            onChange={(e) => setCrossfadeSec(parseInt(e.target.value, 10))}
-            aria-label="Crossfade duration"
-            className="glass-range flex-1"
+            onChange={(v) => setCrossfadeSec(Math.round(v))}
+            ariaLabel="Crossfade duration"
           />
           <span className="w-10 text-right font-mono text-xs font-semibold text-white">
             {crossfadeSec === 0 ? 'Off' : `${crossfadeSec}s`}
@@ -731,15 +766,13 @@ const PlaybackVibesCard: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[0.07]">
         <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-semibold text-white/80">Fine speed</span>
-          <input
-            type="range"
+          <OverglowSlider
             min={0.5}
             max={2.0}
             step={0.01}
             value={playbackRate}
-            onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
-            aria-label="Fine playback speed"
-            className="glass-range flex-1"
+            onChange={(v) => setPlaybackRate(v)}
+            ariaLabel="Fine playback speed"
           />
           <span className="w-11 text-right font-mono text-xs text-white/75">
             {playbackRate.toFixed(2)}x
@@ -1146,14 +1179,13 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
           <span className="w-36 shrink-0 text-xs font-medium text-white/85">
             Transparency
           </span>
-          <input
-            type="range"
+          <OverglowSlider
             min={20}
             max={95}
+            step={1}
             value={glassPrefs.glassAlpha}
-            onChange={(e) => updateGlassPrefs({ glassAlpha: Number(e.target.value) })}
-            aria-label="Transparency"
-            className="glass-range flex-1"
+            onChange={(v) => updateGlassPrefs({ glassAlpha: Math.round(v) })}
+            ariaLabel="Transparency"
           />
           <span className="w-12 text-right font-mono text-xs text-white/65">
             {glassPrefs.glassAlpha}%
@@ -1162,14 +1194,13 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
 
         <div className="flex items-center justify-between gap-4">
           <span className="w-36 shrink-0 text-xs font-medium text-white/85">Blur</span>
-          <input
-            type="range"
+          <OverglowSlider
             min={0}
             max={40}
+            step={1}
             value={glassPrefs.glassBlur}
-            onChange={(e) => updateGlassPrefs({ glassBlur: Number(e.target.value) })}
-            aria-label="Blur"
-            className="glass-range flex-1"
+            onChange={(v) => updateGlassPrefs({ glassBlur: Math.round(v) })}
+            ariaLabel="Blur"
           />
           <span className="w-12 text-right font-mono text-xs text-white/65">
             {glassPrefs.glassBlur}px
@@ -1180,14 +1211,13 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
           <span className="w-36 shrink-0 text-xs font-medium text-white/85">
             Refraction
           </span>
-          <input
-            type="range"
+          <OverglowSlider
             min={0}
             max={200}
+            step={1}
             value={glassPrefs.refraction}
-            onChange={(e) => updateGlassPrefs({ refraction: Number(e.target.value) })}
-            aria-label="Refraction"
-            className="glass-range flex-1"
+            onChange={(v) => updateGlassPrefs({ refraction: Math.round(v) })}
+            ariaLabel="Refraction"
           />
           <span className="w-12 text-right font-mono text-xs text-white/65">
             {(glassPrefs.refraction / 100).toFixed(2)}x
@@ -1198,14 +1228,13 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
           <span className="w-36 shrink-0 text-xs font-medium text-white/85">
             Edge highlights
           </span>
-          <input
-            type="range"
+          <OverglowSlider
             min={0}
             max={30}
+            step={1}
             value={glassPrefs.edgeHighlight}
-            onChange={(e) => updateGlassPrefs({ edgeHighlight: Number(e.target.value) })}
-            aria-label="Edge highlights"
-            className="glass-range flex-1"
+            onChange={(v) => updateGlassPrefs({ edgeHighlight: Math.round(v) })}
+            ariaLabel="Edge highlights"
           />
           <span className="w-12 text-right font-mono text-xs text-white/65">
             {glassPrefs.edgeHighlight}%
@@ -1216,14 +1245,13 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
           <span className="w-36 shrink-0 text-xs font-medium text-white/85">
             Rounded corners
           </span>
-          <input
-            type="range"
+          <OverglowSlider
             min={8}
             max={32}
+            step={1}
             value={glassPrefs.cornerRadius}
-            onChange={(e) => updateGlassPrefs({ cornerRadius: Number(e.target.value) })}
-            aria-label="Rounded corners"
-            className="glass-range flex-1"
+            onChange={(v) => updateGlassPrefs({ cornerRadius: Math.round(v) })}
+            ariaLabel="Rounded corners"
           />
           <span className="w-12 text-right font-mono text-xs text-white/65">
             {glassPrefs.cornerRadius}px
