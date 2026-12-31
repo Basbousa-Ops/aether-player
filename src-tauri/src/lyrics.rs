@@ -2070,6 +2070,225 @@ fn group_transcribed_words_into_lines(words: Vec<TranscribeWord>) -> Vec<LyricLi
     out
 }
 
+#[derive(Debug, Deserialize)]
+struct HybridCleanupResponse {
+    lines: Vec<String>,
+}
+
+fn remap_line_words(line: &LyricLine, corrected_text: &str) -> LyricLine {
+    let trimmed = corrected_text.trim();
+    if trimmed.is_empty() {
+        return line.clone();
+    }
+    let new_tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if new_tokens.is_empty() {
+        return line.clone();
+    }
+
+    let last_idx = new_tokens.len() - 1;
+    let new_words: Vec<LyricWord> = if new_tokens.len() == line.words.len() {
+        new_tokens
+            .iter()
+            .enumerate()
+            .map(|(i, tok)| {
+                let orig = &line.words[i];
+                LyricWord {
+                    text: if i < last_idx {
+                        format!("{tok} ")
+                    } else {
+                        (*tok).to_string()
+                    },
+                    start_ms: orig.start_ms,
+                    end_ms: orig.end_ms,
+                }
+            })
+            .collect()
+    } else {
+        let span_start = line
+            .words
+            .first()
+            .map(|w| w.start_ms)
+            .unwrap_or(line.start_ms);
+        let raw_span_end = line
+            .words
+            .last()
+            .map(|w| w.end_ms)
+            .unwrap_or(line.end_ms);
+        let min_span = (new_tokens.len() as i64) * 50;
+        let span_end = raw_span_end.max(span_start + min_span);
+        let total_dur = (span_end - span_start) as f64;
+
+        let weights: Vec<usize> = new_tokens
+            .iter()
+            .map(|tok| tok.chars().count().max(1))
+            .collect();
+        let total_weight: f64 = weights.iter().sum::<usize>().max(1) as f64;
+
+        let mut cursor_weight = 0usize;
+        let mut out = Vec::with_capacity(new_tokens.len());
+        let mut prev_end = span_start;
+
+        for (i, tok) in new_tokens.iter().enumerate() {
+            let w_start = if i == 0 { span_start } else { prev_end };
+            cursor_weight += weights[i];
+            let w_end = if i == last_idx {
+                span_end.max(w_start + 30)
+            } else {
+                let frac = (cursor_weight as f64) / total_weight;
+                let est = span_start + (total_dur * frac).round() as i64;
+                est.max(w_start + 30).min(span_end)
+            };
+            prev_end = w_end;
+            out.push(LyricWord {
+                text: if i < last_idx {
+                    format!("{tok} ")
+                } else {
+                    (*tok).to_string()
+                },
+                start_ms: w_start,
+                end_ms: w_end,
+            });
+        }
+        out
+    };
+
+    let start_ms = new_words
+        .first()
+        .map(|w| w.start_ms)
+        .unwrap_or(line.start_ms);
+    let end_ms = new_words
+        .last()
+        .map(|w| w.end_ms)
+        .unwrap_or(line.end_ms)
+        .max(start_ms + 50);
+
+    LyricLine {
+        text: new_tokens.join(" "),
+        start_ms,
+        end_ms,
+        words: new_words,
+        is_background: line.is_background,
+        agent: line.agent.clone(),
+        translation: line.translation.clone(),
+        romanization: line.romanization.clone(),
+    }
+}
+
+async fn cleanup_transcribed_lines_with_helium(
+    http: &Client,
+    base_url: &str,
+    api_key: &str,
+    track: &Track,
+    lines: &[LyricLine],
+    existing_plain_lyrics: Option<&str>,
+) -> Result<Vec<LyricLine>, String> {
+    if lines.is_empty() {
+        return Err("No lines to clean up".to_string());
+    }
+
+    let numbered_lines: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| format!("{}: ({} words) {}", i, l.words.len(), l.text))
+        .collect();
+
+    let ref_section = match existing_plain_lyrics
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(plain) => {
+            let truncated: String = plain.chars().take(12_000).collect();
+            format!("\n\nReference plain lyrics (use these to fix misheard words where they match):\n{truncated}")
+        }
+        None => String::new(),
+    };
+
+    let prompt = format!(
+        "You are a music lyrics editor cleaning up a speech-to-text transcription of a song.\n\
+         Track: \"{}\" by \"{}\"\n\
+         Rules:\n\
+         1. Fix misheard, garbled, or phonetically mangled lyrics caused by singing, heavy bass, ad-libs, slang, or Arabic/English code-switching.\n\
+         2. Preserve the EXACT number of lines ({}) and keep each line aligned to the same sung phrase and approximate word count so word-level timestamps stay accurate.\n\
+         3. Keep the original language(s) of each line (do not translate). Do not merge, split, add, or drop lines.\n\
+         4. Return ONLY strict JSON with the exact schema: {{\"lines\": [\"corrected line 0\", \"corrected line 1\", ...]}} where `lines` has EXACTLY {} strings.{}\n\n\
+         Transcribed lines:\n{}",
+        track.title,
+        track.artist,
+        lines.len(),
+        lines.len(),
+        ref_section,
+        numbered_lines.join("\n")
+    );
+
+    let endpoint = format!("{base_url}/chat/completions");
+    let body = json!({
+        "model": "gemini-helium",
+        "temperature": 0.15,
+        "response_format": { "type": "json_object" },
+        "messages": [{
+            "role": "user",
+            "content": prompt
+        }]
+    });
+
+    tracing::info!(
+        "[LyricsAI] Running gemini-helium cleanup pass for '{}' ({} lines)",
+        track.title,
+        lines.len()
+    );
+
+    let resp = http
+        .post(&endpoint)
+        .bearer_auth(api_key)
+        .header("User-Agent", AETHER_AI_UA)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(60))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("gemini-helium cleanup request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "gemini-helium cleanup returned HTTP {}: {}",
+            status,
+            err_body.chars().take(240).collect::<String>()
+        ));
+    }
+
+    let resp_json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse gemini-helium cleanup HTTP JSON: {e}"))?;
+
+    let content = resp_json
+        .pointer("/choices/0/message/content")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "gemini-helium cleanup returned empty content".to_string())?;
+
+    let cleaned_json = strip_code_fences(content);
+    let parsed: HybridCleanupResponse = serde_json::from_str(&cleaned_json)
+        .map_err(|e| format!("gemini-helium cleanup JSON parse error: {e}"))?;
+
+    if parsed.lines.len() != lines.len() {
+        return Err(format!(
+            "gemini-helium cleanup line count mismatch: expected {}, got {}",
+            lines.len(),
+            parsed.lines.len()
+        ));
+    }
+
+    let merged: Vec<LyricLine> = lines
+        .iter()
+        .zip(parsed.lines.iter())
+        .map(|(orig, corrected)| remap_line_words(orig, corrected))
+        .collect();
+
+    Ok(merged)
+}
+
 pub async fn transcribe_or_sync_lyrics(
     db: &Database,
     http: &Client,
@@ -2184,8 +2403,28 @@ pub async fn transcribe_or_sync_lyrics(
                 Ok(resp) if resp.status().is_success() => {
                     match resp.json::<TranscribeVerboseResponse>().await {
                         Ok(parsed) => {
-                            let lines = group_transcribed_words_into_lines(parsed.words);
-                            if !lines.is_empty() && lines.iter().any(|l| !l.words.is_empty()) {
+                            let raw_lines = group_transcribed_words_into_lines(parsed.words);
+                            if !raw_lines.is_empty() && raw_lines.iter().any(|l| !l.words.is_empty()) {
+                                let (lines, provider) = match cleanup_transcribed_lines_with_helium(
+                                    http,
+                                    &base_url,
+                                    &api_key,
+                                    track,
+                                    &raw_lines,
+                                    existing_plain_lyrics.as_deref(),
+                                )
+                                .await
+                                {
+                                    Ok(cleaned) => (cleaned, "ai-hybrid".to_string()),
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "[LyricsAI] gemini-helium cleanup pass failed for '{}': {e}; keeping raw gemini-transcribe-1 output",
+                                            track.title
+                                        );
+                                        (raw_lines, "gemini-transcribe-1".to_string())
+                                    }
+                                };
+
                                 let plain_text = lines
                                     .iter()
                                     .map(|l| l.text.as_str())
@@ -2195,7 +2434,7 @@ pub async fn transcribe_or_sync_lyrics(
                                 let word_count: usize = lines.iter().map(|l| l.words.len()).sum();
                                 let data = LyricsData {
                                     track_id: track.id.clone(),
-                                    provider: "gemini-transcribe-1".to_string(),
+                                    provider,
                                     sync_type: "word".to_string(),
                                     lines,
                                     plain_text,
@@ -2205,7 +2444,8 @@ pub async fn transcribe_or_sync_lyrics(
                                 db.save_lyrics_with_custom(&data, true)?;
                                 let _ = db.delete_lyrics_translations(&track.id);
                                 tracing::info!(
-                                    "[LyricsAI] Saved gemini-transcribe-1 word-synced lyrics for '{}' ({} lines, {} words)",
+                                    "[LyricsAI] Saved {} word-synced lyrics for '{}' ({} lines, {} words)",
+                                    data.provider,
                                     track.title,
                                     data.lines.len(),
                                     word_count
