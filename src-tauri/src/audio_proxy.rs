@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -9,10 +10,11 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::StreamExt;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, RwLock};
@@ -80,18 +82,52 @@ impl CachedStream {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioCacheInfo {
+    pub used_bytes: u64,
+    pub max_bytes: u64,
+    pub file_count: usize,
+    pub cache_dir: String,
+}
+
+const MIN_CACHE_MB: u64 = 128;
+const MAX_CACHE_MB: u64 = 2048;
+
+pub fn sanitize_video_id(video_id: &str) -> String {
+    video_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+pub fn cache_ext_for_mime(mime: &str) -> &'static str {
+    let lower = mime.to_ascii_lowercase();
+    if lower.contains("webm") || lower.contains("opus") {
+        "webm"
+    } else if lower.contains("mpeg") || lower.contains("mp3") {
+        "mp3"
+    } else if lower.contains("ogg") {
+        "ogg"
+    } else {
+        "m4a"
+    }
+}
+
 pub struct ProxyState {
-    pub http: Client,
+    pub http: Arc<RwLock<Client>>,
     pub cache: RwLock<HashMap<String, CachedStream>>,
     pub inflight_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub yt_dlp_path: RwLock<Option<PathBuf>>,
     pub visitor_data: RwLock<Option<(String, Instant)>>,
     pub app_handle: RwLock<Option<AppHandle>>,
     pub db: RwLock<Option<Arc<Database>>>,
+    pub disk_cache_dir: PathBuf,
+    pub max_cache_bytes: AtomicU64,
 }
 
 impl ProxyState {
-    pub fn new(http: Client) -> Self {
+    pub fn new(http: Arc<RwLock<Client>>, disk_cache_dir: PathBuf, max_cache_bytes: u64) -> Self {
+        let _ = std::fs::create_dir_all(&disk_cache_dir);
         let found = find_yt_dlp();
         if let Some(ref p) = found {
             tracing::info!("[AudioProxy] Found yt-dlp fallback binary at {}", p.display());
@@ -106,7 +142,191 @@ impl ProxyState {
             visitor_data: RwLock::new(None),
             app_handle: RwLock::new(None),
             db: RwLock::new(None),
+            disk_cache_dir,
+            max_cache_bytes: AtomicU64::new(max_cache_bytes),
         }
+    }
+
+    pub async fn client(&self) -> Client {
+        self.http.read().await.clone()
+    }
+
+    pub fn find_cached_file(&self, video_id: &str) -> Option<(PathBuf, &'static str)> {
+        let safe = sanitize_video_id(video_id);
+        if safe.is_empty() {
+            return None;
+        }
+        for (ext, mime) in [
+            ("m4a", "audio/mp4"),
+            ("webm", "audio/webm"),
+            ("mp3", "audio/mpeg"),
+            ("ogg", "audio/ogg"),
+        ] {
+            let path = self.disk_cache_dir.join(format!("{safe}.{ext}"));
+            if path.is_file() {
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    if meta.len() > 0 {
+                        return Some((path, mime));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub async fn get_audio_cache_info(&self) -> AudioCacheInfo {
+        let dir = self.disk_cache_dir.clone();
+        let max_bytes = self.max_cache_bytes.load(Ordering::Relaxed);
+        let (used_bytes, file_count) = tokio::task::spawn_blocking(move || {
+            let mut total = 0u64;
+            let mut count = 0usize;
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    if path.extension().and_then(|e| e.to_str()) == Some("tmp") {
+                        continue;
+                    }
+                    if let Ok(meta) = entry.metadata() {
+                        total = total.saturating_add(meta.len());
+                        count += 1;
+                    }
+                }
+            }
+            (total, count)
+        })
+        .await
+        .unwrap_or((0, 0));
+
+        AudioCacheInfo {
+            used_bytes,
+            max_bytes,
+            file_count,
+            cache_dir: self.disk_cache_dir.to_string_lossy().to_string(),
+        }
+    }
+
+    pub async fn set_audio_cache_limit(&self, max_mb: u64) -> Result<(), String> {
+        let clamped = max_mb.clamp(MIN_CACHE_MB, MAX_CACHE_MB);
+        let max_bytes = clamped.saturating_mul(1024 * 1024);
+        self.max_cache_bytes.store(max_bytes, Ordering::Relaxed);
+        self.evict_disk_cache().await;
+        Ok(())
+    }
+
+    pub async fn clear_audio_cache(&self) -> Result<AudioCacheInfo, String> {
+        let dir = self.disk_cache_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|e| format!("Failed to clear audio cache: {e}"))?;
+        Ok(self.get_audio_cache_info().await)
+    }
+
+    pub async fn evict_disk_cache(&self) {
+        let dir = self.disk_cache_dir.clone();
+        let max_bytes = self.max_cache_bytes.load(Ordering::Relaxed);
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+            let mut total = 0u64;
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    if path.extension().and_then(|e| e.to_str()) == Some("tmp") {
+                        continue;
+                    }
+                    if let Ok(meta) = entry.metadata() {
+                        let len = meta.len();
+                        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                        total = total.saturating_add(len);
+                        files.push((path, len, mtime));
+                    }
+                }
+            }
+            if total <= max_bytes {
+                return;
+            }
+            files.sort_by_key(|(_, _, mtime)| *mtime);
+            for (path, len, _) in files {
+                if total <= max_bytes {
+                    break;
+                }
+                if std::fs::remove_file(&path).is_ok() {
+                    total = total.saturating_sub(len);
+                }
+            }
+        })
+        .await;
+    }
+
+    pub async fn warm_disk_cache(&self, video_id: &str) -> Result<PathBuf, String> {
+        if let Some((path, _)) = self.find_cached_file(video_id) {
+            let touch_path = path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&touch_path) {
+                    let _ = f.set_modified(SystemTime::now());
+                }
+            })
+            .await;
+            return Ok(path);
+        }
+
+        let cached = self.resolve_video_stream(video_id).await?;
+        let http = self.client().await;
+        let resp = fetch_upstream_stream(&http, &cached, None).await?;
+        if !resp.status().is_success() {
+            return Err(format!("Upstream returned HTTP {}", resp.status()));
+        }
+
+        let safe = sanitize_video_id(video_id);
+        if safe.is_empty() {
+            return Err("Invalid video_id for disk cache".to_string());
+        }
+        let ext = cache_ext_for_mime(&cached.mime_type);
+        let tmp_path = self.disk_cache_dir.join(format!("{safe}.{ext}.tmp"));
+        let final_path = self.disk_cache_dir.join(format!("{safe}.{ext}"));
+
+        let mut file = tokio::fs::File::create(&tmp_path)
+            .await
+            .map_err(|e| format!("Failed to create cache tmp file: {e}"))?;
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(format!("Cache download stream error: {e}"));
+                }
+            };
+            if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(format!("Cache file write error: {e}"));
+            }
+        }
+        tokio::io::AsyncWriteExt::flush(&mut file)
+            .await
+            .map_err(|e| format!("Cache file flush error: {e}"))?;
+        drop(file);
+        tokio::fs::rename(&tmp_path, &final_path)
+            .await
+            .map_err(|e| format!("Cache file rename error: {e}"))?;
+        self.evict_disk_cache().await;
+        Ok(final_path)
     }
 
     pub async fn get_visitor_data(&self) -> Option<String> {
@@ -115,8 +335,8 @@ impl ProxyState {
                 return Some(v.clone());
             }
         }
-        let resp = self
-            .http
+        let http = self.client().await;
+        let resp = http
             .get("https://www.youtube.com/sw.js_data")
             .header("User-Agent", VISIONOS_UA)
             .send()
@@ -162,8 +382,8 @@ impl ProxyState {
             "racyCheckOk": true
         });
 
-        let mut req = self
-            .http
+        let http = self.client().await;
+        let mut req = http
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .header("Content-Type", "application/json")
             .header("User-Agent", VISIONOS_UA)
@@ -369,8 +589,8 @@ impl ProxyState {
             "racyCheckOk": true
         });
 
-        let resp = self
-            .http
+        let http = self.client().await;
+        let resp = http
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .header("Content-Type", "application/json")
             .header("User-Agent", IOS_USER_AGENT)
@@ -531,8 +751,8 @@ impl ProxyState {
             "racyCheckOk": true
         });
 
-        let mut req = self
-            .http
+        let http = self.client().await;
+        let mut req = http
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .header("Content-Type", "application/json")
             .header("User-Agent", ANDROID_VR_UA)
@@ -1618,7 +1838,8 @@ pub async fn resolve_track_stream(
         }
     }
 
-    let matched = match_track_to_ytm(db, &proxy.http, track).await?;
+    let http = proxy.client().await;
+    let matched = match_track_to_ytm(db, &http, track).await?;
     let cached = proxy.resolve_video_stream(&matched.ytm_video_id).await?;
 
     let duration_ms = if cached.duration_ms > 0 {
@@ -1659,7 +1880,7 @@ async fn spotify_capture_handler(
 ) -> Response {
     let app = state.app_handle.read().await.clone();
     let db = state.db.read().await.clone();
-    let http = state.http.clone();
+    let http = state.client().await;
 
     if let Some(db) = db {
         tracing::info!("[Spotify] Received captured WebView Bearer token on local proxy");
@@ -1756,6 +1977,23 @@ async fn stream_handler(
     let range = headers.get(header::RANGE);
     let force_yt_dlp = query.retry.unwrap_or(0) > 0;
 
+    // Fast path: serve from local LRU disk audio cache with Range / 206 support
+    if !force_yt_dlp {
+        if let Some((cached_path, mime)) = state.find_cached_file(&video_id) {
+            let touch_path = cached_path.clone();
+            tokio::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&touch_path) {
+                        let _ = f.set_modified(SystemTime::now());
+                    }
+                })
+                .await;
+            });
+            return serve_file_with_range(&cached_path, mime, &headers).await;
+        }
+    }
+
+    let http = state.client().await;
     let mut cached = if force_yt_dlp {
         tracing::info!(
             "[AudioProxy] /stream/{} retry={:?} -> bypassing cached IOS URL, resolving fresh via yt-dlp",
@@ -1798,7 +2036,7 @@ async fn stream_handler(
         });
     }
 
-    let mut upstream_res = fetch_upstream_stream(&state.http, &cached, range).await;
+    let mut upstream_res = fetch_upstream_stream(&http, &cached, range).await;
 
     let needs_upgrade = match &upstream_res {
         Err(_) => true,
@@ -1827,7 +2065,7 @@ async fn stream_handler(
         match state.upgrade_to_full_stream(&video_id, prefer_itag).await {
             Ok(fresh) => {
                 cached = fresh;
-                upstream_res = fetch_upstream_stream(&state.http, &cached, range).await;
+                upstream_res = fetch_upstream_stream(&http, &cached, range).await;
             }
             Err(e) => {
                 tracing::warn!(
@@ -1883,7 +2121,69 @@ async fn stream_handler(
         }
     }
 
-    let body = Body::from_stream(upstream.bytes_stream());
+    let is_full_request = match range.and_then(|v| v.to_str().ok()) {
+        None => true,
+        Some(r) => r.trim().eq_ignore_ascii_case("bytes=0-"),
+    };
+    let safe_id = sanitize_video_id(&video_id);
+    let should_tee = !cached.is_ios && status.is_success() && is_full_request && !safe_id.is_empty();
+
+    let body = if should_tee {
+        let ext = cache_ext_for_mime(content_type);
+        let tmp_path = state.disk_cache_dir.join(format!("{safe_id}.{ext}.tmp"));
+        let final_path = state.disk_cache_dir.join(format!("{safe_id}.{ext}"));
+        let tmp_file = tokio::fs::File::create(&tmp_path).await.ok();
+        let st_evict = Arc::clone(&state);
+        let upstream_stream = upstream.bytes_stream();
+        let tee_stream = futures_util::stream::unfold(
+            (upstream_stream, tmp_file, tmp_path, final_path, st_evict, false),
+            |(mut stream, mut file_opt, tmp_p, final_p, st, mut had_err)| async move {
+                match stream.next().await {
+                    Some(Ok(chunk)) => {
+                        if let Some(ref mut f) = file_opt {
+                            if tokio::io::AsyncWriteExt::write_all(f, &chunk).await.is_err() {
+                                had_err = true;
+                                file_opt = None;
+                                let _ = tokio::fs::remove_file(&tmp_p).await;
+                            }
+                        }
+                        Some((
+                            Ok::<_, reqwest::Error>(chunk),
+                            (stream, file_opt, tmp_p, final_p, st, had_err),
+                        ))
+                    }
+                    Some(Err(e)) => {
+                        if file_opt.take().is_some() {
+                            let _ = tokio::fs::remove_file(&tmp_p).await;
+                        }
+                        Some((Err(e), (stream, None, tmp_p, final_p, st, true)))
+                    }
+                    None => {
+                        if let Some(mut f) = file_opt.take() {
+                            if !had_err && tokio::io::AsyncWriteExt::flush(&mut f).await.is_ok() {
+                                drop(f);
+                                if tokio::fs::rename(&tmp_p, &final_p).await.is_ok() {
+                                    tokio::spawn(async move {
+                                        st.evict_disk_cache().await;
+                                    });
+                                } else {
+                                    let _ = tokio::fs::remove_file(&tmp_p).await;
+                                }
+                            } else {
+                                drop(f);
+                                let _ = tokio::fs::remove_file(&tmp_p).await;
+                            }
+                        }
+                        None
+                    }
+                }
+            },
+        );
+        Body::from_stream(tee_stream)
+    } else {
+        Body::from_stream(upstream.bytes_stream())
+    };
+
     builder
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -1915,16 +2215,15 @@ async fn artwork_handler(
         return (StatusCode::BAD_REQUEST, "Invalid artwork URL").into_response();
     }
 
-    let mut resp_res = state
-        .http
+    let http = state.client().await;
+    let mut resp_res = http
         .get(&query.url)
         .header("User-Agent", BROWSER_UA)
         .send()
         .await;
     if resp_res.is_err() {
         tokio::time::sleep(Duration::from_millis(150)).await;
-        resp_res = state
-            .http
+        resp_res = http
             .get(&query.url)
             .header("User-Agent", BROWSER_UA)
             .send()
@@ -2010,7 +2309,7 @@ async fn ytm_browser_connect_handler(
 ) -> Response {
     let app = state.app_handle.read().await.clone();
     let db = state.db.read().await.clone();
-    let http = state.http.clone();
+    let http = state.client().await;
 
     let Some(db) = db else {
         return (
@@ -2046,7 +2345,42 @@ async fn ytm_browser_connect_handler(
     }
 }
 
-async fn connect_page_handler() -> Html<&'static str> {
+async fn connect_page_handler(Query(params): Query<HashMap<String, String>>) -> Html<&'static str> {
+    if params.get("provider").map(|s| s.as_str()) == Some("google") {
+        return Html(
+            r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sign in with Google — Aether</title>
+<style>
+  body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#09090d; color:#f4f4f8; display:flex; align-items:center; justify-content:center; min-height:100vh; }
+  .card { max-width:520px; padding:28px; border-radius:20px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.12); box-shadow:0 24px 64px rgba(0,0,0,0.6); }
+  h1 { margin:0 0 8px; font-size:22px; }
+  p { color:#b4b4c4; font-size:14px; line-height:1.55; }
+  .btn { display:inline-block; margin:14px 0 10px; padding:11px 18px; border-radius:12px; background:#ffffff; color:#09090d; font-size:14px; font-weight:600; text-decoration:none; }
+  ol { color:#d8d8e6; font-size:13px; line-height:1.7; padding-left:20px; }
+  .pill { display:inline-block; margin-top:12px; padding:6px 12px; border-radius:999px; background:rgba(34,197,94,0.16); color:#4ade80; font-size:12px; font-weight:600; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Sign in with Google (YouTube Music)</h1>
+    <p>Choose your Google account in your system browser, then click the <b>Aether Connect</b> extension icon to sync your YouTube Music session with one click.</p>
+    <a class="btn" href="https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fmusic.youtube.com" target="_blank" rel="noopener noreferrer">Open Google Account Picker</a>
+    <ol>
+      <li>Select your Google account on YouTube Music.</li>
+      <li>Click the <b>Aether Connect</b> extension in your browser toolbar.</li>
+      <li>Return to Aether — your library will sync automatically.</li>
+    </ol>
+    <div class="pill">Aether Local Bridge Active</div>
+  </div>
+</body>
+</html>"#,
+        );
+    }
+
     Html(
         r#"<!doctype html>
 <html lang="en">
@@ -2092,22 +2426,14 @@ fn local_audio_mime(path: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-async fn local_stream_handler(
-    Path(encoded_path): Path<String>,
-    headers: HeaderMap,
+async fn serve_file_with_range(
+    path: &std::path::Path,
+    mime: &str,
+    headers: &HeaderMap,
 ) -> Response {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-    let decoded = match urlencoding::decode(&encoded_path) {
-        Ok(p) => p.into_owned(),
-        Err(_) => return (StatusCode::BAD_REQUEST, "Invalid local file path").into_response(),
-    };
-    let path = PathBuf::from(&decoded);
-    let Some(mime) = local_audio_mime(&path) else {
-        return (StatusCode::FORBIDDEN, "Unsupported audio file extension").into_response();
-    };
-
-    let mut file = match tokio::fs::File::open(&path).await {
+    let mut file = match tokio::fs::File::open(path).await {
         Ok(f) => f,
         Err(_) => return (StatusCode::NOT_FOUND, "Local audio file not found").into_response(),
     };
@@ -2178,6 +2504,21 @@ async fn local_stream_handler(
         )
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn local_stream_handler(
+    Path(encoded_path): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let decoded = match urlencoding::decode(&encoded_path) {
+        Ok(p) => p.into_owned(),
+        Err(_) => return (StatusCode::BAD_REQUEST, "Invalid local file path").into_response(),
+    };
+    let path = PathBuf::from(&decoded);
+    let Some(mime) = local_audio_mime(&path) else {
+        return (StatusCode::FORBIDDEN, "Unsupported audio file extension").into_response();
+    };
+    serve_file_with_range(&path, mime, &headers).await
 }
 
 pub const DEFAULT_PROXY_PORT: u16 = 43825;

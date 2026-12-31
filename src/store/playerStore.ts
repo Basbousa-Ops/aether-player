@@ -2,36 +2,80 @@ import { create } from 'zustand';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, isTauriEnv } from '../lib/tauri';
-import { audioEngine, EQ_PRESETS } from '../lib/audioEngine';
-import { extractColorsFromImage } from '../lib/format';
+import { applyDocumentLanguage } from '../lib/i18n';
+import { audioEngine, EQ_PRESETS, type NormalizationMode } from '../lib/audioEngine';
+import {
+  clearFormatColorCache,
+  extractColorsFromImage,
+  setStoredArtworkQuality,
+} from '../lib/format';
 import {
   applyGlassPrefsToDom,
   DEFAULT_GLASS_PREFS,
+  GLASS_PRESETS,
   loadGlassPrefs,
   normalizeGlassPrefs,
+  parseOverglowThemeCss,
   saveAndApplyGlassPrefs,
+  type CustomWindowTheme,
+  type ElementColorKey,
   type GlassPrefs,
+  type OverglowTheme,
 } from '../lib/themes';
+import {
+  CINEMA_LOOKS,
+  DEFAULT_CINEMA_CONFIG,
+  loadCinemaConfig,
+  saveCinemaConfig,
+  type CinemaAdjustConfig,
+  type CinemaDrawerTab,
+  type CinemaStudioConfig,
+} from '../lib/cinemaConfig';
+import {
+  findMatchingVibePreset,
+  getDefaultShortcutsMap,
+  matchShortcutCombo,
+  MUSIC_VIBE_PRESETS,
+  resolveAppFontCss,
+  resolveLyricFontCss,
+} from '../lib/vibes';
 import type {
   AppInfo,
+  AppearanceSettings,
+  AudioCacheInfo,
   AudioFxMode,
   BlockedArtist,
   CinemaStyle,
+  ConnectionsSettings,
   CustomEqPreset,
   FeedSourceFilter,
+  GeneralSettings,
+  GlassPresetId,
   HomeSection,
   InterfaceTheme,
+  KeyboardSettings,
   ListeningStats,
   LoopyConfig,
   LyricsData,
+  LyricsSettings,
+  MusicVibePresetId,
+  PerformanceSettings,
   PlayerSyncState,
   Playlist,
+  PlaylistFolder,
   RepeatMode,
+  RightPanelTab,
+  SettingsTab,
+  ShortcutActionId,
+  SleepTimerMode,
   SpotifyArtistDetail,
   SpotifyAuthStatus,
+  StorageSettings,
   StreamResolution,
   Track,
+  TrackAnalysis,
   YtmAuthStatus,
+  ZoomPresetId,
 } from '../types/aether';
 
 export type ActiveView =
@@ -46,7 +90,8 @@ export type ActiveView =
   | 'recents'
   | 'themes'
   | 'stats'
-  | 'settings';
+  | 'settings'
+  | 'expanded';
 
 export interface NavEntry {
   view: ActiveView;
@@ -71,6 +116,13 @@ interface PlayerStoreState {
   muted: boolean;
   playbackRate: number;
   preservesPitch: boolean;
+  vibePreset: MusicVibePresetId | null;
+  autoAdvance: boolean;
+  fallAsleepGently: boolean;
+  sleepTimerMode: SleepTimerMode;
+  normalizeEnabled: boolean;
+  normalizeLevel: 'quiet' | 'normal' | 'loud';
+  audioOutputDeviceId: string;
   repeatMode: RepeatMode;
   shuffle: boolean;
   lyrics: LyricsData | null;
@@ -84,12 +136,22 @@ interface PlayerStoreState {
   activeArtist: SpotifyArtistDetail | null;
   artistLoading: boolean;
   savingPlaylistId: string | null;
+  playingContextLabel: string;
   cinemaOpen: boolean;
   cinemaStyle: CinemaStyle;
+  cinemaDrawerOpen: boolean;
+  cinemaDrawerTab: CinemaDrawerTab;
+  cinemaConfig: CinemaStudioConfig;
   eqOpen: boolean;
   queueOpen: boolean;
   quickSearchOpen: boolean;
   swapSourceTrack: Track | null;
+  rightOpen: boolean;
+  rightTab: RightPanelTab;
+  settingsTab: SettingsTab;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  isFullscreen: boolean;
   interfaceTheme: InterfaceTheme;
   glassPrefs: GlassPrefs;
   navHistory: NavEntry[];
@@ -103,7 +165,17 @@ interface PlayerStoreState {
   auto8dSpeed: boolean;
   eqPreset: string;
   eqBands: number[];
+  eqHistory: number[][];
+  eqResponseView: 'response' | 'spectrum';
   customEqPresets: CustomEqPreset[];
+  generalSettings: GeneralSettings;
+  lyricsSettings: LyricsSettings;
+  appearanceSettings: AppearanceSettings;
+  performanceSettings: PerformanceSettings;
+  storageSettings: StorageSettings;
+  connectionsSettings: ConnectionsSettings;
+  keyboardSettings: KeyboardSettings;
+  isCapturingShortcut: boolean;
   lastStreamResolution: StreamResolution | null;
   blockedArtists: BlockedArtist[];
   localFolders: string[];
@@ -130,6 +202,11 @@ interface PlayerStoreState {
   openingEntityUri: string | null;
   browserConnectOpen: boolean;
   extensionPath: string | null;
+  trackAnalysis: Record<string, TrackAnalysis>;
+  automixEnabled: boolean;
+  audioCacheInfo: AudioCacheInfo | null;
+  playlistFolders: PlaylistFolder[];
+  creditsTrack: Track | null;
 
   // Actions
   init: () => Promise<void>;
@@ -159,6 +236,7 @@ interface PlayerStoreState {
   playTrack: (track: Track, newQueue?: Track[], startIndex?: number) => Promise<void>;
   playQueueIndex: (index: number) => Promise<void>;
   addToQueue: (track: Track) => void;
+  playNext: (track: Track) => void;
   removeFromQueue: (index: number) => void;
   clearUpcomingQueue: () => void;
 
@@ -174,6 +252,13 @@ interface PlayerStoreState {
   setPlaybackRate: (rate: number) => void;
   setPreservesPitch: (preserve: boolean) => void;
   resetPlaybackSpeed: () => void;
+  applyMusicVibe: (id: MusicVibePresetId) => void;
+  setAutoAdvance: (v: boolean) => void;
+  setFallAsleepGently: (v: boolean) => void;
+  setSleepTimerEndOfTrack: () => void;
+  setNormalizeEnabled: (v: boolean) => void;
+  setNormalizeLevel: (level: 'quiet' | 'normal' | 'loud') => void;
+  setAudioOutputDevice: (deviceId: string) => Promise<void>;
 
   updateLoopy: (partial: Partial<LoopyConfig>) => Promise<void>;
   clearLoopy: () => Promise<void>;
@@ -198,25 +283,61 @@ interface PlayerStoreState {
   goForward: () => void;
   setCinemaOpen: (open: boolean) => void;
   setCinemaStyle: (style: CinemaStyle) => void;
+  setCinemaDrawerOpen: (open: boolean) => void;
+  setCinemaDrawerTab: (tab: CinemaDrawerTab) => void;
+  openCinemaStudio: (tab?: CinemaDrawerTab) => void;
+  updateCinemaConfig: (patch: Partial<CinemaStudioConfig>) => void;
+  updateCinemaAdjust: (patch: Partial<CinemaAdjustConfig>) => void;
+  resetCinemaConfig: () => void;
   setEqOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
   setQuickSearchOpen: (open: boolean) => void;
   setSwapSourceTrack: (track: Track | null) => void;
+  setRightOpen: (open: boolean) => void;
+  setRightTab: (tab: RightPanelTab) => void;
+  toggleRightPanelTab: (tab: RightPanelTab) => void;
+  setSettingsTab: (tab: SettingsTab) => void;
+  setSidebarOpen: (open: boolean) => void;
+  setSidebarWidth: (w: number) => void;
+  toggleFullscreen: () => Promise<void>;
 
   setInterfaceTheme: (theme: InterfaceTheme) => void;
   toggleInterfaceTheme: () => void;
   updateGlassPrefs: (patch: Partial<GlassPrefs>) => void;
   resetGlassPrefs: () => void;
+  importThemeCss: (rawCss: string, fallbackName?: string) => void;
+  createCustomTheme: (theme: CustomWindowTheme) => void;
+  createCustomColorTheme: (theme: OverglowTheme) => void;
+  toggleInstallTheme: (id: string) => void;
+  setElementColor: (key: ElementColorKey, value: string | null) => void;
+  resetAllElementColors: () => void;
   setEqEnabled: (enabled: boolean) => void;
   setEqMode: (mode: 'basic' | 'pro') => void;
   setAutoPreamp: (enabled: boolean) => void;
   setAudioFx: (fx: AudioFxMode) => void;
   setAuto8dSpeed: (enabled: boolean) => void;
   setEqBand: (index: number, gain: number) => void;
+  beginEqEdit: () => void;
+  undoEq: () => void;
+  setEqResponseView: (view: 'response' | 'spectrum') => void;
   applyEqPreset: (presetName: string) => void;
   saveCustomEqPreset: (name: string) => Promise<void>;
   deleteCustomEqPreset: (name: string) => Promise<void>;
   applyCustomEqPreset: (preset: CustomEqPreset) => void;
+
+  updateGeneralSettings: (patch: Partial<GeneralSettings>) => void;
+  updateLyricsSettings: (patch: Partial<LyricsSettings>) => void;
+  updateAppearanceSettings: (patch: Partial<AppearanceSettings>) => void;
+  setZoomPercent: (percent: number, preset?: ZoomPresetId | null) => void;
+  applyGlassPreset: (presetId: GlassPresetId) => void;
+  updatePerformanceSettings: (patch: Partial<PerformanceSettings>) => void;
+  updateStorageSettings: (patch: Partial<StorageSettings>) => void;
+  updateConnectionsSettings: (patch: Partial<ConnectionsSettings>) => void;
+  updateKeyboardSettings: (patch: Partial<KeyboardSettings>) => void;
+  setCapturingShortcut: (capturing: boolean) => void;
+  updateKeyboardShortcut: (id: ShortcutActionId, combo: string) => void;
+  resetKeyboardShortcuts: () => void;
+  clearAppCache: () => Promise<void>;
   isArtistBlocked: (artistName: string) => boolean;
   toggleBlockArtist: (artistName: string) => Promise<void>;
   refreshLocalFiles: () => Promise<void>;
@@ -226,6 +347,17 @@ interface PlayerStoreState {
   setSleepTimer: (minutes: number | null) => void;
   setDiscordRpcEnabled: (enabled: boolean) => void;
   toggleMiniplayer: () => Promise<void>;
+
+  setAutomixEnabled: (enabled: boolean) => void;
+  setTrackAnalysis: (analysis: TrackAnalysis) => void;
+  refreshAudioCacheInfo: () => Promise<AudioCacheInfo | null>;
+  downloadTrack: (track: Track, folderPath?: string) => Promise<string | null>;
+  createPlaylistFolder: (name: string) => PlaylistFolder | null;
+  deletePlaylistFolder: (folderId: string) => void;
+  togglePlaylistFolder: (folderId: string) => void;
+  assignPlaylistToFolder: (playlistId: string, folderId: string | null) => void;
+  setCreditsTrack: (track: Track | null) => void;
+  startTrackRadio: (track: Track) => Promise<void>;
 
   showToast: (message: string, type?: ToastType) => void;
   clearToast: () => void;
@@ -274,6 +406,9 @@ let toastTimer: number | null = null;
 let sleepInterval: number | null = null;
 let unlistenMiniplayer: (() => void) | null = null;
 let unlistenAuth: (() => void) | null = null;
+let unlistenMediaToggle: (() => void) | null = null;
+let unlistenMediaNext: (() => void) | null = null;
+let unlistenMediaPrev: (() => void) | null = null;
 let keydownBound = false;
 
 let playTracker: {
@@ -292,6 +427,7 @@ let playTracker: {
 
 function applyAccentCssVars(accent: string, secondary: string) {
   if (typeof document === 'undefined') return;
+  document.documentElement.style.setProperty('--accent', accent);
   document.documentElement.style.setProperty('--aether-accent', accent);
   document.documentElement.style.setProperty('--aether-secondary', secondary);
 }
@@ -342,6 +478,262 @@ function flushPlayRecord(minMs = 15000) {
   }
 }
 
+const LS_GENERAL = 'aether_general_settings_v1';
+const LS_LYRICS = 'aether_lyrics_settings_v1';
+const LS_APPEARANCE = 'aether_appearance_settings_v1';
+const LS_PERFORMANCE = 'aether_performance_settings_v1';
+const LS_STORAGE = 'aether_storage_settings_v1';
+const LS_CONNECTIONS = 'aether_connections_settings_v1';
+const LS_KEYBOARD = 'aether_keyboard_settings_v1';
+const LS_SIDEBAR_W = 'aether_sidebar_w';
+const LS_AUDIO_OUTPUT = 'aether_audio_output_v1';
+const LS_NORMALIZE = 'aether_normalize_v1';
+const LS_AUTO_ADVANCE = 'aether_auto_advance_v1';
+const LS_FALL_ASLEEP_GENTLY = 'aether_fall_asleep_gently_v1';
+const LS_AUDIO_FX = 'aether_audio_fx_v1';
+const LS_AUTO_PREAMP = 'aether_auto_preamp_v1';
+const LS_AUTO_8D = 'aether_auto_8d_v1';
+const LS_VIBE_PRESET = 'aether_vibe_preset_v1';
+const LS_PLAYBACK_RATE = 'aether_playback_rate_v1';
+const LS_PRESERVES_PITCH = 'aether_preserves_pitch_v1';
+const LS_TRACK_ANALYSIS = 'aether_track_analysis_v1';
+const LS_AUTOMIX = 'aether_automix_v1';
+const LS_PLAYLIST_FOLDERS = 'aether_playlist_folders_v1';
+const MAX_TRACK_ANALYSIS_ENTRIES = 500;
+
+function loadInitialTrackAnalysis(): Record<string, TrackAnalysis> {
+  try {
+    const raw = localStorage.getItem(LS_TRACK_ANALYSIS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, TrackAnalysis>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function pruneTrackAnalysis(
+  map: Record<string, TrackAnalysis>
+): Record<string, TrackAnalysis> {
+  const entries = Object.entries(map);
+  if (entries.length <= MAX_TRACK_ANALYSIS_ENTRIES) return map;
+  entries.sort((a, b) => (b[1]?.analyzedAt ?? 0) - (a[1]?.analyzedAt ?? 0));
+  return Object.fromEntries(entries.slice(0, MAX_TRACK_ANALYSIS_ENTRIES));
+}
+
+function loadInitialPlaylistFolders(): PlaylistFolder[] {
+  try {
+    const raw = localStorage.getItem(LS_PLAYLIST_FOLDERS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (f): f is PlaylistFolder =>
+        f && typeof f.id === 'string' && typeof f.name === 'string' && Array.isArray(f.playlistIds)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function syncAutomixToEngine(enabled: boolean): void {
+  const engineWithAutomix = audioEngine as typeof audioEngine & {
+    setAutomixEnabled?: (v: boolean) => void;
+  };
+  engineWithAutomix.setAutomixEnabled?.(enabled);
+}
+
+let sleepFadeActive = false;
+
+function restoreSleepFadeVolume(volume: number): void {
+  if (!sleepFadeActive) return;
+  sleepFadeActive = false;
+  audioEngine.setVolume(volume);
+}
+
+function loadInitialAudioDynamics(): {
+  playbackRate: number;
+  preservesPitch: boolean;
+  audioFx: AudioFxMode;
+  vibePreset: MusicVibePresetId | null;
+} {
+  let savedRate: number | null = null;
+  let savedPreserve: boolean | null = null;
+  let savedFx: AudioFxMode | null = null;
+  let savedVibe: MusicVibePresetId | null = null;
+
+  try {
+    const r = localStorage.getItem(LS_PLAYBACK_RATE);
+    if (r !== null) {
+      const parsed = Number(r);
+      if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 2.0) {
+        savedRate = Math.round(parsed * 100) / 100;
+      }
+    }
+    const p = localStorage.getItem(LS_PRESERVES_PITCH);
+    if (p !== null) {
+      savedPreserve = p !== 'false';
+    }
+    const fx = localStorage.getItem(LS_AUDIO_FX);
+    if (fx) {
+      savedFx = fx as AudioFxMode;
+    }
+    const v = localStorage.getItem(LS_VIBE_PRESET);
+    if (v) {
+      savedVibe = v as MusicVibePresetId;
+    }
+  } catch {
+    // ignore
+  }
+
+  // If vibePreset was stored without explicit rate/pitch, derive from preset so they never desync
+  if (savedRate === null && savedVibe) {
+    const preset = MUSIC_VIBE_PRESETS.find((p) => p.id === savedVibe);
+    if (preset) {
+      return {
+        playbackRate: preset.rate,
+        preservesPitch: savedPreserve ?? preset.preservesPitch,
+        audioFx: savedFx ?? preset.audioFx,
+        vibePreset: preset.id,
+      };
+    }
+  }
+
+  const playbackRate = savedRate ?? 1.0;
+  const preservesPitch = savedPreserve ?? true;
+  const audioFx = savedFx ?? 'none';
+  const vibePreset = findMatchingVibePreset(playbackRate, preservesPitch, audioFx);
+
+  return { playbackRate, preservesPitch, audioFx, vibePreset };
+}
+
+const INITIAL_AUDIO_DYNAMICS = loadInitialAudioDynamics();
+
+function readStoredJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return { ...fallback, ...(JSON.parse(raw) as Partial<T>) };
+  } catch {
+    return fallback;
+  }
+}
+
+function persistLocalAndTauri(lsKey: string, tauriKey: string, value: string): void {
+  try {
+    localStorage.setItem(lsKey, value);
+  } catch {
+    // ignore
+  }
+  if (isTauriEnv()) {
+    void api.setSetting(tauriKey, value).catch(() => {});
+  }
+}
+
+function getInitialSidebarWidth(): number {
+  try {
+    const saved = Number(localStorage.getItem(LS_SIDEBAR_W));
+    if (Number.isFinite(saved) && saved >= 64) return saved;
+  } catch {
+    // ignore
+  }
+  return 304;
+}
+
+const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
+  language: 'en',
+  startupLaunch: 'off',
+  closeToTray: false,
+};
+
+const DEFAULT_LYRICS_SETTINGS: LyricsSettings = {
+  fontFamily: 'like_app',
+  textSize: 'normal',
+  highlightMode: 'word',
+  furigana: true,
+  romanizeCjk: false,
+};
+
+function getDefaultAppearanceSettings(): AppearanceSettings {
+  const sw = getInitialSidebarWidth();
+  return {
+    libraryCoversOnly: sw <= 80,
+    appFont: 'default',
+    zoomPercent: 100,
+    zoomPreset: 'default',
+    blurredArtwork: true,
+    artworkQuality: 'default',
+  };
+}
+
+const DEFAULT_PERFORMANCE_SETTINGS: PerformanceSettings = {
+  frameRateLimit: '60',
+  autoPerformance: true,
+  energySaver: false,
+};
+
+const DEFAULT_STORAGE_SETTINGS: StorageSettings = {
+  quality: 'high',
+  cacheLimitMb: 512,
+};
+
+const DEFAULT_CONNECTIONS_SETTINGS: ConnectionsSettings = {
+  discordShowAs: 'aether',
+  proxyType: 'auto',
+  proxyUrl: '',
+};
+
+function getDefaultKeyboardSettings(): KeyboardSettings {
+  return {
+    mediaKeysEnabled: true,
+    globalShortcutsInOtherWindows: false,
+    shortcuts: getDefaultShortcutsMap(),
+  };
+}
+
+function loadInitialKeyboardSettings(): KeyboardSettings {
+  const def = getDefaultKeyboardSettings();
+  try {
+    const raw = localStorage.getItem(LS_KEYBOARD);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw) as Partial<KeyboardSettings>;
+    return {
+      mediaKeysEnabled:
+        typeof parsed.mediaKeysEnabled === 'boolean'
+          ? parsed.mediaKeysEnabled
+          : def.mediaKeysEnabled,
+      globalShortcutsInOtherWindows:
+        typeof parsed.globalShortcutsInOtherWindows === 'boolean'
+          ? parsed.globalShortcutsInOtherWindows
+          : def.globalShortcutsInOtherWindows,
+      shortcuts: {
+        ...def.shortcuts,
+        ...(parsed.shortcuts ?? {}),
+      },
+    };
+  } catch {
+    return def;
+  }
+}
+
+function applyAppearanceToDom(app: AppearanceSettings): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.style.setProperty('--aether-font', resolveAppFontCss(app.appFont));
+  const zoomRatio = Math.max(0.7, Math.min(1.3, app.zoomPercent / 100));
+  root.style.setProperty('--app-zoom', zoomRatio.toFixed(2));
+  setStoredArtworkQuality(app.artworkQuality);
+}
+
+function applyLyricsToDom(lyr: LyricsSettings): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.style.setProperty('--lyrics-font', resolveLyricFontCss(lyr.fontFamily));
+  const scale = lyr.textSize === 'small' ? '0.86' : lyr.textSize === 'large' ? '1.18' : '1';
+  root.style.setProperty('--lyrics-scale', scale);
+}
+
 function persistEq(enabled: boolean, preset: string, bands: number[]) {
   if (!isTauriEnv()) return;
   void api
@@ -362,8 +754,47 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   durationMs: 0,
   volume: 0.85,
   muted: false,
-  playbackRate: 1.0,
-  preservesPitch: true,
+  playbackRate: INITIAL_AUDIO_DYNAMICS.playbackRate,
+  preservesPitch: INITIAL_AUDIO_DYNAMICS.preservesPitch,
+  vibePreset: INITIAL_AUDIO_DYNAMICS.vibePreset,
+  autoAdvance: (() => {
+    try {
+      const saved = localStorage.getItem(LS_AUTO_ADVANCE);
+      return saved !== 'false';
+    } catch {
+      return true;
+    }
+  })(),
+  fallAsleepGently: (() => {
+    try {
+      const saved = localStorage.getItem(LS_FALL_ASLEEP_GENTLY);
+      return saved !== 'false';
+    } catch {
+      return true;
+    }
+  })(),
+  sleepTimerMode: 'off',
+  normalizeEnabled: (() => {
+    const n = readStoredJson<{ enabled?: boolean; level?: 'quiet' | 'normal' | 'loud' }>(
+      LS_NORMALIZE,
+      { enabled: false, level: 'normal' }
+    );
+    return Boolean(n.enabled);
+  })(),
+  normalizeLevel: (() => {
+    const n = readStoredJson<{ enabled?: boolean; level?: 'quiet' | 'normal' | 'loud' }>(
+      LS_NORMALIZE,
+      { enabled: false, level: 'normal' }
+    );
+    return n.level === 'quiet' || n.level === 'loud' ? n.level : 'normal';
+  })(),
+  audioOutputDeviceId: (() => {
+    try {
+      return localStorage.getItem(LS_AUDIO_OUTPUT) || 'default';
+    } catch {
+      return 'default';
+    }
+  })(),
   repeatMode: 'off',
   shuffle: false,
   lyrics: null,
@@ -377,12 +808,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   activeArtist: null,
   artistLoading: false,
   savingPlaylistId: null,
+  playingContextLabel: 'Now Playing',
   cinemaOpen: false,
   cinemaStyle: 'lyric-focus',
+  cinemaDrawerOpen: false,
+  cinemaDrawerTab: 'looks',
+  cinemaConfig: loadCinemaConfig(),
   eqOpen: false,
   queueOpen: false,
   quickSearchOpen: false,
   swapSourceTrack: null,
+  rightOpen: false,
+  rightTab: 'lyrics',
+  settingsTab: 'general',
+  sidebarOpen: true,
+  sidebarWidth: getInitialSidebarWidth(),
+  isFullscreen: false,
   interfaceTheme: 'liquid-glass',
   glassPrefs: loadGlassPrefs(),
   navHistory: [{ view: 'home' }],
@@ -391,12 +832,34 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   canGoForward: false,
   eqEnabled: false,
   eqMode: 'pro',
-  autoPreamp: false,
-  audioFx: 'none',
-  auto8dSpeed: false,
+  autoPreamp: (() => {
+    try {
+      return localStorage.getItem(LS_AUTO_PREAMP) === 'true';
+    } catch {
+      return false;
+    }
+  })(),
+  audioFx: INITIAL_AUDIO_DYNAMICS.audioFx,
+  auto8dSpeed: (() => {
+    try {
+      return localStorage.getItem(LS_AUTO_8D) === 'true';
+    } catch {
+      return false;
+    }
+  })(),
   eqPreset: 'Flat',
   eqBands: [...EQ_PRESETS.Flat],
+  eqHistory: [],
+  eqResponseView: 'response',
   customEqPresets: [],
+  generalSettings: readStoredJson(LS_GENERAL, DEFAULT_GENERAL_SETTINGS),
+  lyricsSettings: readStoredJson(LS_LYRICS, DEFAULT_LYRICS_SETTINGS),
+  appearanceSettings: readStoredJson(LS_APPEARANCE, getDefaultAppearanceSettings()),
+  performanceSettings: readStoredJson(LS_PERFORMANCE, DEFAULT_PERFORMANCE_SETTINGS),
+  storageSettings: readStoredJson(LS_STORAGE, DEFAULT_STORAGE_SETTINGS),
+  connectionsSettings: readStoredJson(LS_CONNECTIONS, DEFAULT_CONNECTIONS_SETTINGS),
+  keyboardSettings: loadInitialKeyboardSettings(),
+  isCapturingShortcut: false,
   lastStreamResolution: null,
   blockedArtists: [],
   localFolders: [],
@@ -423,19 +886,67 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   openingEntityUri: null,
   browserConnectOpen: false,
   extensionPath: null,
+  trackAnalysis: loadInitialTrackAnalysis(),
+  automixEnabled: (() => {
+    try {
+      return localStorage.getItem(LS_AUTOMIX) === 'true';
+    } catch {
+      return false;
+    }
+  })(),
+  audioCacheInfo: null,
+  playlistFolders: loadInitialPlaylistFolders(),
+  creditsTrack: null,
 
   init: async () => {
     if (get().initialized) return;
     set({ initialized: true });
-    applyAccentCssVars(get().accentColor, get().secondaryColor);
-    applyThemeAttribute(get().interfaceTheme);
-    applyGlassPrefsToDom(get().glassPrefs);
+    const initState = get();
+    applyAccentCssVars(initState.accentColor, initState.secondaryColor);
+    applyThemeAttribute(initState.interfaceTheme);
+    applyGlassPrefsToDom(initState.glassPrefs);
+    applyAppearanceToDom(initState.appearanceSettings);
+    applyLyricsToDom(initState.lyricsSettings);
+    applyDocumentLanguage(initState.generalSettings.language);
+    syncAutomixToEngine(initState.automixEnabled);
+
+    audioEngine.setMediaKeysEnabled(initState.keyboardSettings.mediaKeysEnabled);
+    audioEngine.setNormalization(
+      initState.normalizeEnabled ? initState.normalizeLevel : 'off'
+    );
+    audioEngine.setPlaybackRate(initState.playbackRate);
+    audioEngine.setPreservesPitch(initState.preservesPitch);
+    audioEngine.setAudioFx(initState.audioFx);
+    audioEngine.setAutoPreamp(initState.autoPreamp);
+    audioEngine.setAuto8dSpeed(initState.auto8dSpeed);
+    if (initState.audioOutputDeviceId && initState.audioOutputDeviceId !== 'default') {
+      void audioEngine.setOutputDevice(initState.audioOutputDeviceId).catch(() => {});
+    }
 
     audioEngine.setCallbacks({
       onTimeUpdate: (posMs, durMs) => {
         const prev = get();
         const nextDur = durMs > 0 ? durMs : prev.durationMs;
         set({ positionMs: posMs, durationMs: nextDur });
+
+        // Fall asleep gently fade during final 8 seconds for End-of-Track sleep mode
+        if (prev.sleepTimerMode === 'end_of_track' && prev.fallAsleepGently && nextDur > 10000) {
+          const remainingMs = nextDur - posMs;
+          if (prev.isPlaying && remainingMs > 0 && remainingMs <= 8000) {
+            const factor = Math.max(0.02, remainingMs / 8000);
+            sleepFadeActive = true;
+            audioEngine.setVolume(prev.volume * factor);
+          } else if (remainingMs > 8000) {
+            restoreSleepFadeVolume(prev.volume);
+          }
+        } else if (prev.sleepTimerMode === 'duration' && prev.sleepTimerEndsAt != null) {
+          const remainingMs = prev.sleepTimerEndsAt - Date.now();
+          if (remainingMs > 8000) {
+            restoreSleepFadeVolume(prev.volume);
+          }
+        } else {
+          restoreSleepFadeVolume(prev.volume);
+        }
 
         if (prev.isPlaying && playTracker.track) {
           const now = Date.now();
@@ -478,11 +989,31 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       onEnded: () => {
         const st = get();
         flushPlayRecord(10000);
+
+        // Check End-of-Track sleep timer BEFORE Repeat One!
+        if (st.sleepTimerMode === 'end_of_track') {
+          audioEngine.pause();
+          sleepFadeActive = false;
+          audioEngine.setVolume(st.volume);
+          set({ sleepTimerMode: 'off', sleepTimerEndsAt: null, isPlaying: false });
+          broadcastState(get(), true);
+          get().showToast('Sleep timer ended — playback paused', 'info');
+          return;
+        }
+
         if (st.repeatMode === 'one' && st.currentTrack) {
           audioEngine.seek(0);
           void audioEngine.play().catch(() => {});
           return;
         }
+
+        if (!st.autoAdvance) {
+          audioEngine.pause();
+          set({ isPlaying: false });
+          broadcastState(get(), true);
+          return;
+        }
+
         void get().nextTrack();
       },
       onError: (message) => {
@@ -497,9 +1028,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       },
     });
 
+    if (typeof document !== 'undefined') {
+      document.addEventListener('fullscreenchange', () => {
+        set({ isFullscreen: Boolean(document.fullscreenElement) });
+      });
+    }
+
     if (!keydownBound && typeof window !== 'undefined') {
       keydownBound = true;
       window.addEventListener('keydown', (e) => {
+        const st = get();
+        if (st.isCapturingShortcut) return;
+
         const target = e.target as HTMLElement | null;
         const isTyping =
           target != null &&
@@ -508,16 +1048,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             target.tagName === 'SELECT' ||
             target.isContentEditable);
 
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-          e.preventDefault();
-          set((s) => ({ quickSearchOpen: !s.quickSearchOpen }));
-          return;
-        }
+        const isSliderOrEq =
+          target != null &&
+          (Boolean(target.closest('[data-eq-node], input[type="range"]')) ||
+            target.getAttribute('role') === 'slider');
 
         if (e.key === 'Escape') {
-          const st = get();
           if (st.quickSearchOpen) set({ quickSearchOpen: false });
           else if (st.browserConnectOpen) set({ browserConnectOpen: false });
+          else if (st.creditsTrack) set({ creditsTrack: null });
           else if (st.swapSourceTrack) set({ swapSourceTrack: null });
           else if (st.eqOpen) set({ eqOpen: false });
           else if (st.queueOpen) set({ queueOpen: false });
@@ -525,38 +1064,120 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           return;
         }
 
+        // Built-in Ctrl+0 zoom reset
+        if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+          e.preventDefault();
+          st.setZoomPercent(100, 'default');
+          return;
+        }
+
+        const shortcuts = st.keyboardSettings.shortcuts;
+        const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
+
+        // While typing in inputs, only allow modifier-based global commands (e.g. Ctrl+K, F11)
+        if (isTyping && !hasModifier && e.key !== 'F11') return;
+
+        // Skip arrow-key playback handlers when focused inside EQ nodes or range sliders
+        if (
+          isSliderOrEq &&
+          !hasModifier &&
+          (e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight' ||
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown')
+        ) {
+          return;
+        }
+
+        if (matchShortcutCombo(e, shortcuts.open_quick_search)) {
+          e.preventDefault();
+          set((s) => ({ quickSearchOpen: !s.quickSearchOpen }));
+          return;
+        }
+        if (matchShortcutCombo(e, shortcuts.toggle_fullscreen)) {
+          e.preventDefault();
+          void st.toggleFullscreen();
+          return;
+        }
+        if (matchShortcutCombo(e, shortcuts.zoom_in)) {
+          e.preventDefault();
+          const nextZoom = Math.min(130, st.appearanceSettings.zoomPercent + 10);
+          st.setZoomPercent(nextZoom);
+          return;
+        }
+        if (matchShortcutCombo(e, shortcuts.zoom_out)) {
+          e.preventDefault();
+          const nextZoom = Math.max(70, st.appearanceSettings.zoomPercent - 10);
+          st.setZoomPercent(nextZoom);
+          return;
+        }
+        if (matchShortcutCombo(e, shortcuts.toggle_miniplayer)) {
+          e.preventDefault();
+          void st.toggleMiniplayer();
+          return;
+        }
+        if (matchShortcutCombo(e, shortcuts.open_equalizer)) {
+          e.preventDefault();
+          st.setActiveView('settings');
+          st.setSettingsTab('equalizer');
+          return;
+        }
+
         if (isTyping) return;
 
-        if (e.altKey && e.key === 'ArrowLeft') {
+        if (matchShortcutCombo(e, shortcuts.nav_back)) {
           e.preventDefault();
-          get().goBack();
-          return;
-        }
-        if (e.altKey && e.key === 'ArrowRight') {
+          st.goBack();
+        } else if (matchShortcutCombo(e, shortcuts.nav_forward)) {
           e.preventDefault();
-          get().goForward();
-          return;
-        }
-
-        if (e.code === 'Space') {
+          st.goForward();
+        } else if (matchShortcutCombo(e, shortcuts.play_pause)) {
           e.preventDefault();
-          void get().togglePlay();
-        } else if (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey) {
+          void st.togglePlay();
+        } else if (matchShortcutCombo(e, shortcuts.next_track)) {
           e.preventDefault();
-          const st = get();
+          void st.nextTrack();
+        } else if (matchShortcutCombo(e, shortcuts.prev_track)) {
+          e.preventDefault();
+          void st.prevTrack();
+        } else if (matchShortcutCombo(e, shortcuts.seek_forward)) {
+          e.preventDefault();
           st.seekTo(Math.min(st.durationMs, st.positionMs + 5000));
-        } else if (e.key === 'ArrowLeft' && !e.altKey && !e.ctrlKey) {
+        } else if (matchShortcutCombo(e, shortcuts.seek_backward)) {
           e.preventDefault();
-          const st = get();
           st.seekTo(Math.max(0, st.positionMs - 5000));
-        } else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey) {
-          get().toggleMute();
-        } else if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey) {
-          set((s) => ({
-            activeView: s.activeView === 'lyrics' ? 'home' : 'lyrics',
-          }));
-        } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) {
-          if (get().currentTrack) {
+        } else if (matchShortcutCombo(e, shortcuts.volume_up)) {
+          e.preventDefault();
+          st.setVolume(Math.min(1, st.volume + 0.05));
+        } else if (matchShortcutCombo(e, shortcuts.volume_down)) {
+          e.preventDefault();
+          st.setVolume(Math.max(0, st.volume - 0.05));
+        } else if (matchShortcutCombo(e, shortcuts.toggle_mute)) {
+          e.preventDefault();
+          st.toggleMute();
+        } else if (matchShortcutCombo(e, shortcuts.toggle_shuffle)) {
+          e.preventDefault();
+          st.toggleShuffle();
+        } else if (matchShortcutCombo(e, shortcuts.cycle_repeat)) {
+          e.preventDefault();
+          st.cycleRepeatMode();
+        } else if (matchShortcutCombo(e, shortcuts.toggle_like)) {
+          if (st.currentTrack) {
+            e.preventDefault();
+            void st.toggleFavorite(st.currentTrack);
+          }
+        } else if (matchShortcutCombo(e, shortcuts.toggle_lyrics)) {
+          e.preventDefault();
+          st.toggleRightPanelTab('lyrics');
+        } else if (matchShortcutCombo(e, shortcuts.toggle_queue)) {
+          e.preventDefault();
+          st.toggleRightPanelTab('queue');
+        } else if (matchShortcutCombo(e, shortcuts.toggle_details)) {
+          e.preventDefault();
+          st.toggleRightPanelTab('details');
+        } else if (matchShortcutCombo(e, shortcuts.toggle_cinema)) {
+          if (st.currentTrack) {
+            e.preventDefault();
             set((s) => ({ cinemaOpen: !s.cinemaOpen }));
           }
         }
@@ -565,11 +1186,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     if (sleepInterval === null && typeof window !== 'undefined') {
       sleepInterval = window.setInterval(() => {
-        const endsAt = get().sleepTimerEndsAt;
-        if (endsAt != null && Date.now() >= endsAt) {
+        const st = get();
+        if (st.sleepTimerMode !== 'duration' || st.sleepTimerEndsAt == null) return;
+        const remainingMs = st.sleepTimerEndsAt - Date.now();
+        if (remainingMs <= 0) {
           audioEngine.pause();
-          set({ sleepTimerEndsAt: null, isPlaying: false });
+          sleepFadeActive = false;
+          audioEngine.setVolume(st.volume);
+          set({ sleepTimerEndsAt: null, sleepTimerMode: 'off', isPlaying: false });
+          broadcastState(get(), true);
           get().showToast('Sleep timer ended — playback paused', 'info');
+        } else if (st.fallAsleepGently && remainingMs <= 8000 && st.isPlaying) {
+          const factor = Math.max(0.02, remainingMs / 8000);
+          sleepFadeActive = true;
+          audioEngine.setVolume(st.volume * factor);
+        } else if (remainingMs > 8000) {
+          restoreSleepFadeVolume(st.volume);
         }
       }, 1000);
     }
@@ -598,6 +1230,89 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
               break;
             case 'repeat':
               get().cycleRepeatMode();
+              break;
+            case 'toggle-shuffle':
+              get().toggleShuffle();
+              break;
+            case 'toggle-mute':
+              get().toggleMute();
+              break;
+            case 'set-volume': {
+              let v: number | null = null;
+              if (typeof payload === 'number') {
+                v = payload;
+              } else if (payload && typeof payload === 'object') {
+                const p = payload as { volume?: number };
+                if (typeof p.volume === 'number') v = p.volume;
+              }
+              if (v != null && Number.isFinite(v)) {
+                get().setVolume(v);
+              }
+              break;
+            }
+            case 'set-loop-a': {
+              const st = get();
+              if (!st.currentTrack) break;
+              const p =
+                payload && typeof payload === 'object'
+                  ? (payload as { sec?: number })
+                  : null;
+              const sec =
+                typeof p?.sec === 'number' && Number.isFinite(p.sec)
+                  ? Number(p.sec.toFixed(2))
+                  : Number((audioEngine.getCurrentTimeMs() / 1000).toFixed(2));
+              const hasB =
+                st.loopy?.end_sec != null && st.loopy.end_sec > sec + 0.2;
+              void st.updateLoopy({
+                start_sec: sec,
+                loop_enabled: hasB ? true : st.loopy?.loop_enabled ?? false,
+              });
+              break;
+            }
+            case 'set-loop-b': {
+              const st = get();
+              if (!st.currentTrack) break;
+              const p =
+                payload && typeof payload === 'object'
+                  ? (payload as { sec?: number })
+                  : null;
+              const sec =
+                typeof p?.sec === 'number' && Number.isFinite(p.sec)
+                  ? Number(p.sec.toFixed(2))
+                  : Number((audioEngine.getCurrentTimeMs() / 1000).toFixed(2));
+              const startSec = st.loopy?.start_sec ?? 0;
+              const valid = sec > startSec + 0.2;
+              void st.updateLoopy({
+                start_sec: st.loopy?.start_sec ?? 0,
+                end_sec: sec,
+                loop_enabled: valid,
+              });
+              break;
+            }
+            case 'toggle-loop': {
+              const st = get();
+              if (!st.currentTrack) break;
+              if (st.loopy?.loop_enabled) {
+                void st.updateLoopy({ loop_enabled: false });
+              } else {
+                const curSec = audioEngine.getCurrentTimeMs() / 1000;
+                const durSec = Math.max(0, st.durationMs / 1000);
+                const startSec = st.loopy?.start_sec ?? Math.max(0, curSec - 5);
+                const endSec =
+                  st.loopy?.end_sec ??
+                  Math.min(durSec || startSec + 10, startSec + 15);
+                if (endSec > startSec + 0.2) {
+                  void st.updateLoopy({
+                    start_sec: Number(startSec.toFixed(2)),
+                    end_sec: Number(endSec.toFixed(2)),
+                    loop_enabled: true,
+                  });
+                }
+              }
+              break;
+            }
+            case 'clear-loop':
+              void get().clearLoopy();
               break;
             case 'seek': {
               let ms: number | null = null;
@@ -663,6 +1378,24 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           })();
         }
       );
+    } catch {
+      // ignore outside Tauri
+    }
+
+    // Listen to global OS media hotkeys & tray playback actions
+    try {
+      if (unlistenMediaToggle) unlistenMediaToggle();
+      if (unlistenMediaNext) unlistenMediaNext();
+      if (unlistenMediaPrev) unlistenMediaPrev();
+      unlistenMediaToggle = await listen('aether://media-toggle', () => {
+        void get().togglePlay();
+      });
+      unlistenMediaNext = await listen('aether://media-next', () => {
+        void get().nextTrack();
+      });
+      unlistenMediaPrev = await listen('aether://media-prev', () => {
+        void get().prevTrack();
+      });
     } catch {
       // ignore outside Tauri
     }
@@ -769,7 +1502,180 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           audioEngine.setPreservesPitch(preserve);
         }
       }),
+      api.getSetting('audio_fx').then((val) => {
+        if (val) {
+          const fx = val as AudioFxMode;
+          set({ audioFx: fx });
+          audioEngine.setAudioFx(fx);
+        }
+      }),
+      api.getSetting('auto_preamp').then((val) => {
+        if (val != null) {
+          const enabled = val === 'true';
+          set({ autoPreamp: enabled });
+          audioEngine.setAutoPreamp(enabled);
+        }
+      }),
+      api.getSetting('auto_8d_speed').then((val) => {
+        if (val != null) {
+          const enabled = val === 'true';
+          set({ auto8dSpeed: enabled });
+          audioEngine.setAuto8dSpeed(enabled);
+        }
+      }),
+      api.getSetting('normalize_settings').then((raw) => {
+        if (!raw) return;
+        try {
+          const parsed = JSON.parse(raw) as {
+            enabled?: boolean;
+            level?: 'quiet' | 'normal' | 'loud';
+          };
+          const enabled = Boolean(parsed.enabled);
+          const level =
+            parsed.level === 'quiet' || parsed.level === 'loud' ? parsed.level : 'normal';
+          set({ normalizeEnabled: enabled, normalizeLevel: level });
+          audioEngine.setNormalization(enabled ? level : 'off');
+        } catch {
+          // ignore
+        }
+      }),
+      api.getSetting('audio_output_device').then((val) => {
+        if (val) {
+          set({ audioOutputDeviceId: val });
+          if (val !== 'default') {
+            void audioEngine.setOutputDevice(val).catch(() => {});
+          }
+        }
+      }),
+      api.getSetting('auto_advance').then((val) => {
+        if (val != null) set({ autoAdvance: val !== 'false' });
+      }),
+      api.getSetting('fall_asleep_gently').then((val) => {
+        if (val != null) set({ fallAsleepGently: val !== 'false' });
+      }),
+      api.getSetting('general_settings').then((raw) => {
+        if (!raw) return;
+        try {
+          const next = { ...DEFAULT_GENERAL_SETTINGS, ...JSON.parse(raw) } as GeneralSettings;
+          set({ generalSettings: next });
+          applyDocumentLanguage(next.language);
+        } catch {
+          // ignore
+        }
+      }),
+      api.getSetting('playlist_folders_json').then((raw) => {
+        if (!raw) return;
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const valid = parsed.filter(
+              (f): f is PlaylistFolder =>
+                f &&
+                typeof f.id === 'string' &&
+                typeof f.name === 'string' &&
+                Array.isArray(f.playlistIds)
+            );
+            set({ playlistFolders: valid });
+            try {
+              localStorage.setItem(LS_PLAYLIST_FOLDERS, JSON.stringify(valid));
+            } catch {
+              // ignore
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }),
+      api.getSetting('automix_enabled').then((val) => {
+        if (val != null) {
+          const enabled = val === 'true';
+          set({ automixEnabled: enabled });
+          syncAutomixToEngine(enabled);
+        }
+      }),
+      api.getAudioCacheInfo().then((audioCacheInfo) => set({ audioCacheInfo })),
+      api.getSetting('lyrics_settings').then((raw) => {
+        if (!raw) return;
+        try {
+          const next = { ...DEFAULT_LYRICS_SETTINGS, ...JSON.parse(raw) } as LyricsSettings;
+          set({ lyricsSettings: next });
+          applyLyricsToDom(next);
+        } catch {
+          // ignore
+        }
+      }),
+      api.getSetting('appearance_settings').then((raw) => {
+        if (!raw) return;
+        try {
+          const next = {
+            ...getDefaultAppearanceSettings(),
+            ...JSON.parse(raw),
+          } as AppearanceSettings;
+          set({ appearanceSettings: next });
+          applyAppearanceToDom(next);
+        } catch {
+          // ignore
+        }
+      }),
+      api.getSetting('performance_settings').then((raw) => {
+        if (!raw) return;
+        try {
+          set({
+            performanceSettings: { ...DEFAULT_PERFORMANCE_SETTINGS, ...JSON.parse(raw) },
+          });
+        } catch {
+          // ignore
+        }
+      }),
+      api.getSetting('storage_settings').then((raw) => {
+        if (!raw) return;
+        try {
+          set({ storageSettings: { ...DEFAULT_STORAGE_SETTINGS, ...JSON.parse(raw) } });
+        } catch {
+          // ignore
+        }
+      }),
+      api.getSetting('connections_settings').then((raw) => {
+        if (!raw) return;
+        try {
+          set({
+            connectionsSettings: { ...DEFAULT_CONNECTIONS_SETTINGS, ...JSON.parse(raw) },
+          });
+        } catch {
+          // ignore
+        }
+      }),
+      api.getSetting('keyboard_settings').then((raw) => {
+        if (!raw) return;
+        try {
+          const def = getDefaultKeyboardSettings();
+          const parsed = JSON.parse(raw) as Partial<KeyboardSettings>;
+          const next: KeyboardSettings = {
+            mediaKeysEnabled:
+              typeof parsed.mediaKeysEnabled === 'boolean'
+                ? parsed.mediaKeysEnabled
+                : def.mediaKeysEnabled,
+            globalShortcutsInOtherWindows:
+              typeof parsed.globalShortcutsInOtherWindows === 'boolean'
+                ? parsed.globalShortcutsInOtherWindows
+                : def.globalShortcutsInOtherWindows,
+            shortcuts: { ...def.shortcuts, ...(parsed.shortcuts ?? {}) },
+          };
+          set({ keyboardSettings: next });
+          audioEngine.setMediaKeysEnabled(next.mediaKeysEnabled);
+        } catch {
+          // ignore
+        }
+      }),
     ]);
+
+    const afterHydrate = get();
+    const matchedVibe = findMatchingVibePreset(
+      afterHydrate.playbackRate,
+      afterHydrate.preservesPitch,
+      afterHydrate.audioFx
+    );
+    set({ vibePreset: matchedVibe });
 
     broadcastState(get(), true);
   },
@@ -1101,6 +2007,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   playTrack: async (track, newQueue, startIndex) => {
     const reqId = ++playRequestId;
+    restoreSleepFadeVolume(get().volume);
 
     flushPlayRecord(15000);
     playTracker = {
@@ -1113,6 +2020,36 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     let nextQueue = get().queue;
     let nextIndex = get().queueIndex;
+    let nextContextLabel = get().playingContextLabel;
+
+    const derivePlayingContext = (): string => {
+      const st = get();
+      switch (st.activeView) {
+        case 'playlist': {
+          const pl =
+            (st.previewPlaylist && st.previewPlaylist.id === st.selectedPlaylistId
+              ? st.previewPlaylist
+              : st.playlists.find((p) => p.id === st.selectedPlaylistId)) ?? null;
+          return pl?.name ? `From ${pl.name}` : 'From Playlist';
+        }
+        case 'liked':
+          return 'From Liked Songs';
+        case 'artist':
+          return st.activeArtist?.name ? `From ${st.activeArtist.name}` : 'From Artist';
+        case 'home':
+          return 'From Home';
+        case 'search':
+          return 'From Search';
+        case 'recents':
+          return 'From Recents';
+        case 'local':
+          return 'From Local Files';
+        case 'library':
+          return 'From Library';
+        default:
+          return st.playingContextLabel || 'Now Playing';
+      }
+    };
 
     if (newQueue && newQueue.length > 0) {
       nextQueue = [...newQueue];
@@ -1122,6 +2059,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         const found = nextQueue.findIndex((t) => t.id === track.id);
         nextIndex = found >= 0 ? found : 0;
       }
+      nextContextLabel = derivePlayingContext();
     } else {
       const existingIdx = nextQueue.findIndex((t) => t.id === track.id);
       if (existingIdx >= 0) {
@@ -1129,7 +2067,27 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       } else {
         nextQueue = [track];
         nextIndex = 0;
+        nextContextLabel = derivePlayingContext();
       }
+    }
+
+    const prevTrackId = get().currentTrack?.id;
+    const prevCinemaCfg = get().cinemaConfig;
+    let nextCinemaCfg = prevCinemaCfg;
+    if (prevCinemaCfg.adjust.newLookPerSong && prevTrackId !== track.id && CINEMA_LOOKS.length > 1) {
+      let hash = 0;
+      for (let i = 0; i < track.id.length; i++) {
+        hash = (hash * 31 + track.id.charCodeAt(i)) >>> 0;
+      }
+      let idx = hash % CINEMA_LOOKS.length;
+      if (CINEMA_LOOKS[idx].id === prevCinemaCfg.lookId) {
+        idx = (idx + 1) % CINEMA_LOOKS.length;
+      }
+      nextCinemaCfg = {
+        ...prevCinemaCfg,
+        lookId: CINEMA_LOOKS[idx].id,
+      };
+      saveCinemaConfig(nextCinemaCfg);
     }
 
     audioEngine.setLoopyConfig(null);
@@ -1138,6 +2096,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       currentTrack: track,
       queue: nextQueue,
       queueIndex: nextIndex,
+      playingContextLabel: nextContextLabel,
+      cinemaConfig: nextCinemaCfg,
       isLoadingStream: true,
       streamError: null,
       positionMs: 0,
@@ -1153,7 +2113,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const proxyPort = get().appInfo?.proxy_port;
     void extractColorsFromImage(track.artwork_url, proxyPort).then(({ accent, secondary }) => {
       if (reqId !== playRequestId) return;
-      applyAccentCssVars(accent, secondary);
+      const gp = get().glassPrefs;
+      if (gp.themeId === 'from_song' && !gp.accentOverride && !gp.elementColors?.accent) {
+        applyAccentCssVars(accent, secondary);
+      }
       set({ accentColor: accent, secondaryColor: secondary });
       broadcastState(get(), true);
     });
@@ -1293,6 +2256,19 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     get().showToast(`Added "${track.title}" to Up Next`, 'success');
   },
 
+  playNext: (track) => {
+    const st = get();
+    if (!st.currentTrack || st.queue.length === 0 || st.queueIndex < 0) {
+      void st.playTrack(track, [track], 0);
+      return;
+    }
+    const insertAt = Math.min(st.queue.length, st.queueIndex + 1);
+    const nextQueue = [...st.queue];
+    nextQueue.splice(insertAt, 0, track);
+    set({ queue: nextQueue });
+    get().showToast(`Playing "${track.title}" next`, 'success');
+  },
+
   removeFromQueue: (index) => {
     set((st) => {
       if (index < 0 || index >= st.queue.length || index === st.queueIndex) return st;
@@ -1317,6 +2293,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     if (!st.currentTrack) return;
     if (st.isPlaying) {
       audioEngine.pause();
+      restoreSleepFadeVolume(st.volume);
     } else {
       try {
         await audioEngine.play();
@@ -1329,6 +2306,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   nextTrack: async () => {
+    restoreSleepFadeVolume(get().volume);
     const { queue, queueIndex, shuffle, repeatMode, isArtistBlocked } = get();
     if (queue.length === 0) return;
 
@@ -1370,6 +2348,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   prevTrack: async () => {
+    restoreSleepFadeVolume(get().volume);
     const { queue, queueIndex, positionMs, repeatMode } = get();
     if (positionMs > 3500) {
       get().seekTo(0);
@@ -1389,6 +2368,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   seekTo: (ms) => {
     const clamped = Math.max(0, ms);
+    const prev = get();
+    if (prev.sleepTimerMode === 'end_of_track' && prev.durationMs - clamped > 8000) {
+      restoreSleepFadeVolume(prev.volume);
+    }
     audioEngine.seek(clamped / 1000);
     set({ positionMs: clamped });
     const st = get();
@@ -1434,7 +2417,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   setPlaybackRate: (rate) => {
     const clamped = Math.max(0.5, Math.min(2.0, Math.round(rate * 100) / 100));
     audioEngine.setPlaybackRate(clamped);
-    set({ playbackRate: clamped });
+    const matched = findMatchingVibePreset(clamped, get().preservesPitch, get().audioFx);
+    set({ playbackRate: clamped, vibePreset: matched });
     const st = get();
     audioEngine.updateMediaSession(
       st.currentTrack,
@@ -1442,23 +2426,105 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       st.positionMs,
       st.durationMs
     );
-    if (isTauriEnv()) {
-      void api.setSetting('playback_rate', String(clamped)).catch(() => {});
-    }
+    persistLocalAndTauri(LS_PLAYBACK_RATE, 'playback_rate', String(clamped));
+    persistLocalAndTauri(LS_VIBE_PRESET, 'vibe_preset', matched ?? '');
   },
 
   setPreservesPitch: (preserve) => {
     audioEngine.setPreservesPitch(preserve);
-    set({ preservesPitch: preserve });
-    if (isTauriEnv()) {
-      void api.setSetting('preserves_pitch', String(preserve)).catch(() => {});
-    }
+    const matched = findMatchingVibePreset(get().playbackRate, preserve, get().audioFx);
+    set({ preservesPitch: preserve, vibePreset: matched });
+    persistLocalAndTauri(LS_PRESERVES_PITCH, 'preserves_pitch', String(preserve));
+    persistLocalAndTauri(LS_VIBE_PRESET, 'vibe_preset', matched ?? '');
   },
 
   resetPlaybackSpeed: () => {
-    get().setPlaybackRate(1.0);
-    get().setPreservesPitch(true);
-    get().showToast('Playback speed reset to 1.0x', 'info');
+    get().applyMusicVibe('normal');
+  },
+
+  applyMusicVibe: (id) => {
+    const preset = MUSIC_VIBE_PRESETS.find((p) => p.id === id);
+    if (!preset) return;
+    audioEngine.setPlaybackRate(preset.rate);
+    audioEngine.setPreservesPitch(preset.preservesPitch);
+    audioEngine.setAudioFx(preset.audioFx);
+    set({
+      vibePreset: preset.id,
+      playbackRate: preset.rate,
+      preservesPitch: preset.preservesPitch,
+      audioFx: preset.audioFx,
+    });
+    const st = get();
+    audioEngine.updateMediaSession(
+      st.currentTrack,
+      st.isPlaying,
+      st.positionMs,
+      st.durationMs
+    );
+    persistLocalAndTauri(LS_VIBE_PRESET, 'vibe_preset', preset.id);
+    persistLocalAndTauri(LS_AUDIO_FX, 'audio_fx', preset.audioFx);
+    persistLocalAndTauri(LS_PLAYBACK_RATE, 'playback_rate', String(preset.rate));
+    persistLocalAndTauri(LS_PRESERVES_PITCH, 'preserves_pitch', String(preset.preservesPitch));
+    get().showToast(
+      preset.id === 'normal'
+        ? 'Playback speed & FX reset to Normal (1.0x)'
+        : `Vibe: ${preset.label}`,
+      'info'
+    );
+  },
+
+  setAutoAdvance: (v) => {
+    set({ autoAdvance: v });
+    persistLocalAndTauri(LS_AUTO_ADVANCE, 'auto_advance', String(v));
+  },
+
+  setFallAsleepGently: (v) => {
+    set({ fallAsleepGently: v });
+    persistLocalAndTauri(LS_FALL_ASLEEP_GENTLY, 'fall_asleep_gently', String(v));
+  },
+
+  setSleepTimerEndOfTrack: () => {
+    restoreSleepFadeVolume(get().volume);
+    set({ sleepTimerMode: 'end_of_track', sleepTimerEndsAt: null });
+    get().showToast('Sleep timer: will pause at end of track', 'success');
+  },
+
+  setNormalizeEnabled: (v) => {
+    const level = get().normalizeLevel;
+    set({ normalizeEnabled: v });
+    audioEngine.setNormalization((v ? level : 'off') as NormalizationMode);
+    persistLocalAndTauri(
+      LS_NORMALIZE,
+      'normalize_settings',
+      JSON.stringify({ enabled: v, level })
+    );
+  },
+
+  setNormalizeLevel: (level) => {
+    const enabled = get().normalizeEnabled;
+    set({ normalizeLevel: level });
+    if (enabled) {
+      audioEngine.setNormalization(level as NormalizationMode);
+    }
+    persistLocalAndTauri(
+      LS_NORMALIZE,
+      'normalize_settings',
+      JSON.stringify({ enabled, level })
+    );
+  },
+
+  setAudioOutputDevice: async (deviceId) => {
+    try {
+      await audioEngine.setOutputDevice(deviceId);
+      set({ audioOutputDeviceId: deviceId });
+      persistLocalAndTauri(LS_AUDIO_OUTPUT, 'audio_output_device', deviceId);
+      get().showToast('Audio output device updated', 'success');
+    } catch (err) {
+      get().showToast(
+        `Could not switch audio output: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
   },
 
   updateLoopy: async (partial) => {
@@ -1784,10 +2850,106 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   setCinemaOpen: (open) => set({ cinemaOpen: open }),
   setCinemaStyle: (style) => set({ cinemaStyle: style }),
+  setCinemaDrawerOpen: (open) => set({ cinemaDrawerOpen: open }),
+  setCinemaDrawerTab: (tab) => set({ cinemaDrawerTab: tab }),
+  openCinemaStudio: (tab = 'looks') =>
+    set({
+      cinemaOpen: true,
+      cinemaDrawerOpen: true,
+      cinemaDrawerTab: tab,
+    }),
+  updateCinemaConfig: (patch) => {
+    const next: CinemaStudioConfig = {
+      ...get().cinemaConfig,
+      ...patch,
+      adjust: patch.adjust
+        ? { ...get().cinemaConfig.adjust, ...patch.adjust }
+        : get().cinemaConfig.adjust,
+    };
+    set({ cinemaConfig: next });
+    saveCinemaConfig(next);
+  },
+  updateCinemaAdjust: (patch) => {
+    const cur = get().cinemaConfig;
+    const next: CinemaStudioConfig = {
+      ...cur,
+      adjust: {
+        ...cur.adjust,
+        ...patch,
+      },
+    };
+    set({ cinemaConfig: next });
+    saveCinemaConfig(next);
+  },
+  resetCinemaConfig: () => {
+    const next: CinemaStudioConfig = {
+      ...DEFAULT_CINEMA_CONFIG,
+      adjust: { ...DEFAULT_CINEMA_CONFIG.adjust },
+    };
+    set({ cinemaConfig: next });
+    saveCinemaConfig(next);
+  },
   setEqOpen: (open) => set({ eqOpen: open }),
   setQueueOpen: (open) => set({ queueOpen: open }),
   setQuickSearchOpen: (open) => set({ quickSearchOpen: open }),
   setSwapSourceTrack: (track) => set({ swapSourceTrack: track }),
+
+  setRightOpen: (open) => set({ rightOpen: open }),
+  setRightTab: (tab) => set({ rightTab: tab }),
+  toggleRightPanelTab: (tab) => {
+    const st = get();
+    if (st.rightOpen && st.rightTab === tab) {
+      set({ rightOpen: false });
+    } else {
+      set({ rightOpen: true, rightTab: tab });
+    }
+  },
+  setSettingsTab: (tab) => set({ settingsTab: tab }),
+  setSidebarOpen: (open) => set({ sidebarOpen: open }),
+  setSidebarWidth: (w) => {
+    const clamped = Math.max(64, Math.min(360, Math.round(w)));
+    try {
+      localStorage.setItem(LS_SIDEBAR_W, String(clamped));
+    } catch {
+      // ignore
+    }
+    const coversOnly = clamped <= 80;
+    const nextApp = { ...get().appearanceSettings, libraryCoversOnly: coversOnly };
+    set({ sidebarWidth: clamped, appearanceSettings: nextApp });
+    persistLocalAndTauri(LS_APPEARANCE, 'appearance_settings', JSON.stringify(nextApp));
+  },
+
+  toggleFullscreen: async () => {
+    const currentlyFs = get().isFullscreen || Boolean(document.fullscreenElement);
+    const nextFs = !currentlyFs;
+    if (isTauriEnv()) {
+      try {
+        const win = getCurrentWindow() as unknown as {
+          setFullscreen?: (v: boolean) => Promise<void>;
+        };
+        if (typeof win.setFullscreen === 'function') {
+          await win.setFullscreen(nextFs);
+          set({ isFullscreen: nextFs });
+          return;
+        }
+      } catch {
+        // Fallback to DOM Fullscreen API when Tauri permission isn't in capability list
+      }
+    }
+    try {
+      if (nextFs) {
+        await document.documentElement.requestFullscreen();
+        set({ isFullscreen: true });
+      } else if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        set({ isFullscreen: false });
+      } else {
+        set({ isFullscreen: false });
+      }
+    } catch {
+      // ignore if browser blocks fullscreen
+    }
+  },
 
   setInterfaceTheme: () => {
     set({ interfaceTheme: 'liquid-glass' });
@@ -1801,20 +2963,119 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   updateGlassPrefs: (patch) => {
     const next = normalizeGlassPrefs({ ...get().glassPrefs, ...patch });
-    set({ glassPrefs: next });
+    const statePatch: Partial<PlayerStoreState> = { glassPrefs: next };
+    if (patch.backgroundMode !== undefined) {
+      const nextBlurred = patch.backgroundMode === 'music';
+      if (get().appearanceSettings.blurredArtwork !== nextBlurred) {
+        const nextApp: AppearanceSettings = {
+          ...get().appearanceSettings,
+          blurredArtwork: nextBlurred,
+        };
+        statePatch.appearanceSettings = nextApp;
+        applyAppearanceToDom(nextApp);
+        persistLocalAndTauri(
+          LS_APPEARANCE,
+          'appearance_settings',
+          JSON.stringify(nextApp)
+        );
+      }
+    }
+    set(statePatch);
     saveAndApplyGlassPrefs(next);
+    if (
+      next.themeId === 'from_song' &&
+      !next.accentOverride &&
+      !next.elementColors?.accent
+    ) {
+      applyAccentCssVars(get().accentColor, get().secondaryColor);
+    }
     if (isTauriEnv()) {
       void api.setSetting('overglow_glass_prefs', JSON.stringify(next)).catch(() => {});
     }
   },
 
   resetGlassPrefs: () => {
-    const def = { ...DEFAULT_GLASS_PREFS };
-    set({ glassPrefs: def });
+    const def = normalizeGlassPrefs(DEFAULT_GLASS_PREFS);
+    const nextApp: AppearanceSettings = {
+      ...get().appearanceSettings,
+      blurredArtwork: def.backgroundMode === 'music',
+    };
+    set({ glassPrefs: def, appearanceSettings: nextApp });
+    applyAppearanceToDom(nextApp);
+    persistLocalAndTauri(LS_APPEARANCE, 'appearance_settings', JSON.stringify(nextApp));
     saveAndApplyGlassPrefs(def);
+    applyAccentCssVars(get().accentColor, get().secondaryColor);
     if (isTauriEnv()) {
       void api.setSetting('overglow_glass_prefs', JSON.stringify(def)).catch(() => {});
     }
+  },
+
+  importThemeCss: (rawCss, fallbackName) => {
+    const { theme } = parseOverglowThemeCss(rawCss, fallbackName);
+    const cur = get().glassPrefs;
+    const filteredCustom = cur.customThemes.filter(
+      (t) =>
+        t.id !== theme.id &&
+        t.name.trim().toLowerCase() !== theme.name.trim().toLowerCase()
+    );
+    const nextCustomThemes = [...filteredCustom, theme];
+    const nextInstalled = Array.from(new Set([...cur.installedThemeIds, theme.id]));
+    get().updateGlassPrefs({
+      customThemes: nextCustomThemes,
+      installedThemeIds: nextInstalled,
+      windowStyle: theme.id,
+    });
+    get().showToast(`Imported theme "${theme.name}"`, 'success');
+  },
+
+  createCustomTheme: (theme) => {
+    const cur = get().glassPrefs;
+    const filteredCustom = cur.customThemes.filter((t) => t.id !== theme.id);
+    const nextCustomThemes = [...filteredCustom, theme];
+    const nextInstalled = Array.from(new Set([...cur.installedThemeIds, theme.id]));
+    get().updateGlassPrefs({
+      customThemes: nextCustomThemes,
+      installedThemeIds: nextInstalled,
+      windowStyle: theme.id,
+    });
+    get().showToast(`Created window theme "${theme.name}"`, 'success');
+  },
+
+  createCustomColorTheme: (theme) => {
+    const cur = get().glassPrefs;
+    const filtered = cur.customColorThemes.filter((t) => t.id !== theme.id);
+    const nextColorThemes = [...filtered, theme];
+    const nextInstalled = Array.from(new Set([...cur.installedThemeIds, theme.id]));
+    get().updateGlassPrefs({
+      customColorThemes: nextColorThemes,
+      installedThemeIds: nextInstalled,
+      themeId: theme.id,
+    });
+    get().showToast(`Created color theme "${theme.name}"`, 'success');
+  },
+
+  toggleInstallTheme: (id) => {
+    const cur = get().glassPrefs;
+    const exists = cur.installedThemeIds.includes(id);
+    const nextInstalled = exists
+      ? cur.installedThemeIds.filter((x) => x !== id)
+      : [...cur.installedThemeIds, id];
+    get().updateGlassPrefs({ installedThemeIds: nextInstalled });
+  },
+
+  setElementColor: (key, value) => {
+    const cur = get().glassPrefs;
+    const nextColors = { ...(cur.elementColors ?? {}) };
+    if (!value) {
+      delete nextColors[key];
+    } else {
+      nextColors[key] = value;
+    }
+    get().updateGlassPrefs({ elementColors: nextColors });
+  },
+
+  resetAllElementColors: () => {
+    get().updateGlassPrefs({ elementColors: {} });
   },
 
   setEqEnabled: (enabled) => {
@@ -1830,18 +3091,50 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   setAutoPreamp: (enabled) => {
     set({ autoPreamp: enabled });
-    (audioEngine as unknown as { setAutoPreamp?: (v: boolean) => void }).setAutoPreamp?.(enabled);
+    audioEngine.setAutoPreamp(enabled);
+    persistLocalAndTauri(LS_AUTO_PREAMP, 'auto_preamp', String(enabled));
   },
 
   setAudioFx: (fx) => {
-    set({ audioFx: fx });
-    (audioEngine as unknown as { setFxMode?: (v: AudioFxMode) => void }).setFxMode?.(fx);
+    audioEngine.setAudioFx(fx);
+    const matched = findMatchingVibePreset(get().playbackRate, get().preservesPitch, fx);
+    set({ audioFx: fx, vibePreset: matched });
+    persistLocalAndTauri(LS_AUDIO_FX, 'audio_fx', fx);
+    persistLocalAndTauri(LS_VIBE_PRESET, 'vibe_preset', matched ?? '');
   },
 
   setAuto8dSpeed: (enabled) => {
     set({ auto8dSpeed: enabled });
-    (audioEngine as unknown as { setAuto8dSpeed?: (v: boolean) => void }).setAuto8dSpeed?.(enabled);
+    audioEngine.setAuto8dSpeed(enabled);
+    persistLocalAndTauri(LS_AUTO_8D, 'auto_8d_speed', String(enabled));
   },
+
+  beginEqEdit: () => {
+    const { eqBands, eqHistory } = get();
+    const top = eqHistory[eqHistory.length - 1];
+    if (top && top.length === eqBands.length && top.every((v, i) => v === eqBands[i])) {
+      return;
+    }
+    const nextHistory = [...eqHistory, [...eqBands]].slice(-25);
+    set({ eqHistory: nextHistory });
+  },
+
+  undoEq: () => {
+    const { eqHistory } = get();
+    if (eqHistory.length === 0) return;
+    const prev = eqHistory[eqHistory.length - 1];
+    const nextHistory = eqHistory.slice(0, -1);
+    set({
+      eqHistory: nextHistory,
+      eqBands: [...prev],
+      eqPreset: 'Custom',
+      eqEnabled: true,
+    });
+    audioEngine.setEqBands(prev, true);
+    persistEq(true, 'Custom', prev);
+  },
+
+  setEqResponseView: (view) => set({ eqResponseView: view }),
 
   saveCustomEqPreset: async (name) => {
     const trimmed = name.trim();
@@ -1861,6 +3154,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   applyCustomEqPreset: (preset) => {
+    get().beginEqEdit();
     const bands = [...preset.gains];
     set({ eqBands: bands, eqPreset: preset.name, eqEnabled: true });
     audioEngine.setEqBands(bands, true);
@@ -1939,11 +3233,195 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   applyEqPreset: (presetName) => {
     const preset = EQ_PRESETS[presetName];
     if (!preset) return;
+    get().beginEqEdit();
     const bands = [...preset];
     const enabled = presetName !== 'Flat';
     set({ eqBands: bands, eqPreset: presetName, eqEnabled: enabled });
     audioEngine.setEqBands(bands, enabled);
     persistEq(enabled, presetName, bands);
+  },
+
+  updateGeneralSettings: (patch) => {
+    const next = { ...get().generalSettings, ...patch };
+    set({ generalSettings: next });
+    if (patch.language !== undefined) {
+      applyDocumentLanguage(next.language);
+    }
+    if (patch.closeToTray !== undefined) {
+      void api.setCloseToTray(patch.closeToTray);
+    }
+    if (patch.startupLaunch !== undefined) {
+      void api.setLaunchOnStartup(patch.startupLaunch);
+    }
+    persistLocalAndTauri(LS_GENERAL, 'general_settings', JSON.stringify(next));
+  },
+
+  updateLyricsSettings: (patch) => {
+    const next = { ...get().lyricsSettings, ...patch };
+    set({ lyricsSettings: next });
+    applyLyricsToDom(next);
+    persistLocalAndTauri(LS_LYRICS, 'lyrics_settings', JSON.stringify(next));
+  },
+
+  updateAppearanceSettings: (patch) => {
+    const next = { ...get().appearanceSettings, ...patch };
+    const statePatch: Partial<PlayerStoreState> = { appearanceSettings: next };
+    if (patch.libraryCoversOnly !== undefined) {
+      const nextWidth = patch.libraryCoversOnly ? 72 : 304;
+      statePatch.sidebarOpen = true;
+      statePatch.sidebarWidth = nextWidth;
+      try {
+        localStorage.setItem(LS_SIDEBAR_W, String(nextWidth));
+      } catch {
+        // ignore
+      }
+    }
+    if (patch.blurredArtwork !== undefined) {
+      const targetMode = patch.blurredArtwork ? 'music' : 'theme';
+      if (get().glassPrefs.backgroundMode !== targetMode) {
+        const nextGlass = normalizeGlassPrefs({
+          ...get().glassPrefs,
+          backgroundMode: targetMode,
+        });
+        statePatch.glassPrefs = nextGlass;
+        saveAndApplyGlassPrefs(nextGlass);
+        if (isTauriEnv()) {
+          void api
+            .setSetting('overglow_glass_prefs', JSON.stringify(nextGlass))
+            .catch(() => {});
+        }
+      }
+    }
+    set(statePatch);
+    applyAppearanceToDom(next);
+    persistLocalAndTauri(LS_APPEARANCE, 'appearance_settings', JSON.stringify(next));
+  },
+
+  setZoomPercent: (percent, preset) => {
+    const clamped = Math.max(70, Math.min(130, Math.round(percent)));
+    const resolvedPreset: ZoomPresetId | null =
+      preset !== undefined
+        ? preset
+        : clamped === 90
+          ? 'dense'
+          : clamped === 100
+            ? 'default'
+            : clamped === 115
+              ? 'spacious'
+              : null;
+    get().updateAppearanceSettings({
+      zoomPercent: clamped,
+      zoomPreset: resolvedPreset,
+    });
+  },
+
+  applyGlassPreset: (presetId) => {
+    const preset = GLASS_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    get().updateGlassPrefs({
+      glassAlpha: preset.glassAlpha,
+      glassBlur: preset.glassBlur,
+      edgeHighlight: preset.edgeHighlight,
+      cornerRadius: preset.cornerRadius,
+      refraction: preset.refraction,
+    });
+  },
+
+  updatePerformanceSettings: (patch) => {
+    const next = { ...get().performanceSettings, ...patch };
+    set({ performanceSettings: next });
+    persistLocalAndTauri(LS_PERFORMANCE, 'performance_settings', JSON.stringify(next));
+  },
+
+  updateStorageSettings: (patch) => {
+    const next = { ...get().storageSettings, ...patch };
+    set({ storageSettings: next });
+    if (patch.cacheLimitMb !== undefined) {
+      void api.setAudioCacheLimit(patch.cacheLimitMb).then(() => {
+        void get().refreshAudioCacheInfo();
+      });
+    }
+    persistLocalAndTauri(LS_STORAGE, 'storage_settings', JSON.stringify(next));
+  },
+
+  updateConnectionsSettings: (patch) => {
+    const next = { ...get().connectionsSettings, ...patch };
+    set({ connectionsSettings: next });
+    if (patch.proxyType !== undefined || patch.proxyUrl !== undefined) {
+      void api.setProxyConfig(next.proxyType, next.proxyUrl);
+    }
+    persistLocalAndTauri(LS_CONNECTIONS, 'connections_settings', JSON.stringify(next));
+  },
+
+  updateKeyboardSettings: (patch) => {
+    const next = { ...get().keyboardSettings, ...patch };
+    set({ keyboardSettings: next });
+    if (patch.mediaKeysEnabled !== undefined) {
+      audioEngine.setMediaKeysEnabled(patch.mediaKeysEnabled);
+    }
+    if (patch.globalShortcutsInOtherWindows !== undefined) {
+      void api.setGlobalHotkeysEnabled(patch.globalShortcutsInOtherWindows);
+    }
+    persistLocalAndTauri(LS_KEYBOARD, 'keyboard_settings', JSON.stringify(next));
+  },
+
+  setCapturingShortcut: (capturing) => set({ isCapturingShortcut: capturing }),
+
+  updateKeyboardShortcut: (id, combo) => {
+    const cur = get().keyboardSettings;
+    const next: KeyboardSettings = {
+      ...cur,
+      shortcuts: {
+        ...cur.shortcuts,
+        [id]: combo,
+      },
+    };
+    set({ keyboardSettings: next });
+    persistLocalAndTauri(LS_KEYBOARD, 'keyboard_settings', JSON.stringify(next));
+  },
+
+  resetKeyboardShortcuts: () => {
+    const cur = get().keyboardSettings;
+    const next: KeyboardSettings = {
+      ...cur,
+      shortcuts: getDefaultShortcutsMap(),
+    };
+    set({ keyboardSettings: next });
+    persistLocalAndTauri(LS_KEYBOARD, 'keyboard_settings', JSON.stringify(next));
+    get().showToast('Keyboard shortcuts reset to defaults', 'info');
+  },
+
+  clearAppCache: async () => {
+    let clearedCount = 0;
+    try {
+      clearFormatColorCache();
+      clearedCount += 1;
+      if (localStorage.getItem('aether_search_history_v1') !== null) {
+        localStorage.removeItem('aether_search_history_v1');
+        clearedCount += 1;
+      }
+      if (isTauriEnv()) {
+        await api.clearSearchHistory().catch(() => {});
+        const audioCacheInfo = await api.clearAudioCache().catch(() => null);
+        if (audioCacheInfo) {
+          set({ audioCacheInfo });
+          clearedCount += 1;
+        }
+      }
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        for (const k of keys) {
+          await caches.delete(k);
+          clearedCount += 1;
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+    get().showToast(
+      clearedCount > 0 ? `Cleared app cache (${clearedCount} stores)` : 'App cache cleared',
+      'success'
+    );
   },
 
   setCrossfadeSec: (sec) => {
@@ -1956,13 +3434,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   setSleepTimer: (minutes) => {
+    restoreSleepFadeVolume(get().volume);
     if (!minutes || minutes <= 0) {
-      set({ sleepTimerEndsAt: null });
+      set({ sleepTimerEndsAt: null, sleepTimerMode: 'off' });
       get().showToast('Sleep timer cancelled', 'info');
       return;
     }
     const endsAt = Date.now() + minutes * 60 * 1000;
-    set({ sleepTimerEndsAt: endsAt });
+    set({ sleepTimerEndsAt: endsAt, sleepTimerMode: 'duration' });
     get().showToast(`Sleep timer set for ${minutes} min`, 'success');
   },
 
@@ -1996,6 +3475,162 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         'error'
       );
     }
+  },
+
+  setAutomixEnabled: (enabled) => {
+    set({ automixEnabled: enabled });
+    syncAutomixToEngine(enabled);
+    persistLocalAndTauri(LS_AUTOMIX, 'automix_enabled', String(enabled));
+  },
+
+  setTrackAnalysis: (analysis) => {
+    if (!analysis?.trackId) return;
+    const next = pruneTrackAnalysis({
+      ...get().trackAnalysis,
+      [analysis.trackId]: analysis,
+    });
+    set({ trackAnalysis: next });
+    try {
+      localStorage.setItem(LS_TRACK_ANALYSIS, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  },
+
+  refreshAudioCacheInfo: async () => {
+    try {
+      const info = await api.getAudioCacheInfo();
+      set({ audioCacheInfo: info });
+      return info;
+    } catch {
+      return null;
+    }
+  },
+
+  downloadTrack: async (track, folderPath) => {
+    if (!isTauriEnv()) {
+      get().showToast('Downloading tracks requires the desktop app', 'info');
+      return null;
+    }
+    try {
+      get().showToast(`Downloading "${track.title}"…`, 'info');
+      const savedPath = await api.downloadTrackToFolder(track, folderPath);
+      get().showToast(`Saved to ${savedPath}`, 'success');
+      void get().refreshAudioCacheInfo();
+      return savedPath;
+    } catch (err) {
+      get().showToast(
+        `Download failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+      return null;
+    }
+  },
+
+  createPlaylistFolder: (name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    const folder: PlaylistFolder = {
+      id: `folder_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: trimmed,
+      playlistIds: [],
+      collapsed: false,
+    };
+    const next = [...get().playlistFolders, folder];
+    set({ playlistFolders: next });
+    persistLocalAndTauri(LS_PLAYLIST_FOLDERS, 'playlist_folders_json', JSON.stringify(next));
+    return folder;
+  },
+
+  deletePlaylistFolder: (folderId) => {
+    const next = get().playlistFolders.filter((f) => f.id !== folderId);
+    set({ playlistFolders: next });
+    persistLocalAndTauri(LS_PLAYLIST_FOLDERS, 'playlist_folders_json', JSON.stringify(next));
+  },
+
+  togglePlaylistFolder: (folderId) => {
+    const next = get().playlistFolders.map((f) =>
+      f.id === folderId ? { ...f, collapsed: !f.collapsed } : f
+    );
+    set({ playlistFolders: next });
+    persistLocalAndTauri(LS_PLAYLIST_FOLDERS, 'playlist_folders_json', JSON.stringify(next));
+  },
+
+  assignPlaylistToFolder: (playlistId, folderId) => {
+    const next = get().playlistFolders.map((f) => {
+      const without = f.playlistIds.filter((id) => id !== playlistId);
+      if (folderId && f.id === folderId) {
+        return { ...f, playlistIds: [...without, playlistId] };
+      }
+      return { ...f, playlistIds: without };
+    });
+    set({ playlistFolders: next });
+    persistLocalAndTauri(LS_PLAYLIST_FOLDERS, 'playlist_folders_json', JSON.stringify(next));
+  },
+
+  setCreditsTrack: (track) => set({ creditsTrack: track }),
+
+  startTrackRadio: async (track) => {
+    if (!track) return;
+    get().showToast(`Starting radio for "${track.title}"…`, 'info');
+    const collected: Track[] = [track];
+    const seenIds = new Set<string>([track.id]);
+    const seenKeys = new Set<string>([
+      `${track.title.toLowerCase().trim()}::${track.artist.toLowerCase().trim()}`,
+    ]);
+
+    const pushUnique = (items: Track[]) => {
+      for (const item of items) {
+        if (collected.length >= 25) break;
+        if (!item?.id || seenIds.has(item.id)) continue;
+        const key = `${item.title.toLowerCase().trim()}::${item.artist.toLowerCase().trim()}`;
+        if (seenKeys.has(key)) continue;
+        if (get().isArtistBlocked(item.artist)) continue;
+        seenIds.add(item.id);
+        seenKeys.add(key);
+        collected.push(item);
+      }
+    };
+
+    try {
+      let videoId = track.ytm_video_id ?? null;
+      if (!videoId && isTauriEnv()) {
+        const resolved = await api.resolveStream(track).catch(() => null);
+        videoId = resolved?.ytm_video_id ?? null;
+      }
+      if (videoId) {
+        const upNext = await api.ytmUpNext(videoId).catch(() => []);
+        pushUnique(upNext);
+      }
+    } catch {
+      // fallback to search below
+    }
+
+    if (collected.length < 15) {
+      try {
+        const primaryArtist = track.artist.split(/,|&|feat\.?|ft\.?/i)[0]?.trim() || track.artist;
+        const spotifyMatches = await api
+          .spotifySearch(`${primaryArtist} ${track.title}`)
+          .catch(() => []);
+        pushUnique(spotifyMatches);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (collected.length < 15) {
+      try {
+        const primaryArtist = track.artist.split(/,|&|feat\.?|ft\.?/i)[0]?.trim() || track.artist;
+        const artistMatches = await api.spotifySearch(primaryArtist).catch(() => []);
+        pushUnique(artistMatches);
+      } catch {
+        // ignore
+      }
+    }
+
+    set({ playingContextLabel: `${track.title} Radio` });
+    await get().playTrack(collected[0], collected, 0);
+    get().showToast(`Track Radio ready (${collected.length} tracks)`, 'success');
   },
 
   showToast: (message, type = 'info') => {

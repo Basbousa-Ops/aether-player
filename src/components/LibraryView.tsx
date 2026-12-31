@@ -198,7 +198,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
       <div
         ref={scrollContainerRef}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-        className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6"
+        className="aether-scroll animate-view-enter h-full overflow-y-auto px-5 sm:px-7 py-6 space-y-6 min-w-0"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
@@ -239,12 +239,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                 {isFavoritesView
                   ? 'Collection'
                   : isAlbum
-                    ? 'Spotify Album'
-                    : playlist?.source === 'spotify'
-                      ? 'Spotify Playlist'
-                      : playlist?.source === 'ytm'
-                        ? 'YT Music Playlist'
-                        : 'Local Playlist'}
+                    ? 'Album'
+                    : 'Playlist'}
               </span>
               {!isFavoritesView && isSavedInLibrary && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
@@ -453,14 +449,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
           const visibleSlice = displayTracks.slice(startIdx, endIdx);
 
           return (
-          <div className="glass-panel rounded-3xl overflow-hidden">
-            <div className="grid grid-cols-[44px_minmax(190px,2fr)_minmax(100px,1fr)_90px_104px_104px_56px_92px] items-center gap-3 border-b border-white/[0.07] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-white/40">
+          <div className="@container glass-panel rounded-3xl overflow-hidden min-w-0">
+            <div className="grid grid-cols-[36px_minmax(0,1fr)_52px_88px] @[640px]:grid-cols-[36px_minmax(0,1fr)_96px_52px_88px] @[780px]:grid-cols-[36px_minmax(0,1.6fr)_96px_96px_52px_88px] @[920px]:grid-cols-[40px_minmax(0,2fr)_minmax(0,1fr)_96px_96px_56px_92px] @[1060px]:grid-cols-[40px_minmax(0,2fr)_minmax(0,1fr)_84px_96px_96px_56px_92px] items-center gap-3 border-b border-white/[0.07] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-white/40">
               <span className="text-center">#</span>
-              <span>Track</span>
-              <span className="hidden lg:block">Album</span>
-              <span className="hidden xl:block text-right">Plays</span>
-              <span className="hidden sm:block">Date Added</span>
-              <span className="hidden md:block">Released</span>
+              <span className="min-w-0">Track</span>
+              <span className="hidden @[920px]:block min-w-0 truncate">Album</span>
+              <span className="hidden @[1060px]:block text-right">Plays</span>
+              <span className="hidden @[640px]:block truncate">Date Added</span>
+              <span className="hidden @[780px]:block truncate">Released</span>
               <span className="text-right">Time</span>
               <span className="text-right">Actions</span>
             </div>
@@ -486,7 +482,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                   <div
                     key={`${track.id}-${idx}`}
                     onClick={() => void playTrack(track, displayTracks, idx)}
-                    className={`group grid grid-cols-[44px_minmax(190px,2fr)_minmax(100px,1fr)_90px_104px_104px_56px_92px] items-center gap-3 px-4 ${isVirtualized ? 'h-[60px]' : 'py-2.5'} cursor-pointer transition-colors hover:bg-white/[0.07] ${
+                    className={`group grid grid-cols-[36px_minmax(0,1fr)_52px_88px] @[640px]:grid-cols-[36px_minmax(0,1fr)_96px_52px_88px] @[780px]:grid-cols-[36px_minmax(0,1.6fr)_96px_96px_52px_88px] @[920px]:grid-cols-[40px_minmax(0,2fr)_minmax(0,1fr)_96px_96px_56px_92px] @[1060px]:grid-cols-[40px_minmax(0,2fr)_minmax(0,1fr)_84px_96px_96px_56px_92px] items-center gap-3 px-4 ${isVirtualized ? 'h-[60px]' : 'min-h-[var(--row-height,48px)] py-2'} cursor-pointer transition-colors hover:bg-white/[0.07] ${
                       isCurrent ? 'bg-white/[0.10]' : ''
                     }`}
                   >
@@ -512,29 +508,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                         )}
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`truncate text-[13.5px] font-semibold ${
-                              isCurrent ? 'text-[var(--aether-secondary)]' : 'text-white'
-                            }`}
-                          >
-                            {track.title}
-                          </span>
-                          <span
-                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
-                              track.source === 'spotify'
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : track.source === 'local'
-                                  ? 'bg-cyan-500/20 text-cyan-300'
-                                  : 'bg-rose-500/20 text-rose-300'
-                            }`}
-                          >
-                            {track.source === 'spotify'
-                              ? 'SP'
-                              : track.source === 'local'
-                                ? 'LOC'
-                                : 'YTM'}
-                          </span>
+                        <div
+                          className={`truncate text-[13.5px] font-semibold ${
+                            isCurrent ? 'text-[var(--aether-secondary)]' : 'text-white'
+                          }`}
+                        >
+                          {track.title}
                         </div>
                         <div className="truncate text-xs text-white/55">
                           {track.artist}
@@ -542,15 +521,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                       </div>
                     </div>
 
-                    <div className="hidden lg:block truncate text-xs text-white/50">
+                    <div className="hidden @[920px]:block truncate text-xs text-white/50">
                       {track.album || '—'}
                     </div>
 
-                    <div className="hidden xl:block text-right font-mono text-xs tabular-nums text-white/50">
+                    <div className="hidden @[1060px]:block text-right font-mono text-xs tabular-nums text-white/50">
                       {playsLabel || '—'}
                     </div>
 
-                    <div className="hidden sm:flex items-center gap-1 text-xs text-white/60">
+                    <div className="hidden @[640px]:flex items-center gap-1 text-xs text-white/60">
                       {addedLabel ? (
                         <>
                           <Clock className="h-3 w-3 shrink-0 text-white/40" />
@@ -561,7 +540,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                       )}
                     </div>
 
-                    <div className="hidden md:flex items-center gap-1 text-xs text-white/65">
+                    <div className="hidden @[780px]:flex items-center gap-1 text-xs text-white/65">
                       {rel ? (
                         <>
                           <Calendar className="h-3 w-3 shrink-0 text-[var(--aether-secondary)]" />
@@ -628,7 +607,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
   // MAIN LIBRARY HUB
   // ========================
   return (
-    <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6">
+    <div className="aether-scroll animate-view-enter h-full overflow-y-auto px-5 sm:px-7 py-6 space-y-6 min-w-0">
       {/* Header + Source Switcher + Account Login / Sync + Secondary URL Importer */}
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -740,7 +719,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
       </div>
 
       {/* Playlists Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
         {/* User & Synced Playlists */}
         {filteredPlaylists.map((pl) => {
           const art = getThumbnailUrl(
@@ -759,7 +738,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
               }}
               className="glass-card group cursor-pointer rounded-2xl p-3.5 flex flex-col hover:-translate-y-1"
             >
-              <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.08]">
+              <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-[var(--cover-radius,8px)] bg-white/[0.06] border border-white/[0.08]">
                 {art ? (
                   <img
                     src={art}
@@ -773,21 +752,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                     <ListMusic className="h-10 w-10 text-white/25" />
                   </div>
                 )}
-                <span
-                  className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
-                    pl.source === 'spotify'
-                      ? 'bg-emerald-500/85 text-white'
-                      : pl.source === 'ytm'
-                        ? 'bg-rose-500/85 text-white'
-                        : 'bg-black/70 text-white/85'
-                  }`}
-                >
-                  {pl.source === 'spotify'
-                    ? 'Spotify'
-                    : pl.source === 'ytm'
-                      ? 'YT Music'
-                      : 'Local'}
-                </span>
               </div>
               <div className="truncate text-sm font-bold text-white">{pl.name}</div>
               <div className="mt-0.5 text-xs text-white/50">

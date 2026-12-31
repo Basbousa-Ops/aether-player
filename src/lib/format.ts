@@ -1,3 +1,5 @@
+import type { ArtworkQuality, Track } from '../types/aether';
+
 const MONTHS_SHORT = [
   'Jan',
   'Feb',
@@ -135,25 +137,63 @@ export function getProxiedArtworkUrl(
   return artworkUrl;
 }
 
+const LS_ARTWORK_QUALITY = 'aether_artwork_quality_v1';
+
+export function getStoredArtworkQuality(): ArtworkQuality {
+  try {
+    const raw = localStorage.getItem(LS_ARTWORK_QUALITY);
+    if (raw === 'low' || raw === 'default' || raw === 'highest') return raw;
+  } catch {
+    // ignore
+  }
+  return 'default';
+}
+
+export function setStoredArtworkQuality(quality: ArtworkQuality): void {
+  try {
+    localStorage.setItem(LS_ARTWORK_QUALITY, quality);
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * Memory-smart artwork URL optimizer:
- * - 'card': downsizes Google/YTM =w544-h544 -> =w226-h226-l90-rj to save ~50MB GPU texture RAM across grids/rows.
- * - 'hero': upgrades Google/YTM =w226-h226 -> =w544-h544-l90-rj for razor-sharp Now Playing / Cinema / Playlist covers.
+ * - 'card': downsizes Google/YTM =w544-h544 -> quality-scaled size to save GPU texture RAM across grids/rows.
+ * - 'hero': upgrades Google/YTM =w226-h226 -> quality-scaled high-res for Now Playing / Cinema / Playlist covers.
  */
 export function getThumbnailUrl(
   artworkUrl?: string | null,
   proxyPort?: number | null,
-  size: 'card' | 'hero' = 'card'
+  size: 'card' | 'hero' = 'card',
+  quality?: ArtworkQuality
 ): string {
   if (!artworkUrl) return '';
   let optimized = artworkUrl;
+  const resolvedQuality = quality ?? getStoredArtworkQuality();
 
   const isGoogleThumb =
     optimized.includes('googleusercontent.com') ||
     optimized.includes('ggpht.com');
 
   if (isGoogleThumb) {
-    const targetParam = size === 'hero' ? '=w544-h544-l90-rj' : '=w226-h226-l90-rj';
+    let targetParam = '=w226-h226-l90-rj';
+    if (size === 'hero') {
+      targetParam =
+        resolvedQuality === 'low'
+          ? '=w300-h300-l85-rj'
+          : resolvedQuality === 'highest'
+            ? '=w1080-h1080-l95-rj'
+            : '=w544-h544-l90-rj';
+    } else {
+      targetParam =
+        resolvedQuality === 'low'
+          ? '=w120-h120-l80-rj'
+          : resolvedQuality === 'highest'
+            ? '=w400-h400-l95-rj'
+            : '=w226-h226-l90-rj';
+    }
+
     if (/=w\d+-h\d+[^&?]*/.test(optimized)) {
       optimized = optimized.replace(/=w\d+-h\d+[^&?]*/, targetParam);
     } else if (/=s\d+[^&?]*/.test(optimized)) {
@@ -244,6 +284,10 @@ function boostForObsidianGlass(r: number, g: number, b: number): string {
 
 const DEFAULT_COLORS = { accent: '#7c6cff', secondary: '#38bdf8' };
 const colorCache = new Map<string, { accent: string; secondary: string }>();
+
+export function clearFormatColorCache(): void {
+  colorCache.clear();
+}
 
 export async function extractColorsFromImage(
   artworkUrl?: string | null,
@@ -424,4 +468,262 @@ export function getTimeGreeting(): string {
   if (hour < 17) return 'Good afternoon';
   if (hour < 22) return 'Good evening';
   return 'After hours';
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const words = text.trim().split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      current = word;
+      if (lines.length >= maxLines) break;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  if (lines.length === maxLines && words.length > 0) {
+    let last = lines[maxLines - 1];
+    while (ctx.measureText(`${last}…`).width > maxWidth && last.length > 3) {
+      last = last.slice(0, -1);
+    }
+    if (words.join(' ') !== lines.join(' ')) {
+      lines[maxLines - 1] = `${last}…`;
+    }
+  }
+  return lines;
+}
+
+function loadCorsImage(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    if (!url) {
+      resolve(null);
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    const timer = window.setTimeout(() => resolve(null), 5000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
+/**
+ * Renders a stylish Liquid Glass 1080x1350 album card PNG and triggers browser download.
+ * Uses proxied CORS-safe artwork with a gradient + music-note fallback so canvas.toDataURL()
+ * never throws a tainted-canvas SecurityError.
+ */
+export async function saveTrackPictureCard(
+  track: Track,
+  proxyPort?: number | null,
+  accentHex = '#c0adff'
+): Promise<void> {
+  const W = 1080;
+  const H = 1350;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+  const [ar, ag, ab] = hexToRgb(accentHex || '#c0adff');
+  const artUrl = track.artwork_url
+    ? getThumbnailUrl(track.artwork_url, proxyPort, 'hero', 'highest')
+    : '';
+  const img = await loadCorsImage(artUrl);
+
+  // 1. Deep Obsidian Ambient Backdrop
+  const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+  bgGrad.addColorStop(0, '#141122');
+  bgGrad.addColorStop(0.55, '#0b0a14');
+  bgGrad.addColorStop(1, '#06070d');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle blurred artwork wash if image loaded cleanly
+  if (img) {
+    ctx.save();
+    ctx.globalAlpha = 0.28;
+    ctx.filter = 'blur(72px) saturate(150%)';
+    ctx.drawImage(img, -120, -120, W + 240, H + 240);
+    ctx.restore();
+  }
+
+  // Accent radial bloom
+  const glowA = ctx.createRadialGradient(W * 0.25, H * 0.22, 40, W * 0.25, H * 0.22, 680);
+  glowA.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.36)`);
+  glowA.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = glowA;
+  ctx.fillRect(0, 0, W, H);
+
+  // 2. Outer Liquid Glass Card
+  const cardX = 84;
+  const cardY = 92;
+  const cardW = W - cardX * 2;
+  const cardH = H - cardY * 2;
+  ctx.save();
+  drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, 48);
+  ctx.fillStyle = 'rgba(20, 18, 30, 0.72)';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.stroke();
+  ctx.restore();
+
+  // 3. Album Artwork Square (or stylized fallback)
+  const artSize = 740;
+  const artX = (W - artSize) / 2;
+  const artY = cardY + 84;
+  ctx.save();
+  drawRoundedRectPath(ctx, artX, artY, artSize, artSize, 32);
+  ctx.clip();
+
+  if (img) {
+    try {
+      ctx.drawImage(img, artX, artY, artSize, artSize);
+    } catch {
+      // Fallback fill if drawImage fails
+      const fb = ctx.createLinearGradient(artX, artY, artX + artSize, artY + artSize);
+      fb.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.85)`);
+      fb.addColorStop(1, '#1a162b');
+      ctx.fillStyle = fb;
+      ctx.fillRect(artX, artY, artSize, artSize);
+    }
+  } else {
+    const fb = ctx.createLinearGradient(artX, artY, artX + artSize, artY + artSize);
+    fb.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.78)`);
+    fb.addColorStop(0.55, '#251e42');
+    fb.addColorStop(1, '#0f0d1a');
+    ctx.fillStyle = fb;
+    ctx.fillRect(artX, artY, artSize, artSize);
+
+    // Stylized music note glyph
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    ctx.font = '700 180px Inter, Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('♫', artX + artSize / 2, artY + artSize / 2);
+  }
+  ctx.restore();
+
+  // Artwork inner border
+  ctx.save();
+  drawRoundedRectPath(ctx, artX, artY, artSize, artSize, 32);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.stroke();
+  ctx.restore();
+
+  // 4. Typography (Title, Artist, Album & Metadata)
+  const textX = artX;
+  let cursorY = artY + artSize + 64;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 48px Inter, Cairo, Segoe UI, sans-serif';
+  const titleLines = wrapCanvasText(ctx, track.title || 'Unknown Title', artSize, 2);
+  for (const line of titleLines) {
+    ctx.fillText(line, textX, cursorY);
+    cursorY += 58;
+  }
+
+  cursorY += 8;
+  ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.95)`;
+  ctx.font = '600 32px Inter, Cairo, Segoe UI, sans-serif';
+  const artistLines = wrapCanvasText(ctx, track.artist || 'Unknown Artist', artSize, 1);
+  ctx.fillText(artistLines[0] || '', textX, cursorY);
+  cursorY += 46;
+
+  if (track.album) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.56)';
+    ctx.font = '500 24px Inter, Cairo, Segoe UI, sans-serif';
+    const albumLines = wrapCanvasText(ctx, track.album, artSize, 1);
+    ctx.fillText(albumLines[0] || '', textX, cursorY);
+  }
+
+  // 5. Footer Badge & Duration
+  const footerY = cardY + cardH - 82;
+  const metaParts: string[] = ['AETHER PLAYER'];
+  const rel = formatReleaseDate(track.release_date);
+  if (rel) metaParts.push(rel);
+  if (track.duration_ms > 0) metaParts.push(formatTime(track.duration_ms));
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '700 20px Inter, Segoe UI, sans-serif';
+  ctx.fillText(metaParts.join('  ·  '), textX, footerY);
+
+  // Accent dot
+  ctx.beginPath();
+  ctx.arc(artX + artSize - 10, footerY + 11, 8, 0, Math.PI * 2);
+  ctx.fillStyle = `rgb(${ar}, ${ag}, ${ab})`;
+  ctx.fill();
+
+  // 6. Export PNG safely
+  let dataUrl: string;
+  try {
+    dataUrl = canvas.toDataURL('image/png');
+  } catch {
+    // Re-render without external image in case browser still flagged CORS
+    const safeCanvas = document.createElement('canvas');
+    safeCanvas.width = W;
+    safeCanvas.height = H;
+    const sctx = safeCanvas.getContext('2d');
+    if (!sctx) throw new Error('Could not export card');
+    sctx.fillStyle = '#0e0c18';
+    sctx.fillRect(0, 0, W, H);
+    sctx.fillStyle = '#ffffff';
+    sctx.font = '800 48px Inter, sans-serif';
+    sctx.fillText(track.title, 84, 520);
+    sctx.fillStyle = `rgb(${ar}, ${ag}, ${ab})`;
+    sctx.font = '600 32px Inter, sans-serif';
+    sctx.fillText(track.artist, 84, 590);
+    dataUrl = safeCanvas.toDataURL('image/png');
+  }
+
+  const safeName = `${track.artist || 'Aether'} - ${track.title || 'Track'}`
+    .replace(/[\\/:*?"<>|]+/g, '')
+    .trim()
+    .slice(0, 80);
+  const link = document.createElement('a');
+  link.download = `${safeName || 'aether-track'}.png`;
+  link.href = dataUrl;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }

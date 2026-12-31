@@ -117,28 +117,38 @@ export const HomeView: React.FC = () => {
     }
   };
 
+  const handleHeroPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
+    e.currentTarget.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
+  };
+
   return (
-    <div className="aether-scroll h-full overflow-y-auto px-2 pb-6 space-y-4">
-      {/* 1. Overglow Cinematic Hero Banner (Theme-Adaptive) */}
+    <div className="aether-scroll animate-view-enter h-full overflow-y-auto px-2 pb-6 space-y-5 min-w-0">
+      {/* 1. Overglow Cinematic Hero Banner (Theme-Adaptive + Subtle Specular Sheen) */}
       <section
-        className="relative overflow-hidden rounded-3xl border border-white/[0.08] px-7 py-6 min-h-[214px] flex flex-col justify-between"
+        onPointerMove={handleHeroPointerMove}
+        className="hero-banner @container group relative overflow-hidden rounded-[var(--radius,26px)] border border-white/[0.11] px-7 py-6 min-h-[224px] flex flex-col justify-between transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
         style={{
           background:
-            'linear-gradient(125deg, rgba(18,16,26,0.88) 0%, color-mix(in srgb, var(--aether-accent) 18%, rgba(20,18,28,0.88)) 100%)',
+            'linear-gradient(125deg, rgba(16,15,24,0.86) 0%, color-mix(in srgb, var(--accent, var(--aether-accent)) 22%, rgba(18,16,28,0.88)) 100%)',
+          boxShadow:
+            'inset 0 1px 0 rgba(255,255,255,0.18), inset 0 1px 16px rgba(255,255,255,0.04), inset 0 -1px 0 rgba(0,0,0,0.32), 0 14px 36px -12px rgba(0,0,0,0.56), 0 28px 64px -20px rgba(0,0,0,0.68)',
         }}
       >
-        {/* Glowing Ribbon Wave SVG */}
+
+        {/* Animated Glowing Ribbon Wave SVG */}
         <svg
-          className="pointer-events-none absolute inset-0 h-full w-full opacity-55"
+          className="hero-wave animate-hero-wave pointer-events-none absolute inset-0 h-full w-full opacity-60"
           viewBox="0 0 900 220"
           preserveAspectRatio="none"
         >
           <defs>
             <linearGradient id="ogWave" x1="0%" y1="0%" x2="100%" y2="0%">
               <stop offset="0%" stopColor="rgba(249,168,184,0)" />
-              <stop offset="45%" stopColor="rgba(249,168,184,0.65)" />
-              <stop offset="85%" stopColor="rgba(192,132,252,0.8)" />
-              <stop offset="100%" stopColor="rgba(249,168,184,0.2)" />
+              <stop offset="45%" stopColor="var(--accent, var(--aether-accent))" stopOpacity="0.7" />
+              <stop offset="85%" stopColor="var(--aether-secondary)" stopOpacity="0.85" />
+              <stop offset="100%" stopColor="var(--accent, var(--aether-accent))" stopOpacity="0.2" />
             </linearGradient>
           </defs>
           <path
@@ -163,34 +173,38 @@ export const HomeView: React.FC = () => {
           />
         </svg>
 
-        {/* Right Glowing Circular Album Art */}
-        {heroArt && (
-          <div className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 hidden sm:flex items-center justify-center">
-            <div className="absolute h-40 w-40 rounded-full bg-gradient-to-tr from-cyan-400/50 via-purple-400/55 to-rose-400/60 blur-md" />
-            <div className="relative h-36 w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl">
-              <img
-                src={heroArt}
-                alt=""
-                className="h-full w-full rounded-full object-cover"
-              />
+        {/* Main Hero Row: Left Greeting + Right Breathing Album Art Halo */}
+        <div className="relative z-10 flex items-center justify-between gap-5 min-w-0">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <h1 className="text-2xl sm:text-3xl xl:text-[34px] font-extrabold tracking-tight text-white leading-tight break-words">
+              {getTimeGreeting()}
+              {firstName ? `, ${firstName}` : ''}
+            </h1>
+            <div className="pt-1 min-w-0">
+              <div className="truncate text-lg sm:text-xl font-bold text-white">
+                {heroTrack ? heroTrack.title : 'Ready to listen'}
+              </div>
+              <div className="truncate text-sm text-white/65">
+                {heroTrack ? heroTrack.artist : 'Pick a song or hit Surprise me'}
+              </div>
             </div>
           </div>
-        )}
 
-        {/* Left Greeting + Track Info */}
-        <div className="relative z-10 max-w-[65%] space-y-1.5">
-          <h1 className="text-3xl sm:text-[34px] font-extrabold tracking-tight text-white leading-tight">
-            {getTimeGreeting()}
-            {firstName ? `, ${firstName}` : ''}
-          </h1>
-          <div className="pt-1">
-            <div className="truncate text-lg font-bold text-white">
-              {heroTrack ? heroTrack.title : 'Ready to listen'}
+          {/* Right Glowing Circular Album Art (shrinks/hides gracefully on narrow center widths) */}
+          {heroArt && (
+            <div className="pointer-events-none relative shrink-0 hidden @[560px]:flex items-center justify-center">
+              <div
+                className="hero-halo animate-hero-halo absolute h-36 w-36 lg:h-40 lg:w-40 rounded-full bg-gradient-to-tr from-cyan-400/50 via-purple-400/55 to-rose-400/60 blur-lg"
+              />
+              <div className="relative h-28 w-28 lg:h-36 lg:w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl transition-transform duration-500 group-hover:scale-[1.03]">
+                <img
+                  src={heroArt}
+                  alt=""
+                  className="h-full w-full rounded-full object-cover"
+                />
+              </div>
             </div>
-            <div className="truncate text-[13px] text-white/60">
-              {heroTrack ? heroTrack.artist : 'Pick a song or hit Surprise me'}
-            </div>
-          </div>
+          )}
         </div>
 
         {/* Bottom Action Pills: [ Play ] [ Surprise me ] [ ♥ ] [ ★ Afterglow ] */}
@@ -204,18 +218,18 @@ export const HomeView: React.FC = () => {
                 void playTrack(heroTrack, favorites.length ? favorites : [heroTrack], 0);
               }
             }}
-            className="flex items-center gap-2 rounded-full bg-[var(--aether-accent)] px-6 py-2 text-[13px] font-bold text-[#100e17] shadow-lg hover:brightness-110 transition-all"
+            className="flex items-center gap-2 rounded-[var(--button-radius,24px)] bg-[var(--play-bg,var(--accent,var(--aether-accent)))] px-6 py-2.5 text-[13.5px] font-bold text-[var(--play-color,var(--ink,#080c14))] shadow-lg hover:brightness-110 hover:-translate-y-0.5 active:scale-[0.96] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
           >
-            {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+            {isPlaying ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}
             <span>{isPlaying ? 'Pause' : 'Play'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleSurpriseMe}
-            className="glass-pill flex items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold text-white/90 hover:text-white"
+            className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.96]"
           >
-            <Sparkles className="h-3.5 w-3.5 text-white/80" />
+            <Sparkles className="h-4 w-4 text-white/80" />
             <span>Surprise me</span>
           </button>
 
@@ -224,18 +238,18 @@ export const HomeView: React.FC = () => {
               type="button"
               onClick={() => void toggleFavorite(heroTrack)}
               title="Like song"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-rose-400 hover:bg-white/10 transition-colors"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-rose-400 hover:bg-white/10 active:scale-[0.96] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
             >
-              <Heart className={`h-4 w-4 ${isHeroLiked ? 'fill-rose-400' : ''}`} />
+              <Heart className={`h-4.5 w-4.5 ${isHeroLiked ? 'fill-rose-400' : ''}`} />
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setActiveView('stats')}
-            className="glass-pill flex items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold text-white/90 hover:text-white"
+            className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.96]"
           >
-            <Star className="h-3.5 w-3.5 fill-white/80 text-white/80" />
+            <Star className="h-4 w-4 fill-white/80 text-white/80" />
             <span>Afterglow</span>
           </button>
         </div>
@@ -244,9 +258,9 @@ export const HomeView: React.FC = () => {
       {/* 2. Full-Width Horizontal Stats Strip */}
       <section
         onClick={() => setActiveView('stats')}
-        className="glass-panel cursor-pointer rounded-2xl px-6 py-4 flex items-center justify-between hover:border-white/15 transition-colors"
+        className="glass-panel cursor-pointer rounded-[var(--radius,26px)] px-6 py-4 flex items-center justify-between gap-4 hover:border-white/15 transition-colors min-w-0"
       >
-        <div className="flex items-center gap-12 sm:gap-20">
+        <div className="flex flex-wrap items-center gap-6 sm:gap-12 lg:gap-16 min-w-0">
           <div>
             <div className="text-[15px] font-bold text-white">{totalMins} min</div>
             <div className="text-[11px] text-white/50">Total listened</div>
@@ -290,7 +304,7 @@ export const HomeView: React.FC = () => {
             key={id}
             type="button"
             onClick={() => setActiveChip(id)}
-            className={`rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-all ${
+            className={`rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
               activeChip === id
                 ? 'bg-white text-[#14111b] shadow-sm'
                 : 'glass-pill text-white/80 hover:text-white'
@@ -317,7 +331,7 @@ export const HomeView: React.FC = () => {
           onClick={() => void refreshHome()}
           disabled={homeLoading}
           title="Refresh Home Feed"
-          className="glass-pill flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:text-white disabled:opacity-50"
+          className="glass-pill flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:text-white active:scale-[0.96] disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${homeLoading ? 'animate-spin' : ''}`} />
         </button>
@@ -349,7 +363,7 @@ export const HomeView: React.FC = () => {
                     {pl.name}
                   </div>
                   <div className="truncate text-[11.5px] text-white/50">
-                    {pl.source === 'spotify' ? 'Spotify' : 'Collection'}
+                    {pl.source === 'local' ? 'Collection' : 'Playlist'}
                   </div>
                 </div>
               </button>
@@ -426,19 +440,8 @@ export const HomeView: React.FC = () => {
                     </div>
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[13.5px] font-semibold text-white">
-                        {track.title}
-                      </span>
-                      <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
-                          track.source === 'spotify'
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-rose-500/20 text-rose-300'
-                        }`}
-                      >
-                        {track.source === 'spotify' ? 'SP' : 'YTM'}
-                      </span>
+                    <div className="truncate text-[13.5px] font-semibold text-white">
+                      {track.title}
                     </div>
                     <div className="truncate text-xs text-white/60">
                       {track.artist}
@@ -466,10 +469,10 @@ export const HomeView: React.FC = () => {
           {[0, 1].map((row) => (
             <div key={row} className="space-y-3">
               <div className="h-6 w-48 rounded-lg animate-shimmer" />
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
                 {Array.from({ length: 6 }).map((_, idx) => (
                   <div key={idx} className="glass-card rounded-2xl p-3 space-y-2.5">
-                    <div className="aspect-square w-full rounded-xl animate-shimmer" />
+                    <div className="aspect-square w-full rounded-[var(--cover-radius,8px)] animate-shimmer" />
                     <div className="h-4 w-3/4 rounded animate-shimmer" />
                     <div className="h-3 w-1/2 rounded animate-shimmer" />
                   </div>
@@ -480,7 +483,6 @@ export const HomeView: React.FC = () => {
         </div>
       ) : visibleSections.length > 0 ? (
         visibleSections.map((section, sIdx) => {
-          const isSpotifyShelf = section.source === 'spotify';
           const hasCards = Boolean(section.cards && section.cards.length > 0);
           const hasItems = Boolean(section.items && section.items.length > 0);
           if (!hasCards && !hasItems) return null;
@@ -490,29 +492,15 @@ export const HomeView: React.FC = () => {
               key={`${section.source}-${section.title}-${sIdx}`}
               className="space-y-3.5"
             >
-              <div className="flex items-center gap-2.5">
-                <h2 className="text-xl font-bold tracking-tight text-white">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <h2 className="truncate text-xl font-bold tracking-tight text-white">
                   {section.title}
                 </h2>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wide ${
-                    isSpotifyShelf
-                      ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
-                      : 'border-rose-400/35 bg-rose-500/15 text-rose-300'
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      isSpotifyShelf ? 'bg-emerald-400' : 'bg-rose-400'
-                    }`}
-                  />
-                  {isSpotifyShelf ? 'Spotify' : 'YT Music'}
-                </span>
               </div>
 
               {/* Render Rich Entity Cards (Daily Mixes, Discover Weekly, Albums, Radios, Tracks) */}
               {hasCards && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
                   {section.cards!.map((card, cIdx) => {
                     const art = getThumbnailUrl(card.artwork_url, proxyPort, 'card');
                     const isOpening = openingEntityUri === card.uri;
@@ -546,7 +534,7 @@ export const HomeView: React.FC = () => {
                       >
                         <div
                           className={`relative mb-3 aspect-square w-full overflow-hidden bg-white/[0.06] border border-white/[0.09] ${
-                            isArtist ? 'rounded-full' : 'rounded-xl'
+                            isArtist ? 'rounded-full' : 'rounded-[var(--cover-radius,8px)]'
                           }`}
                         >
                           {art ? (
@@ -573,15 +561,8 @@ export const HomeView: React.FC = () => {
 
                           {/* Subtle Kind Pill Badge for Mix/Playlist/Album */}
                           {isEntity && (
-                            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/60 px-2 py-0.5 text-[9.5px] font-bold text-white/90 backdrop-blur-md">
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  card.source === 'spotify'
-                                    ? 'bg-emerald-400'
-                                    : 'bg-rose-400'
-                                }`}
-                              />
-                              {card.kind === 'album' ? 'Album' : 'Mix / Playlist'}
+                            <span className="absolute left-2 top-2 inline-flex items-center rounded-full border border-white/15 bg-black/60 px-2 py-0.5 text-[9.5px] font-bold text-white/90 backdrop-blur-md">
+                              {card.kind === 'album' ? 'Album' : 'Playlist'}
                             </span>
                           )}
 
@@ -605,7 +586,7 @@ export const HomeView: React.FC = () => {
                           {card.title}
                         </div>
                         <div className="mt-0.5 line-clamp-2 text-xs text-white/55">
-                          {card.subtitle || (card.kind === 'album' ? 'Album' : 'Spotify Mix')}
+                          {card.subtitle || (card.kind === 'album' ? 'Album' : 'Mix')}
                         </div>
                         {rel && (
                           <div className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] text-white/45">
@@ -621,7 +602,7 @@ export const HomeView: React.FC = () => {
 
               {/* Render Direct Track Items (when section uses `items[]` instead of `cards[]`, or has additional tracks) */}
               {!hasCards && hasItems && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
                   {section.items.map((track, tIdx) => {
                     const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
                     const isCurrent = currentTrack?.id === track.id;
@@ -642,7 +623,7 @@ export const HomeView: React.FC = () => {
                           isCurrent ? 'border-white/30 bg-white/[0.14]' : ''
                         }`}
                       >
-                        <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.08]">
+                        <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-[var(--cover-radius,8px)] bg-white/[0.06] border border-white/[0.08]">
                           {art ? (
                             <img
                               src={art}

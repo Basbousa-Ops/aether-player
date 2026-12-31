@@ -224,7 +224,7 @@ export const SearchView: React.FC = () => {
       >
         <div
           className={`relative mb-3 aspect-square w-full overflow-hidden bg-white/[0.06] border border-white/[0.09] ${
-            isArtist ? 'rounded-full' : 'rounded-xl'
+            isArtist ? 'rounded-full' : 'rounded-[var(--cover-radius,8px)]'
           }`}
         >
           {art ? (
@@ -248,8 +248,7 @@ export const SearchView: React.FC = () => {
           )}
 
           {!isArtist && (
-            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/65 px-2 py-0.5 text-[9.5px] font-bold text-white/90 backdrop-blur-md">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span className="absolute left-2 top-2 inline-flex items-center rounded-full border border-white/15 bg-black/65 px-2 py-0.5 text-[9.5px] font-bold text-white/90 backdrop-blur-md">
               {ent.kind === 'album' ? 'Album' : 'Playlist'}
             </span>
           )}
@@ -297,13 +296,13 @@ export const SearchView: React.FC = () => {
   };
 
   const renderTrackRows = (tracks: Track[], compact = false) => (
-    <div className="glass-panel rounded-3xl overflow-hidden">
+    <div className="glass-panel rounded-3xl overflow-hidden min-w-0">
       {!compact && (
-        <div className="grid grid-cols-[44px_minmax(200px,2fr)_minmax(120px,1.1fr)_110px_64px_110px] items-center gap-3 border-b border-white/[0.07] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-white/40">
+        <div className="grid grid-cols-[36px_minmax(0,1fr)_56px_96px] sm:grid-cols-[36px_minmax(0,1.6fr)_100px_56px_96px] md:grid-cols-[40px_minmax(0,2fr)_minmax(0,1fr)_100px_56px_100px] items-center gap-3 border-b border-white/[0.07] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-white/40">
           <span className="text-center">#</span>
-          <span>Title</span>
-          <span className="hidden md:block">Album</span>
-          <span className="hidden sm:block">Released</span>
+          <span className="min-w-0">Title</span>
+          <span className="hidden md:block min-w-0 truncate">Album</span>
+          <span className="hidden sm:block truncate">Released</span>
           <span className="text-right">Time</span>
           <span className="text-right">Actions</span>
         </div>
@@ -320,10 +319,10 @@ export const SearchView: React.FC = () => {
             <div
               key={`${track.id}-${idx}`}
               onClick={() => void playTrack(track, tracks, idx)}
-              className={`group relative grid items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors hover:bg-white/[0.07] ${
+              className={`group relative grid items-center gap-3 px-4 min-h-[var(--row-height,48px)] py-2 cursor-pointer transition-colors hover:bg-white/[0.07] ${
                 compact
-                  ? 'grid-cols-[minmax(160px,1fr)_52px_96px]'
-                  : 'grid-cols-[44px_minmax(200px,2fr)_minmax(120px,1.1fr)_110px_64px_110px]'
+                  ? 'grid-cols-[minmax(0,1fr)_52px_92px]'
+                  : 'grid-cols-[36px_minmax(0,1fr)_56px_96px] sm:grid-cols-[36px_minmax(0,1.6fr)_100px_56px_96px] md:grid-cols-[40px_minmax(0,2fr)_minmax(0,1fr)_100px_56px_100px]'
               } ${isCurrent ? 'bg-white/[0.10]' : ''}`}
             >
               {!compact && (
@@ -493,7 +492,7 @@ export const SearchView: React.FC = () => {
   );
 
   return (
-    <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-6">
+    <div className="aether-scroll animate-view-enter h-full overflow-y-auto px-5 sm:px-7 py-6 space-y-6 min-w-0">
       {/* Search Bar & Tabs */}
       <div className="space-y-4">
         <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3">
@@ -615,7 +614,7 @@ export const SearchView: React.FC = () => {
           {tab === 'all' && (
             <>
               {(results.top_result || results.tracks.length > 0) && (
-                <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,380px)_1fr] gap-5">
+                <div className="grid grid-cols-1 xl:grid-cols-[minmax(260px,340px)_minmax(0,1fr)] gap-5">
                   {/* Top Result Spotlight */}
                   {results.top_result && (
                     <div className="space-y-3">
@@ -727,7 +726,7 @@ export const SearchView: React.FC = () => {
                       Show all
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
                     {results.playlists.slice(0, 6).map(renderEntityCard)}
                   </div>
                 </section>
@@ -748,7 +747,7 @@ export const SearchView: React.FC = () => {
                       Show all
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
                     {results.albums.slice(0, 6).map(renderEntityCard)}
                   </div>
                 </section>
@@ -769,7 +768,7 @@ export const SearchView: React.FC = () => {
                       Show all
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
                     {results.artists.slice(0, 6).map(renderEntityCard)}
                   </div>
                 </section>
@@ -782,21 +781,21 @@ export const SearchView: React.FC = () => {
 
           {/* PLAYLISTS TAB */}
           {tab === 'playlists' && results.playlists.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
               {results.playlists.map(renderEntityCard)}
             </div>
           )}
 
           {/* ALBUMS TAB */}
           {tab === 'albums' && results.albums.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
               {results.albums.map(renderEntityCard)}
             </div>
           )}
 
           {/* ARTISTS TAB */}
           {tab === 'artists' && results.artists.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
               {results.artists.map(renderEntityCard)}
             </div>
           )}
@@ -848,7 +847,7 @@ export const SearchView: React.FC = () => {
             <h2 className="text-xl font-bold tracking-tight text-white px-0.5">
               Browse Categories
             </h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
               {BROWSE_CATEGORIES.map((cat) => (
                 <button
                   key={cat.label}

@@ -1,7 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AppInfo,
+  AudioCacheInfo,
   BlockedArtist,
+  CacheLimitMb,
   CustomEqPreset,
   FeedSourceFilter,
   HomeSection,
@@ -10,9 +12,11 @@ import type {
   LyricsData,
   PlayerSyncState,
   Playlist,
+  ProxyType,
   SpotifyArtistDetail,
   SpotifyAuthStatus,
   SpotifySearchResults,
+  StartupLaunchMode,
   StreamResolution,
   Track,
   YtmAuthStatus,
@@ -342,5 +346,93 @@ export const api = {
       }
     }
     writeJson(LS_SEARCH_HISTORY, []);
+  },
+
+  // System Integration, Offline Audio Cache, Download, Proxy & System Browser Login
+  setCloseToTray: async (enabled: boolean): Promise<void> => {
+    if (!isTauriEnv()) return;
+    try {
+      await invoke<void>('set_close_to_tray', { enabled });
+    } catch {
+      // ignore when running against older binary
+    }
+  },
+  setLaunchOnStartup: async (mode: StartupLaunchMode): Promise<void> => {
+    if (!isTauriEnv()) return;
+    try {
+      await invoke<void>('set_launch_on_startup', { mode });
+    } catch {
+      // ignore when running against older binary
+    }
+  },
+  setGlobalHotkeysEnabled: async (enabled: boolean): Promise<void> => {
+    if (!isTauriEnv()) return;
+    try {
+      await invoke<void>('set_global_hotkeys_enabled', { enabled });
+    } catch {
+      // ignore when running against older binary
+    }
+  },
+  getAudioCacheInfo: async (): Promise<AudioCacheInfo> => {
+    if (isTauriEnv()) {
+      try {
+        return await invoke<AudioCacheInfo>('get_audio_cache_info');
+      } catch {
+        // fallback below
+      }
+    }
+    return {
+      used_bytes: 0,
+      max_bytes: 512 * 1024 * 1024,
+      file_count: 0,
+      cache_dir: '',
+    };
+  },
+  setAudioCacheLimit: async (maxMb: CacheLimitMb): Promise<void> => {
+    if (!isTauriEnv()) return;
+    try {
+      await invoke<void>('set_audio_cache_limit', { maxMb });
+    } catch {
+      // ignore when running against older binary
+    }
+  },
+  clearAudioCache: async (): Promise<AudioCacheInfo> => {
+    if (isTauriEnv()) {
+      try {
+        return await invoke<AudioCacheInfo>('clear_audio_cache');
+      } catch {
+        // fallback below
+      }
+    }
+    return {
+      used_bytes: 0,
+      max_bytes: 512 * 1024 * 1024,
+      file_count: 0,
+      cache_dir: '',
+    };
+  },
+  downloadTrackToFolder: async (track: Track, folderPath?: string): Promise<string> => {
+    if (!isTauriEnv()) {
+      throw new Error('Downloading tracks to disk requires the desktop app');
+    }
+    return invoke<string>('download_track_to_folder', {
+      track,
+      folderPath: folderPath ?? null,
+    });
+  },
+  setProxyConfig: async (proxyType: ProxyType, proxyUrl?: string): Promise<void> => {
+    if (!isTauriEnv()) return;
+    try {
+      await invoke<void>('set_proxy_config', {
+        proxyType,
+        proxyUrl: proxyUrl?.trim() ? proxyUrl.trim() : null,
+      });
+    } catch {
+      // ignore when running against older binary
+    }
+  },
+  openGoogleSystemBrowserLogin: async (): Promise<void> => {
+    if (!isTauriEnv()) return;
+    await invoke<void>('open_google_system_browser_login');
   },
 };

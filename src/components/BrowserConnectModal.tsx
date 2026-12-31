@@ -6,11 +6,13 @@ import {
   Copy,
   ExternalLink,
   FolderOpen,
+  Globe,
   LogIn,
   RefreshCw,
   Sparkles,
   X,
 } from 'lucide-react';
+import { api } from '../lib/tauri';
 import { usePlayerStore } from '../store/playerStore';
 
 export const BrowserConnectModal: React.FC = () => {
@@ -29,6 +31,7 @@ export const BrowserConnectModal: React.FC = () => {
   const showToast = usePlayerStore((s) => s.showToast);
 
   const [launching, setLaunching] = useState(false);
+  const [launchingGoogle, setLaunchingGoogle] = useState(false);
   const [copied, setCopied] = useState(false);
 
   if (!open) return null;
@@ -39,6 +42,21 @@ export const BrowserConnectModal: React.FC = () => {
       await launchBrowserConnect();
     } finally {
       setLaunching(false);
+    }
+  };
+
+  const handleGoogleSystemBrowserLogin = async () => {
+    setLaunchingGoogle(true);
+    try {
+      await api.openGoogleSystemBrowserLogin();
+      showToast('Opened Google sign-in in your system browser', 'info');
+    } catch (err) {
+      showToast(
+        `Could not open system browser login: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setLaunchingGoogle(false);
     }
   };
 
@@ -181,9 +199,19 @@ export const BrowserConnectModal: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              disabled={launchingGoogle}
+              onClick={() => void handleGoogleSystemBrowserLogin()}
+              className="accent-glow-btn flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span>Sign in with Google (System Browser)</span>
+            </button>
+
+            <button
+              type="button"
               disabled={launching}
               onClick={() => void handleOpenChrome()}
-              className="accent-glow-btn flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+              className="glass-pill flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-white/90 hover:text-white disabled:opacity-50"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               <span>Open Chrome Connect Page</span>

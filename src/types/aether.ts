@@ -173,14 +173,69 @@ export interface AppInfo {
 export type RepeatMode = 'off' | 'all' | 'one';
 export type InterfaceTheme = 'liquid-glass';
 export type CinemaStyle =
-  | 'lyric-focus'
-  | 'ambient'
-  | 'stage'
-  | 'disc'
+  | 'covers'
   | 'magazine'
-  | 'big-clock'
+  | 'music-video'
+  | 'stage'
+  | 'lyric-focus'
   | 'spotlight'
-  | 'orbit';
+  | 'glass-cards'
+  | 'ambient'
+  | 'disc'
+  | 'orbit'
+  | 'flight'
+  | 'big-clock'
+  | 'tunnel'
+  | 'messages'
+  | 'art-gallery'
+  | 'turntable'
+  | 'song-sheet'
+  | 'ticket'
+  | 'radio-dial'
+  | 'lock-screen'
+  | 'film-strip'
+  | 'marquee'
+  | 'highway'
+  | 'rainy-window'
+  | 'daylight'
+  | 'mountains'
+  | 'winter-forest'
+  | 'deep-water';
+
+export type WindowStyleId = 'liquid-glass' | 'spotify' | 'obsidian-cyan' | string;
+export type WindowBackgroundMode = 'music' | 'theme';
+export type ElementColorKey =
+  | 'accent'
+  | 'text'
+  | 'mutedText'
+  | 'icons'
+  | 'background'
+  | 'panelsAndCards'
+  | 'buttons'
+  | 'buttonText'
+  | 'activeButtons'
+  | 'activeButtonText'
+  | 'playButton'
+  | 'playIcon';
+export type ElementColors = Partial<Record<ElementColorKey, string>>;
+
+export interface CustomWindowTheme {
+  id: string;
+  name: string;
+  author: string;
+  description: string;
+  base: 'liquid-glass' | 'spotify' | 'obsidian-cyan';
+  colors: [string, string, string, string, string];
+  accent: string;
+  secondary: string;
+  bg: string;
+  bgTop: string;
+  bgBottom: string;
+  surface: string;
+  ink: string;
+  customCss?: string;
+  official?: boolean;
+}
 
 export interface BlockedArtist {
   artist_key: string;
@@ -227,4 +282,162 @@ export interface PlayerSyncState {
   loopy: LoopyConfig | null;
   accent_color: string;
   secondary_color: string;
+}
+
+export type MusicVibePresetId =
+  | 'normal'
+  | 'slowed'
+  | 'slowed_reverb'
+  | 'ultra_slowed'
+  | 'sped_up'
+  | 'nightcore'
+  | 'daycore'
+  | '432hz'
+  | 'lofi_chill'
+  | '8d_slowed'
+  | 'muffled_next_room';
+
+export interface MusicVibePreset {
+  id: MusicVibePresetId;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+  rate: number;
+  preservesPitch: boolean;
+  audioFx: AudioFxMode;
+}
+
+export type SleepTimerMode = 'off' | 'duration' | 'end_of_track';
+
+export type RightPanelTab = 'queue' | 'lyrics' | 'details';
+
+export type SettingsTab =
+  | 'general'
+  | 'playback'
+  | 'equalizer'
+  | 'lyrics'
+  | 'appearance'
+  | 'performance'
+  | 'downloads_storage'
+  | 'connections'
+  | 'keyboard'
+  | 'about';
+
+export type LyricsHighlightMode = 'word' | 'line' | 'fill';
+export type LyricsTextSize = 'small' | 'normal' | 'large';
+
+export interface LyricsSettings {
+  fontFamily: string;
+  textSize: LyricsTextSize;
+  highlightMode: LyricsHighlightMode;
+  furigana: boolean;
+  romanizeCjk: boolean;
+}
+
+export type GlassPresetId = 'clear' | 'default' | 'tinted';
+export type ZoomPresetId = 'dense' | 'default' | 'spacious';
+export type ArtworkQuality = 'low' | 'default' | 'highest';
+
+export interface AppearanceSettings {
+  libraryCoversOnly: boolean;
+  appFont: string;
+  zoomPercent: number;
+  zoomPreset: ZoomPresetId | null;
+  blurredArtwork: boolean;
+  artworkQuality: ArtworkQuality;
+}
+
+export type FrameRateLimit = '60' | '90' | 'adaptive';
+
+export interface PerformanceSettings {
+  frameRateLimit: FrameRateLimit;
+  autoPerformance: boolean;
+  energySaver: boolean;
+}
+
+export type StreamQuality = 'low' | 'normal' | 'high' | 'highest';
+export type CacheLimitMb = 128 | 256 | 512 | 1024 | 2048;
+
+export interface StorageSettings {
+  quality: StreamQuality;
+  cacheLimitMb: CacheLimitMb;
+}
+
+export type DiscordShowAs = 'aether' | 'spotify';
+export type ProxyType = 'auto' | 'none' | 'http' | 'socks5';
+
+export interface ConnectionsSettings {
+  discordShowAs: DiscordShowAs;
+  proxyType: ProxyType;
+  proxyUrl?: string;
+}
+
+export type UiLanguage = 'en' | 'ar' | 'es' | 'fr';
+
+export interface AudioCacheInfo {
+  used_bytes: number;
+  max_bytes: number;
+  file_count: number;
+  cache_dir: string;
+}
+
+export interface TrackAnalysis {
+  trackId: string;
+  bpm: number | null;
+  camelotKey: string | null;
+  musicalKey: string | null;
+  analyzedAt: number;
+}
+
+export interface PlaylistFolder {
+  id: string;
+  name: string;
+  playlistIds: string[];
+  collapsed: boolean;
+}
+
+export type StartupLaunchMode = 'off' | 'on' | 'minimized';
+
+export interface GeneralSettings {
+  language: string;
+  startupLaunch: StartupLaunchMode;
+  closeToTray: boolean;
+}
+
+export type ShortcutActionId =
+  | 'play_pause'
+  | 'next_track'
+  | 'prev_track'
+  | 'seek_forward'
+  | 'seek_backward'
+  | 'volume_up'
+  | 'volume_down'
+  | 'toggle_mute'
+  | 'toggle_shuffle'
+  | 'cycle_repeat'
+  | 'toggle_like'
+  | 'open_quick_search'
+  | 'toggle_lyrics'
+  | 'toggle_queue'
+  | 'toggle_details'
+  | 'toggle_cinema'
+  | 'toggle_miniplayer'
+  | 'open_equalizer'
+  | 'toggle_fullscreen'
+  | 'nav_back'
+  | 'nav_forward'
+  | 'zoom_in'
+  | 'zoom_out';
+
+export interface KeyboardShortcutDef {
+  id: ShortcutActionId;
+  label: string;
+  category: 'Playback' | 'Navigation' | 'Window & Tools';
+  defaultCombo: string;
+}
+
+export interface KeyboardSettings {
+  mediaKeysEnabled: boolean;
+  globalShortcutsInOtherWindows: boolean;
+  shortcuts: Record<ShortcutActionId, string>;
 }

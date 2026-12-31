@@ -146,7 +146,7 @@ export const QuickSearchModal: React.FC = () => {
       livePlaylists.forEach((pl, idx) => {
         out.push({
           id: `sp-pl-${pl.uri}-${idx}`,
-          section: 'Spotify Playlists',
+          section: 'Playlists',
           title: pl.title,
           subtitle: pl.subtitle,
           source: 'spotify',
@@ -165,7 +165,7 @@ export const QuickSearchModal: React.FC = () => {
       liveAlbums.forEach((al, idx) => {
         out.push({
           id: `sp-al-${al.uri}-${idx}`,
-          section: 'Spotify Albums',
+          section: 'Albums',
           title: al.title,
           subtitle: al.subtitle,
           source: 'spotify',
@@ -186,7 +186,7 @@ export const QuickSearchModal: React.FC = () => {
           id: `sp-ar-${ar.uri}-${idx}`,
           section: 'Artists',
           title: ar.title,
-          subtitle: 'Spotify Artist',
+          subtitle: 'Artist',
           source: 'spotify',
           artworkUrl: ar.artwork_url,
           icon: <User className="h-4 w-4 text-emerald-300" />,
@@ -376,12 +376,12 @@ export const QuickSearchModal: React.FC = () => {
   return (
     <div
       onClick={() => setQuickSearchOpen(false)}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 pt-[9vh] px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 pt-[6%] px-4 pb-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
-        className="glass-modal w-full max-w-2xl overflow-hidden rounded-3xl animate-fade-up"
+        className="glass-modal flex max-h-[85%] w-full max-w-2xl flex-col overflow-hidden rounded-3xl animate-fade-up"
       >
         {/* Spotlight Input */}
         <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3.5">
@@ -407,7 +407,7 @@ export const QuickSearchModal: React.FC = () => {
         </div>
 
         {/* Results */}
-        <div className="aether-scroll max-h-[430px] overflow-y-auto p-2 space-y-1">
+        <div className="aether-scroll min-h-0 flex-1 max-h-[min(430px,78%)] overflow-y-auto p-2 space-y-1">
           {items.length === 0 ? (
             <div className="py-12 text-center text-xs text-white/45">
               {loading ? 'Searching Spotify…' : 'No matches found.'}
@@ -430,7 +430,7 @@ export const QuickSearchModal: React.FC = () => {
                     type="button"
                     onMouseEnter={() => setSelectedIdx(idx)}
                     onClick={item.onSelect}
-                    className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2 text-left transition-colors ${
+                    className={`flex w-full min-h-[var(--row-height,48px)] items-center gap-3 rounded-2xl px-3 py-2 text-left transition-colors ${
                       isSelected
                         ? 'bg-white/[0.14] text-white'
                         : 'text-white/80 hover:bg-white/[0.07]'
@@ -454,16 +454,6 @@ export const QuickSearchModal: React.FC = () => {
                         <span className="truncate text-sm font-semibold text-white">
                           {item.title}
                         </span>
-                        {item.source === 'spotify' && (
-                          <span className="shrink-0 rounded-full border border-emerald-400/35 bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-300">
-                            Spotify
-                          </span>
-                        )}
-                        {item.source === 'ytm' && (
-                          <span className="shrink-0 rounded-full border border-rose-400/35 bg-rose-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-rose-300">
-                            YT Music
-                          </span>
-                        )}
                       </div>
                       <div className="flex items-center gap-2 mt-0.5 min-w-0">
                         <span className="truncate text-xs text-white/55">

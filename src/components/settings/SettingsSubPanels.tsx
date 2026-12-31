@@ -1,0 +1,2559 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  Check,
+  CheckCircle2,
+  Chrome,
+  Copy,
+  Cpu,
+  Disc3,
+  FileText,
+  FolderOpen,
+  FolderPlus,
+  Gauge,
+  HardDrive,
+  Info,
+  Keyboard,
+  Link2,
+  LogIn,
+  LogOut,
+  Mic2,
+  Minus,
+  Moon,
+  Palette,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  Shield,
+  Sliders,
+  Sparkles,
+  Trash2,
+  User,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { audioEngine } from '../../lib/audioEngine';
+import { getThumbnailUrl } from '../../lib/format';
+import { detectActiveGlassPreset, GLASS_PRESETS, OVERGLOW_THEMES } from '../../lib/themes';
+import {
+  APP_FONTS,
+  DEFAULT_SHORTCUT_DEFS,
+  formatShortcutCombo,
+  keyboardEventToCombo,
+  LYRIC_FONTS,
+  MUSIC_VIBE_PRESETS,
+} from '../../lib/vibes';
+import { api, isTauriEnv } from '../../lib/tauri';
+import { applyDocumentLanguage, SUPPORTED_LANGUAGES, t } from '../../lib/i18n';
+import { usePlayerStore } from '../../store/playerStore';
+import type {
+  ArtworkQuality,
+  CacheLimitMb,
+  DiscordShowAs,
+  FrameRateLimit,
+  GlassPresetId,
+  LyricsHighlightMode,
+  LyricsTextSize,
+  ProxyType,
+  RepeatMode,
+  SettingsTab,
+  ShortcutActionId,
+  StartupLaunchMode,
+  StreamQuality,
+  ZoomPresetId,
+} from '../../types/aether';
+import { EqualizerPanel } from '../EqualizerPanel';
+
+export interface SettingsTabMeta {
+  id: SettingsTab;
+  label: string;
+  squircleClass: string;
+  icon: React.ReactNode;
+}
+
+export const OVERGLOW_SETTINGS_TABS: SettingsTabMeta[] = [
+  {
+    id: 'general',
+    label: 'General',
+    squircleClass: 'bg-slate-500 text-white',
+    icon: <Settings className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'playback',
+    label: 'Playback',
+    squircleClass: 'bg-pink-500 text-white',
+    icon: <Play className="h-3.5 w-3.5 fill-current" />,
+  },
+  {
+    id: 'equalizer',
+    label: 'Equalizer',
+    squircleClass: 'bg-orange-500 text-white',
+    icon: <Sliders className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'lyrics',
+    label: 'Lyrics',
+    squircleClass: 'bg-amber-400 text-zinc-950',
+    icon: <Mic2 className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    squircleClass: 'bg-emerald-500 text-white',
+    icon: <Palette className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'performance',
+    label: 'Performance',
+    squircleClass: 'bg-cyan-500 text-zinc-950',
+    icon: <Cpu className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'downloads_storage',
+    label: 'Downloads & Storage',
+    squircleClass: 'bg-blue-500 text-white',
+    icon: <HardDrive className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'connections',
+    label: 'Connections',
+    squircleClass: 'bg-indigo-500 text-white',
+    icon: <Link2 className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'keyboard',
+    label: 'Keyboard',
+    squircleClass: 'bg-purple-500 text-white',
+    icon: <Keyboard className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'about',
+    label: 'About',
+    squircleClass: 'bg-zinc-500 text-white',
+    icon: <Info className="h-3.5 w-3.5" />,
+  },
+];
+
+const ToggleSwitch: React.FC<{
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  ariaLabel: string;
+}> = ({ checked, onChange, ariaLabel }) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-label={ariaLabel}
+    onClick={() => onChange(!checked)}
+    className={`h-6 w-11 shrink-0 rounded-full p-0.5 transition-colors ${
+      checked ? 'bg-[var(--aether-accent)]' : 'bg-white/15'
+    }`}
+  >
+    <div
+      className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${
+        checked ? 'translate-x-5' : 'translate-x-0'
+      }`}
+    />
+  </button>
+);
+
+const SettingRow: React.FC<{
+  title: string;
+  description?: string;
+  children: React.ReactNode;
+  borderTop?: boolean;
+}> = ({ title, description, children, borderTop = true }) => (
+  <div
+    className={`flex flex-wrap items-center justify-between gap-4 ${
+      borderTop ? 'pt-3.5 border-t border-white/[0.07]' : ''
+    }`}
+  >
+    <div className="min-w-0 flex-1">
+      <div className="text-sm font-semibold text-white">{title}</div>
+      {description && <div className="text-xs text-white/55 mt-0.5">{description}</div>}
+    </div>
+    <div className="shrink-0">{children}</div>
+  </div>
+);
+
+/* =========================================================
+   1. GENERAL TAB PANELS
+   ========================================================= */
+
+const GeneralAccountCard: React.FC = () => {
+  const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
+  const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
+  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
+  const disconnectSpotify = usePlayerStore((s) => s.disconnectSpotify);
+
+  const avatar = getThumbnailUrl(spotifyStatus?.avatar_url, proxyPort, 'card');
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
+        Account
+      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5 min-w-0">
+          {avatar ? (
+            <img
+              src={avatar}
+              alt={spotifyStatus?.display_name || 'Profile'}
+              className="h-12 w-12 rounded-full object-cover border border-white/15 shadow"
+            />
+          ) : (
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/10 border border-white/15 text-white/75">
+              <User className="h-5 w-5" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-base font-bold text-white">
+                {spotifyStatus?.connected
+                  ? spotifyStatus.display_name || 'Spotify User'
+                  : 'Guest Listener'}
+              </span>
+              {spotifyStatus?.connected ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-300">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Connected
+                  {spotifyStatus.product ? ` · ${spotifyStatus.product}` : ''}
+                </span>
+              ) : (
+                <span className="inline-flex items-center rounded-full bg-white/[0.06] border border-white/10 px-2 py-0.5 text-[10.5px] font-medium text-white/55">
+                  Not signed in
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-white/55 mt-0.5 truncate">
+              {spotifyStatus?.connected
+                ? 'Spotify account synced with your Aether library & recommendations.'
+                : 'Sign in with Spotify to sync playlists, Liked Songs, and personalized Home.'}
+            </p>
+          </div>
+        </div>
+
+        <div>
+          {spotifyStatus?.connected ? (
+            <button
+              type="button"
+              onClick={() => void disconnectSpotify()}
+              className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-rose-300 hover:text-rose-200"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Disconnect
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void loginSpotify()}
+              className="flex items-center gap-1.5 rounded-full bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400 transition-colors"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              Sign in
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+};
+
+const GeneralLanguageAndStartupCard: React.FC = () => {
+  const generalSettings = usePlayerStore((s) => s.generalSettings);
+  const updateGeneralSettings = usePlayerStore((s) => s.updateGeneralSettings);
+  const showToast = usePlayerStore((s) => s.showToast);
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
+        Language &amp; Window Behavior
+      </h3>
+
+      <SettingRow
+        title={t(generalSettings.language, 'settings.language')}
+        description="Choose the preferred display language for Aether (Arabic switches to RTL)."
+        borderTop={false}
+      >
+        <select
+          value={generalSettings.language}
+          onChange={(e) => {
+            const nextLang = e.target.value;
+            updateGeneralSettings({ language: nextLang });
+            applyDocumentLanguage(nextLang);
+            showToast('Language preference saved', 'info');
+          }}
+          aria-label="Language"
+          className="glass-input rounded-xl px-3 py-1.5 text-xs font-semibold text-white min-w-[160px]"
+        >
+          {SUPPORTED_LANGUAGES.map((lang) => (
+            <option key={lang.code} value={lang.code} className="bg-[#161422]">
+              {lang.code === 'ar' ? 'العربية (Arabic)' : lang.nativeLabel}
+            </option>
+          ))}
+        </select>
+      </SettingRow>
+
+      <div className="pt-3 border-t border-white/[0.07] space-y-3.5">
+        <div className="text-xs font-bold uppercase tracking-wider text-white/45">
+          Startup and window behavior
+        </div>
+
+        <SettingRow
+          title="Launch on Windows startup"
+          description="Control whether Aether starts automatically when you sign in."
+          borderTop={false}
+        >
+          <select
+            value={generalSettings.startupLaunch}
+            onChange={(e) => {
+              const mode = e.target.value as StartupLaunchMode;
+              updateGeneralSettings({ startupLaunch: mode });
+              showToast(`Startup launch: ${mode}`, 'info');
+            }}
+            aria-label="Launch on Windows startup"
+            className="glass-input rounded-xl px-3 py-1.5 text-xs font-semibold text-white min-w-[150px]"
+          >
+            <option value="off" className="bg-[#161422]">Off</option>
+            <option value="on" className="bg-[#161422]">On</option>
+            <option value="minimized" className="bg-[#161422]">Minimized</option>
+          </select>
+        </SettingRow>
+
+        <SettingRow
+          title="Close button minimizes to tray"
+          description="Keep music playing in the background system tray when closing the window."
+        >
+          <ToggleSwitch
+            checked={generalSettings.closeToTray}
+            onChange={(v) => {
+              updateGeneralSettings({ closeToTray: v });
+              showToast(
+                v ? 'Close button will minimize to tray' : 'Close button will exit window',
+                'info'
+              );
+            }}
+            ariaLabel="Close button minimizes to tray"
+          />
+        </SettingRow>
+      </div>
+    </section>
+  );
+};
+
+/* =========================================================
+   2. PLAYBACK TAB PANELS
+   ========================================================= */
+
+const PlaybackControlsCard: React.FC = () => {
+  const volume = usePlayerStore((s) => s.volume);
+  const muted = usePlayerStore((s) => s.muted);
+  const audioFx = usePlayerStore((s) => s.audioFx);
+  const auto8dSpeed = usePlayerStore((s) => s.auto8dSpeed);
+  const normalizeEnabled = usePlayerStore((s) => s.normalizeEnabled);
+  const normalizeLevel = usePlayerStore((s) => s.normalizeLevel);
+  const audioOutputDeviceId = usePlayerStore((s) => s.audioOutputDeviceId);
+  const crossfadeSec = usePlayerStore((s) => s.crossfadeSec);
+  const automixEnabled = usePlayerStore((s) => s.automixEnabled);
+  const repeatMode = usePlayerStore((s) => s.repeatMode);
+  const shuffle = usePlayerStore((s) => s.shuffle);
+  const autoAdvance = usePlayerStore((s) => s.autoAdvance);
+  const fallAsleepGently = usePlayerStore((s) => s.fallAsleepGently);
+  const sleepTimerMode = usePlayerStore((s) => s.sleepTimerMode);
+
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const toggleMute = usePlayerStore((s) => s.toggleMute);
+  const setAudioFx = usePlayerStore((s) => s.setAudioFx);
+  const setAuto8dSpeed = usePlayerStore((s) => s.setAuto8dSpeed);
+  const setNormalizeEnabled = usePlayerStore((s) => s.setNormalizeEnabled);
+  const setNormalizeLevel = usePlayerStore((s) => s.setNormalizeLevel);
+  const setAudioOutputDevice = usePlayerStore((s) => s.setAudioOutputDevice);
+  const setCrossfadeSec = usePlayerStore((s) => s.setCrossfadeSec);
+  const setAutomixEnabled = usePlayerStore((s) => s.setAutomixEnabled);
+  const setRepeatMode = usePlayerStore((s) => s.setRepeatMode);
+  const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
+  const setAutoAdvance = usePlayerStore((s) => s.setAutoAdvance);
+  const setFallAsleepGently = usePlayerStore((s) => s.setFallAsleepGently);
+  const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
+  const setSleepTimerEndOfTrack = usePlayerStore((s) => s.setSleepTimerEndOfTrack);
+
+  const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    const load = () => {
+      void navigator.mediaDevices
+        .enumerateDevices()
+        .then((devs) => setOutputDevices(devs.filter((d) => d.kind === 'audiooutput')))
+        .catch(() => {});
+    };
+    load();
+    navigator.mediaDevices.addEventListener?.('devicechange', load);
+    return () => {
+      navigator.mediaDevices.removeEventListener?.('devicechange', load);
+    };
+  }, []);
+
+  const volumePercent = Math.round((muted ? 0 : volume) * 100);
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
+        Playback &amp; Audio Routing
+      </h3>
+
+      {/* Volume */}
+      <SettingRow
+        title="Volume"
+        description="Master playback gain level."
+        borderTop={false}
+      >
+        <div className="flex items-center gap-2.5 w-52">
+          <button
+            type="button"
+            onClick={toggleMute}
+            className="rounded-full p-1.5 text-white/75 hover:bg-white/10 hover:text-white"
+            aria-label={muted ? 'Unmute' : 'Mute'}
+          >
+            {muted || volume === 0 ? (
+              <VolumeX className="h-4 w-4 text-rose-300" />
+            ) : (
+              <Volume2 className="h-4 w-4" />
+            )}
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={muted ? 0 : volume}
+            onChange={(e) => setVolume(parseFloat(e.target.value))}
+            aria-label="Master Volume"
+            className="glass-range flex-1"
+          />
+          <span className="w-10 text-right font-mono text-xs font-semibold text-white/75">
+            {volumePercent}%
+          </span>
+        </div>
+      </SettingRow>
+
+      {/* 8D Sound + Automatic 8D Speed */}
+      <SettingRow
+        title="8D sound"
+        description="Spatial 360° stereo auto-panning around your headphones."
+      >
+        <ToggleSwitch
+          checked={audioFx === '8d'}
+          onChange={(v) => setAudioFx(v ? '8d' : 'none')}
+          ariaLabel="8D sound"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Automatic 8D speed"
+        description="Adapt 8D spatial rotation speed dynamically with bass energy."
+      >
+        <ToggleSwitch
+          checked={auto8dSpeed}
+          onChange={setAuto8dSpeed}
+          ariaLabel="Automatic 8D speed"
+        />
+      </SettingRow>
+
+      {/* Normalize Volume + Volume Level */}
+      <SettingRow
+        title="Normalize volume"
+        description="Keep perceived loudness consistent across quiet and loud songs."
+      >
+        <ToggleSwitch
+          checked={normalizeEnabled}
+          onChange={setNormalizeEnabled}
+          ariaLabel="Normalize volume"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Volume level"
+        description="Target dynamic range compression when Normalize volume is active."
+      >
+        <div
+          className={`flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold ${
+            normalizeEnabled ? 'opacity-100' : 'opacity-50'
+          }`}
+        >
+          {(['quiet', 'normal', 'loud'] as const).map((lvl) => (
+            <button
+              key={lvl}
+              type="button"
+              onClick={() => setNormalizeLevel(lvl)}
+              className={`rounded-full px-3 py-1 capitalize transition-all ${
+                normalizeLevel === lvl
+                  ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {lvl}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      {/* Audio Output */}
+      <SettingRow
+        title="Audio output"
+        description="Route audio directly to headphones, speakers, or an external DAC."
+      >
+        <select
+          value={audioOutputDeviceId}
+          onChange={(e) => void setAudioOutputDevice(e.target.value)}
+          aria-label="Audio output device"
+          className="glass-input rounded-xl px-3 py-1.5 text-xs font-semibold text-white max-w-[230px]"
+        >
+          <option value="default" className="bg-[#161422]">
+            System Default
+          </option>
+          {outputDevices.map((d) => (
+            <option key={d.deviceId} value={d.deviceId} className="bg-[#161422]">
+              {d.label || `Output (${d.deviceId.slice(0, 8)})`}
+            </option>
+          ))}
+        </select>
+      </SettingRow>
+
+      {/* Crossfade */}
+      <SettingRow
+        title="Crossfade"
+        description="Smoothly fade between tracks during transitions."
+      >
+        <div className="flex items-center gap-3 w-48">
+          <input
+            type="range"
+            min={0}
+            max={12}
+            step={1}
+            value={crossfadeSec}
+            onChange={(e) => setCrossfadeSec(parseInt(e.target.value, 10))}
+            aria-label="Crossfade duration"
+            className="glass-range flex-1"
+          />
+          <span className="w-10 text-right font-mono text-xs font-semibold text-white">
+            {crossfadeSec === 0 ? 'Off' : `${crossfadeSec}s`}
+          </span>
+        </div>
+      </SettingRow>
+
+      {/* DJ Automix */}
+      <SettingRow
+        title="DJ Automix"
+        description="Smooth equal-power crossfade and gentle EQ transition curve between tracks."
+      >
+        <ToggleSwitch
+          checked={automixEnabled}
+          onChange={setAutomixEnabled}
+          ariaLabel="DJ Automix"
+        />
+      </SettingRow>
+
+      {/* Repeat */}
+      <SettingRow title="Repeat" description="Control queue and single-track looping.">
+        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+          {(
+            [
+              { id: 'off', label: 'Off' },
+              { id: 'all', label: 'All' },
+              { id: 'one', label: 'One' },
+            ] as { id: RepeatMode; label: string }[]
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => setRepeatMode(m.id)}
+              className={`rounded-full px-3 py-1 transition-all ${
+                repeatMode === m.id
+                  ? 'bg-white text-black shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      {/* Shuffle */}
+      <SettingRow title="Shuffle" description="Play upcoming tracks in random order.">
+        <ToggleSwitch checked={shuffle} onChange={toggleShuffle} ariaLabel="Shuffle" />
+      </SettingRow>
+
+      {/* Auto-advance */}
+      <SettingRow
+        title="Auto-advance"
+        description="Automatically move to the next track when the current song ends."
+      >
+        <ToggleSwitch
+          checked={autoAdvance}
+          onChange={setAutoAdvance}
+          ariaLabel="Auto-advance"
+        />
+      </SettingRow>
+
+      {/* Fall asleep gently + Sleep Timer */}
+      <SettingRow
+        title="Fall asleep gently"
+        description="Fade audio out smoothly over the final seconds of the sleep timer."
+      >
+        <ToggleSwitch
+          checked={fallAsleepGently}
+          onChange={setFallAsleepGently}
+          ariaLabel="Fall asleep gently"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Sleep timer"
+        description={
+          sleepTimerMode === 'end_of_track'
+            ? 'Active: pauses at end of current track.'
+            : sleepTimerMode === 'duration'
+              ? 'Active: countdown running.'
+              : 'Automatically pause playback after a set duration.'
+        }
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSleepTimer(null)}
+            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+              sleepTimerMode === 'off'
+                ? 'bg-white text-black'
+                : 'glass-pill text-white/75 hover:text-white'
+            }`}
+          >
+            Off
+          </button>
+          {[15, 30, 60].map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setSleepTimer(m)}
+              className="glass-pill rounded-full px-2.5 py-1 text-xs font-semibold text-white/80 hover:text-white"
+            >
+              {m === 60 ? '1h' : `${m}m`}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={setSleepTimerEndOfTrack}
+            className={`rounded-full px-2.5 py-1 text-xs font-semibold inline-flex items-center gap-1 ${
+              sleepTimerMode === 'end_of_track'
+                ? 'bg-[var(--aether-accent)] text-[#0d0b14]'
+                : 'glass-pill text-white/80 hover:text-white'
+            }`}
+          >
+            <Moon className="h-3 w-3" />
+            End of track
+          </button>
+        </div>
+      </SettingRow>
+    </section>
+  );
+};
+
+const PlaybackVibesCard: React.FC = () => {
+  const vibePreset = usePlayerStore((s) => s.vibePreset);
+  const playbackRate = usePlayerStore((s) => s.playbackRate);
+  const preservesPitch = usePlayerStore((s) => s.preservesPitch);
+  const applyMusicVibe = usePlayerStore((s) => s.applyMusicVibe);
+  const setPlaybackRate = usePlayerStore((s) => s.setPlaybackRate);
+  const setPreservesPitch = usePlayerStore((s) => s.setPreservesPitch);
+  const resetPlaybackSpeed = usePlayerStore((s) => s.resetPlaybackSpeed);
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Gauge className="h-4 w-4 text-pink-300" />
+          <div>
+            <h3 className="text-sm font-bold text-white">Speed &amp; Music Vibes</h3>
+            <p className="text-xs text-white/55">
+              Coordinate speed, tape pitch shift, and DSP atmosphere in one click.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-0.5 font-mono text-xs font-bold text-white">
+            {playbackRate.toFixed(2)}x
+          </span>
+          <button
+            type="button"
+            onClick={resetPlaybackSpeed}
+            className="glass-pill flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold text-white/80 hover:text-white"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Reset
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+        {MUSIC_VIBE_PRESETS.map((preset) => {
+          const active = vibePreset === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => applyMusicVibe(preset.id)}
+              className={`rounded-2xl border p-3 text-left transition-all ${
+                active
+                  ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15 shadow'
+                  : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xs font-bold text-white truncate">
+                  {preset.label}
+                </span>
+                <span className="font-mono text-[10px] font-semibold text-white/60">
+                  {preset.rate.toFixed(2)}x
+                </span>
+              </div>
+              <div className="mt-1 text-[10.5px] text-white/50 line-clamp-1">
+                {preset.subtitle}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[0.07]">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs font-semibold text-white/80">Fine speed</span>
+          <input
+            type="range"
+            min={0.5}
+            max={2.0}
+            step={0.01}
+            value={playbackRate}
+            onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
+            aria-label="Fine playback speed"
+            className="glass-range flex-1"
+          />
+          <span className="w-11 text-right font-mono text-xs text-white/75">
+            {playbackRate.toFixed(2)}x
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold text-white">Preserve pitch</div>
+            <div className="text-[11px] text-white/50">
+              {preservesPitch ? 'Natural vocal pitch' : 'Analog tape pitch shift'}
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={preservesPitch}
+            onChange={setPreservesPitch}
+            ariaLabel="Preserve pitch"
+          />
+        </div>
+      </div>
+    </section>
+  );
+};
+
+/* =========================================================
+   3. EQUALIZER TAB PANEL
+   ========================================================= */
+
+const EqualizerInlineCard: React.FC = () => (
+  <section className="glass-panel rounded-3xl p-6">
+    <EqualizerPanel />
+  </section>
+);
+
+/* =========================================================
+   4. LYRICS TAB PANELS
+   ========================================================= */
+
+const LyricsFontsCard: React.FC = () => {
+  const lyricsSettings = usePlayerStore((s) => s.lyricsSettings);
+  const updateLyricsSettings = usePlayerStore((s) => s.updateLyricsSettings);
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <div>
+        <h3 className="text-sm font-bold text-white">Lyrics Font</h3>
+        <p className="text-xs text-white/55 mt-0.5">
+          Choose from 16 expressive typefaces for Spicy Lyrics and Cinema mode.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        {LYRIC_FONTS.map((f) => {
+          const active = lyricsSettings.fontFamily === f.id;
+          return (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => updateLyricsSettings({ fontFamily: f.id })}
+              className={`group relative flex flex-col items-center justify-center gap-1.5 rounded-2xl border p-3.5 text-center transition-all ${
+                active
+                  ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15 shadow'
+                  : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
+              }`}
+            >
+              {active && (
+                <span className="absolute right-2 top-2 text-[var(--aether-accent)]">
+                  <Check className="h-3.5 w-3.5" />
+                </span>
+              )}
+              <span
+                className="text-2xl font-bold leading-none text-white"
+                style={{ fontFamily: f.cssFamily }}
+              >
+                Aa
+              </span>
+              <span className="text-[11px] font-medium text-white/75 truncate max-w-full">
+                {f.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+};
+
+const LyricsStyleAndTimingCard: React.FC = () => {
+  const lyricsSettings = usePlayerStore((s) => s.lyricsSettings);
+  const lyrics = usePlayerStore((s) => s.lyrics);
+  const updateLyricsSettings = usePlayerStore((s) => s.updateLyricsSettings);
+  const adjustLyricsOffset = usePlayerStore((s) => s.adjustLyricsOffset);
+  const resetLyricsOffset = usePlayerStore((s) => s.resetLyricsOffset);
+
+  const offsetMs = lyrics?.offset_ms ?? 0;
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
+        Lyrics Display &amp; Sync
+      </h3>
+
+      <SettingRow
+        title="Text size"
+        description="Scale lyrics font size across the side panel and Cinema mode."
+        borderTop={false}
+      >
+        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+          {(
+            [
+              { id: 'small', label: 'Small' },
+              { id: 'normal', label: 'Normal' },
+              { id: 'large', label: 'Large' },
+            ] as { id: LyricsTextSize; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => updateLyricsSettings({ textSize: opt.id })}
+              className={`rounded-full px-3 py-1 transition-all ${
+                lyricsSettings.textSize === opt.id
+                  ? 'bg-white text-black shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Highlight"
+        description="Choose how active lyrics animate in sync with the vocal."
+      >
+        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+          {(
+            [
+              { id: 'word', label: 'By word' },
+              { id: 'line', label: 'By line' },
+              { id: 'fill', label: 'Fill' },
+            ] as { id: LyricsHighlightMode; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => updateLyricsSettings({ highlightMode: opt.id })}
+              className={`rounded-full px-3 py-1 transition-all ${
+                lyricsSettings.highlightMode === opt.id
+                  ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Furigana above kanji"
+        description="Render ruby reading annotations above Japanese kanji when provided."
+      >
+        <ToggleSwitch
+          checked={lyricsSettings.furigana}
+          onChange={(v) => updateLyricsSettings({ furigana: v })}
+          ariaLabel="Furigana above kanji"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Japanese, Korean and Chinese in Latin letters"
+        description="Display romanized pronunciation beneath CJK lyric lines."
+      >
+        <ToggleSwitch
+          checked={lyricsSettings.romanizeCjk}
+          onChange={(v) => updateLyricsSettings({ romanizeCjk: v })}
+          ariaLabel="Japanese, Korean and Chinese in Latin letters"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Timing adjustment"
+        description={
+          lyrics
+            ? 'Nudge synced lyrics earlier or later for the current track.'
+            : 'Play a track with lyrics to adjust per-track sync timing.'
+        }
+      >
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={!lyrics}
+            onClick={() => void adjustLyricsOffset(-100)}
+            className="glass-pill flex h-8 w-8 items-center justify-center rounded-full text-white/80 hover:text-white disabled:opacity-40"
+            aria-label="Delay lyrics by 100ms"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <span className="min-w-[74px] rounded-xl border border-white/10 bg-black/30 px-2.5 py-1 text-center font-mono text-xs font-bold text-white">
+            {offsetMs >= 0 ? `+${offsetMs} ms` : `${offsetMs} ms`}
+          </span>
+          <button
+            type="button"
+            disabled={!lyrics}
+            onClick={() => void adjustLyricsOffset(100)}
+            className="glass-pill flex h-8 w-8 items-center justify-center rounded-full text-white/80 hover:text-white disabled:opacity-40"
+            aria-label="Advance lyrics by 100ms"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={!lyrics || offsetMs === 0}
+            onClick={() => void resetLyricsOffset()}
+            className="glass-pill rounded-full px-2.5 py-1 text-xs font-semibold text-white/75 hover:text-white disabled:opacity-35"
+          >
+            Reset
+          </button>
+        </div>
+      </SettingRow>
+    </section>
+  );
+};
+
+/* =========================================================
+   5. APPEARANCE TAB PANELS
+   ========================================================= */
+
+const AppearanceThemesAndGlassCard: React.FC = () => {
+  const glassPrefs = usePlayerStore((s) => s.glassPrefs);
+  const appearanceSettings = usePlayerStore((s) => s.appearanceSettings);
+  const setActiveView = usePlayerStore((s) => s.setActiveView);
+  const updateAppearanceSettings = usePlayerStore((s) => s.updateAppearanceSettings);
+  const updateGlassPrefs = usePlayerStore((s) => s.updateGlassPrefs);
+  const resetGlassPrefs = usePlayerStore((s) => s.resetGlassPrefs);
+  const applyGlassPreset = usePlayerStore((s) => s.applyGlassPreset);
+  const showToast = usePlayerStore((s) => s.showToast);
+
+  const activeGlassPreset = detectActiveGlassPreset(glassPrefs);
+  const allColorThemes = [...OVERGLOW_THEMES, ...(glassPrefs.customColorThemes ?? [])];
+  const activeColorTheme =
+    allColorThemes.find((t) => t.id === glassPrefs.themeId) ?? OVERGLOW_THEMES[0];
+  const activeCustomWindowTheme = (glassPrefs.customThemes ?? []).find(
+    (t) => t.id === glassPrefs.windowStyle
+  );
+  const activeWindowLabel =
+    activeCustomWindowTheme?.name ??
+    (glassPrefs.windowStyle === 'spotify'
+      ? 'Spotify'
+      : glassPrefs.windowStyle === 'obsidian-cyan'
+        ? 'Obsidian Cyan'
+        : 'Liquid Glass');
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-bold text-white">Themes &amp; Liquid Glass</h3>
+          <p className="text-xs text-white/55">
+            Active: <span className="font-semibold text-white/85">{activeWindowLabel}</span> ·{' '}
+            <span className="font-semibold text-white/85">{activeColorTheme.name}</span>
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveView('themes')}
+            className="accent-glow-btn inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
+          >
+            <Palette className="h-3.5 w-3.5" />
+            Themes
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              resetGlassPrefs();
+              showToast('Reset glass optics to default', 'info');
+            }}
+            className="glass-pill inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold text-white/75 hover:text-white"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Reset
+          </button>
+        </div>
+      </div>
+
+      <SettingRow
+        title="Library as covers only"
+        description="Collapse the left library sidebar into compact cover tiles."
+      >
+        <ToggleSwitch
+          checked={appearanceSettings.libraryCoversOnly}
+          onChange={(v) => updateAppearanceSettings({ libraryCoversOnly: v })}
+          ariaLabel="Library as covers only"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Background of the window"
+        description="Use blurred album art from the music or pure colors from the theme."
+      >
+        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+          {(
+            [
+              { id: 'music', label: 'From the music' },
+              { id: 'theme', label: 'From the theme' },
+            ] as const
+          ).map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              onClick={() => updateGlassPrefs({ backgroundMode: mode.id })}
+              className={`rounded-full px-3 py-1 transition-all ${
+                glassPrefs.backgroundMode === mode.id
+                  ? 'bg-white text-black shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {mode.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Glass"
+        description="Switch between Clear, Default, and Tinted liquid glass presets."
+      >
+        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+          {GLASS_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => applyGlassPreset(preset.id as GlassPresetId)}
+              className={`rounded-full px-3 py-1 transition-all ${
+                activeGlassPreset === preset.id
+                  ? 'bg-white text-black shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {preset.name}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      <div className="space-y-3 pt-2 border-t border-white/[0.07]">
+        <div className="flex items-center justify-between gap-4">
+          <span className="w-36 shrink-0 text-xs font-medium text-white/85">
+            Transparency
+          </span>
+          <input
+            type="range"
+            min={20}
+            max={95}
+            value={glassPrefs.glassAlpha}
+            onChange={(e) => updateGlassPrefs({ glassAlpha: Number(e.target.value) })}
+            aria-label="Transparency"
+            className="glass-range flex-1"
+          />
+          <span className="w-12 text-right font-mono text-xs text-white/65">
+            {glassPrefs.glassAlpha}%
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <span className="w-36 shrink-0 text-xs font-medium text-white/85">Blur</span>
+          <input
+            type="range"
+            min={0}
+            max={40}
+            value={glassPrefs.glassBlur}
+            onChange={(e) => updateGlassPrefs({ glassBlur: Number(e.target.value) })}
+            aria-label="Blur"
+            className="glass-range flex-1"
+          />
+          <span className="w-12 text-right font-mono text-xs text-white/65">
+            {glassPrefs.glassBlur}px
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <span className="w-36 shrink-0 text-xs font-medium text-white/85">
+            Refraction
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={200}
+            value={glassPrefs.refraction}
+            onChange={(e) => updateGlassPrefs({ refraction: Number(e.target.value) })}
+            aria-label="Refraction"
+            className="glass-range flex-1"
+          />
+          <span className="w-12 text-right font-mono text-xs text-white/65">
+            {(glassPrefs.refraction / 100).toFixed(2)}x
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <span className="w-36 shrink-0 text-xs font-medium text-white/85">
+            Edge highlights
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={30}
+            value={glassPrefs.edgeHighlight}
+            onChange={(e) => updateGlassPrefs({ edgeHighlight: Number(e.target.value) })}
+            aria-label="Edge highlights"
+            className="glass-range flex-1"
+          />
+          <span className="w-12 text-right font-mono text-xs text-white/65">
+            {glassPrefs.edgeHighlight}%
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <span className="w-36 shrink-0 text-xs font-medium text-white/85">
+            Rounded corners
+          </span>
+          <input
+            type="range"
+            min={8}
+            max={32}
+            value={glassPrefs.cornerRadius}
+            onChange={(e) => updateGlassPrefs({ cornerRadius: Number(e.target.value) })}
+            aria-label="Rounded corners"
+            className="glass-range flex-1"
+          />
+          <span className="w-12 text-right font-mono text-xs text-white/65">
+            {glassPrefs.cornerRadius}px
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+};
+
+const AppearanceFontsCard: React.FC = () => {
+  const appearanceSettings = usePlayerStore((s) => s.appearanceSettings);
+  const updateAppearanceSettings = usePlayerStore((s) => s.updateAppearanceSettings);
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <div>
+        <h3 className="text-sm font-bold text-white">App Font</h3>
+        <p className="text-xs text-white/55 mt-0.5">
+          Applies live across navigation, track lists, and modals.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+        {APP_FONTS.map((f) => {
+          const active = appearanceSettings.appFont === f.id;
+          return (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => updateAppearanceSettings({ appFont: f.id })}
+              className={`relative flex flex-col items-center justify-center gap-1.5 rounded-2xl border p-3 text-center transition-all ${
+                active
+                  ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15 shadow'
+                  : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
+              }`}
+            >
+              {active && (
+                <span className="absolute right-2 top-2 text-[var(--aether-accent)]">
+                  <Check className="h-3.5 w-3.5" />
+                </span>
+              )}
+              <span
+                className="text-2xl font-bold leading-none text-white"
+                style={{ fontFamily: f.cssFamily }}
+              >
+                Aa
+              </span>
+              <span className="text-[11px] font-medium text-white/75 truncate max-w-full">
+                {f.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+};
+
+const ZOOM_PRESET_CARDS: {
+  id: ZoomPresetId;
+  label: string;
+  percent: number;
+  bars: number;
+}[] = [
+  { id: 'dense', label: 'Dense', percent: 90, bars: 4 },
+  { id: 'default', label: 'Default', percent: 100, bars: 3 },
+  { id: 'spacious', label: 'Spacious', percent: 115, bars: 2 },
+];
+
+const ZOOM_DOTS = [70, 80, 90, 100, 110, 120, 130];
+
+const AppearanceZoomAndArtworkCard: React.FC = () => {
+  const appearanceSettings = usePlayerStore((s) => s.appearanceSettings);
+  const setZoomPercent = usePlayerStore((s) => s.setZoomPercent);
+  const updateAppearanceSettings = usePlayerStore((s) => s.updateAppearanceSettings);
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-5">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-white">Zoom level</h3>
+            <p className="text-xs text-white/55">
+              Adjust interface density or use Ctrl+= / Ctrl+- / Ctrl+0.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-0.5 font-mono text-xs font-bold text-white">
+              {appearanceSettings.zoomPercent}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setZoomPercent(100, 'default')}
+              className="glass-pill rounded-full px-3 py-1 text-xs font-semibold text-white/75 hover:text-white"
+            >
+              Reset
+            </button>
+          </div>
+        </div>
+
+        {/* Visual Layout Preview Cards */}
+        <div className="grid grid-cols-3 gap-3">
+          {ZOOM_PRESET_CARDS.map((card) => {
+            const active =
+              appearanceSettings.zoomPreset === card.id ||
+              appearanceSettings.zoomPercent === card.percent;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => setZoomPercent(card.percent, card.id)}
+                className={`rounded-2xl border p-3 text-left transition-all ${
+                  active
+                    ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15 shadow'
+                    : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
+                }`}
+              >
+                {/* Mini wireframe layout preview */}
+                <div className="mb-2.5 flex h-12 flex-col justify-center gap-1 rounded-xl border border-white/10 bg-black/30 p-2">
+                  {Array.from({ length: card.bars }).map((_, i) => (
+                    <div key={i} className="flex items-center gap-1.5">
+                      <div className="h-2 w-2 rounded-sm bg-white/30 shrink-0" />
+                      <div
+                        className="h-1.5 rounded-full bg-white/25"
+                        style={{ width: `${78 - i * 14}%` }}
+                      />
+                    </div>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">{card.label}</span>
+                  <span className="font-mono text-[11px] text-white/60">
+                    {card.percent}%
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Discrete Zoom Dots (70% - 130%) */}
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-white/[0.025] px-4 py-2.5">
+          {ZOOM_DOTS.map((pct) => {
+            const active = appearanceSettings.zoomPercent === pct;
+            return (
+              <button
+                key={pct}
+                type="button"
+                onClick={() => setZoomPercent(pct)}
+                className="group flex flex-col items-center gap-1 py-0.5"
+                aria-label={`Set zoom to ${pct}%`}
+              >
+                <span
+                  className={`h-3 w-3 rounded-full border transition-all ${
+                    active
+                      ? 'scale-125 border-white bg-[var(--aether-accent)] shadow'
+                      : 'border-white/30 bg-white/15 group-hover:bg-white/40'
+                  }`}
+                />
+                <span
+                  className={`font-mono text-[10px] ${
+                    active ? 'font-bold text-white' : 'text-white/45 group-hover:text-white/80'
+                  }`}
+                >
+                  {pct}%
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <SettingRow
+        title="Blurred artwork"
+        description="Render a soft blurred ambient cover wash behind the Liquid Glass shell."
+      >
+        <ToggleSwitch
+          checked={appearanceSettings.blurredArtwork}
+          onChange={(v) => updateAppearanceSettings({ blurredArtwork: v })}
+          ariaLabel="Blurred artwork"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Artwork quality"
+        description="Choose resolution for album covers and hero artwork."
+      >
+        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+          {(
+            [
+              { id: 'low', label: 'Low' },
+              { id: 'default', label: 'Default' },
+              { id: 'highest', label: 'Highest' },
+            ] as { id: ArtworkQuality; label: string }[]
+          ).map((q) => (
+            <button
+              key={q.id}
+              type="button"
+              onClick={() => updateAppearanceSettings({ artworkQuality: q.id })}
+              className={`rounded-full px-3 py-1 transition-all ${
+                appearanceSettings.artworkQuality === q.id
+                  ? 'bg-white text-black shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {q.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+    </section>
+  );
+};
+
+/* =========================================================
+   6. PERFORMANCE TAB PANEL
+   ========================================================= */
+
+const PerformancePanelCard: React.FC = () => {
+  const performanceSettings = usePlayerStore((s) => s.performanceSettings);
+  const glassPrefs = usePlayerStore((s) => s.glassPrefs);
+  const updatePerformanceSettings = usePlayerStore((s) => s.updatePerformanceSettings);
+  const updateGlassPrefs = usePlayerStore((s) => s.updateGlassPrefs);
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
+        Rendering &amp; Battery Optimization
+      </h3>
+
+      <SettingRow
+        title="Frame rate limit"
+        description="Cap animated background scenes and spectrum visualizer refresh rate."
+        borderTop={false}
+      >
+        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+          {(
+            [
+              { id: '60', label: '60 fps' },
+              { id: '90', label: '90 fps' },
+              { id: 'adaptive', label: 'Adaptive' },
+            ] as { id: FrameRateLimit; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => updatePerformanceSettings({ frameRateLimit: opt.id })}
+              className={`rounded-full px-3 py-1 transition-all ${
+                performanceSettings.frameRateLimit === opt.id
+                  ? 'bg-white text-black shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Automatic performance"
+        description="Automatically balance scene detail when the window is unfocused or busy."
+      >
+        <ToggleSwitch
+          checked={performanceSettings.autoPerformance}
+          onChange={(v) => updatePerformanceSettings({ autoPerformance: v })}
+          ariaLabel="Automatic performance"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Energy saver, 30 fps"
+        description="Throttle ambient visuals to 30 fps to minimize GPU and battery drain."
+      >
+        <ToggleSwitch
+          checked={performanceSettings.energySaver}
+          onChange={(v) => updatePerformanceSettings({ energySaver: v })}
+          ariaLabel="Energy saver, 30 fps"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Reduce motion"
+        description="Disable hero wave, halo breathing, and UI transition animations."
+      >
+        <ToggleSwitch
+          checked={glassPrefs.reduceMotion}
+          onChange={(v) => updateGlassPrefs({ reduceMotion: v })}
+          ariaLabel="Reduce motion"
+        />
+      </SettingRow>
+    </section>
+  );
+};
+
+/* =========================================================
+   7. DOWNLOADS & STORAGE TAB PANELS
+   ========================================================= */
+
+const StorageQualityAndCacheCard: React.FC = () => {
+  const storageSettings = usePlayerStore((s) => s.storageSettings);
+  const updateStorageSettings = usePlayerStore((s) => s.updateStorageSettings);
+  const clearAppCache = usePlayerStore((s) => s.clearAppCache);
+  const audioCacheInfo = usePlayerStore((s) => s.audioCacheInfo);
+  const refreshAudioCacheInfo = usePlayerStore((s) => s.refreshAudioCacheInfo);
+
+  useEffect(() => {
+    void refreshAudioCacheInfo();
+  }, [refreshAudioCacheInfo]);
+
+  const usedMb = audioCacheInfo ? audioCacheInfo.used_bytes / (1024 * 1024) : 0;
+  const maxMb = audioCacheInfo
+    ? Math.max(1, audioCacheInfo.max_bytes / (1024 * 1024))
+    : storageSettings.cacheLimitMb;
+  const fillPct = Math.min(100, Math.round((usedMb / maxMb) * 100));
+
+  const cacheOptions: { value: CacheLimitMb; label: string }[] = [
+    { value: 128, label: '128 MB' },
+    { value: 256, label: '256 MB' },
+    { value: 512, label: '512 MB' },
+    { value: 1024, label: '1 GB' },
+    { value: 2048, label: '2 GB' },
+  ];
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
+        Streaming &amp; Cache
+      </h3>
+
+      <SettingRow
+        title="Streaming / Download quality"
+        description="Preferred audio bitrate tier when resolving streams."
+        borderTop={false}
+      >
+        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+          {(
+            [
+              { id: 'low', label: 'Low' },
+              { id: 'normal', label: 'Normal' },
+              { id: 'high', label: 'High' },
+              { id: 'highest', label: 'Highest' },
+            ] as { id: StreamQuality; label: string }[]
+          ).map((q) => (
+            <button
+              key={q.id}
+              type="button"
+              onClick={() => updateStorageSettings({ quality: q.id })}
+              className={`rounded-full px-3 py-1 transition-all ${
+                storageSettings.quality === q.id
+                  ? 'bg-white text-black shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {q.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Offline audio cache usage"
+        description={
+          audioCacheInfo?.cache_dir
+            ? `Cached streams stored in ${audioCacheInfo.cache_dir}`
+            : 'Tracks you play are cached locally on disk for instant replay and offline downloads.'
+        }
+      >
+        <div className="flex flex-col items-end gap-1.5 min-w-[200px]">
+          <div className="flex items-center gap-2 text-xs font-semibold text-white">
+            <span className="font-mono">
+              {usedMb.toFixed(1)} MB / {Math.round(maxMb)} MB
+            </span>
+            <span className="text-white/45">·</span>
+            <span className="text-white/70">
+              {audioCacheInfo?.file_count ?? 0}{' '}
+              {(audioCacheInfo?.file_count ?? 0) === 1 ? 'file' : 'files'}
+            </span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+            <div
+              className="h-full rounded-full bg-[var(--aether-accent)] transition-all"
+              style={{ width: `${fillPct}%` }}
+            />
+          </div>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Cache limit after restart"
+        description="Maximum offline audio & metadata cache budget retained across sessions."
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          {cacheOptions.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => updateStorageSettings({ cacheLimitMb: opt.value })}
+              className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-all ${
+                storageSettings.cacheLimitMb === opt.value
+                  ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow'
+                  : 'glass-pill text-white/75 hover:text-white'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Clear cache"
+        description="Purge cached artwork colors, search history, and browser storage caches."
+      >
+        <button
+          type="button"
+          onClick={() => void clearAppCache()}
+          className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 hover:text-rose-200"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          Clear cache
+        </button>
+      </SettingRow>
+    </section>
+  );
+};
+
+const StorageLocalFoldersCard: React.FC = () => {
+  const localFolders = usePlayerStore((s) => s.localFolders);
+  const localTracks = usePlayerStore((s) => s.localTracks);
+  const localFilesLoading = usePlayerStore((s) => s.localFilesLoading);
+  const addLocalFolder = usePlayerStore((s) => s.addLocalFolder);
+  const removeLocalFolder = usePlayerStore((s) => s.removeLocalFolder);
+  const refreshLocalFiles = usePlayerStore((s) => s.refreshLocalFiles);
+
+  const [folderPathInput, setFolderPathInput] = useState('');
+
+  const handleAddLocalFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = folderPathInput.trim();
+    if (!trimmed) return;
+    await addLocalFolder(trimmed);
+    setFolderPathInput('');
+  };
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-bold text-white">Local Music Folders</h3>
+          <p className="text-xs text-white/55">
+            {localFolders.length}{' '}
+            {localFolders.length === 1 ? 'folder' : 'folders'} configured ·{' '}
+            {localTracks.length} {localTracks.length === 1 ? 'track' : 'tracks'} indexed
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={localFilesLoading}
+          onClick={() => void refreshLocalFiles()}
+          className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white/90 hover:text-white disabled:opacity-50"
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 text-[var(--aether-secondary)] ${
+              localFilesLoading ? 'animate-spin' : ''
+            }`}
+          />
+          {localFilesLoading ? 'Scanning…' : 'Rescan Now'}
+        </button>
+      </div>
+
+      <form
+        onSubmit={(e) => void handleAddLocalFolder(e)}
+        className="flex flex-col sm:flex-row gap-2.5"
+      >
+        <div className="relative flex-1">
+          <FolderOpen className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-white/45" />
+          <input
+            type="text"
+            value={folderPathInput}
+            onChange={(e) => setFolderPathInput(e.target.value)}
+            placeholder="Enter folder path (e.g. C:\Users\You\Music)…"
+            className="glass-input w-full rounded-xl py-2.5 pl-10 pr-3 text-xs text-white placeholder:text-white/40"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={!folderPathInput.trim()}
+          className="accent-glow-btn flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold text-white disabled:opacity-45 shrink-0"
+        >
+          <FolderPlus className="h-3.5 w-3.5" />
+          Add Folder
+        </button>
+      </form>
+
+      {localFolders.length === 0 ? (
+        <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] px-4 py-7 text-center text-xs text-white/50">
+          No local folders added yet. Add a folder path above to scan MP3, FLAC, M4A,
+          AAC, OGG, and WAV files.
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {localFolders.map((folder) => (
+            <div
+              key={folder}
+              className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.04] px-4 py-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FolderOpen className="h-4 w-4 shrink-0 text-emerald-400" />
+                <span
+                  className="truncate text-xs font-medium text-white/85"
+                  title={folder}
+                >
+                  {folder}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void removeLocalFolder(folder)}
+                className="glass-pill flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/20"
+              >
+                <Trash2 className="h-3 w-3" />
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+};
+
+/* =========================================================
+   8. CONNECTIONS TAB PANELS
+   ========================================================= */
+
+const ConnectionsAccountsCard: React.FC = () => {
+  const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
+  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
+  const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
+  const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
+
+  const loginSpotify = usePlayerStore((s) => s.loginSpotify);
+  const disconnectSpotify = usePlayerStore((s) => s.disconnectSpotify);
+  const loginYtm = usePlayerStore((s) => s.loginYtm);
+  const disconnectYtm = usePlayerStore((s) => s.disconnectYtm);
+  const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
+  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
+  const openExtensionFolder = usePlayerStore((s) => s.openExtensionFolder);
+  const showToast = usePlayerStore((s) => s.showToast);
+
+  const handleGoogleSystemBrowserLogin = async () => {
+    try {
+      await api.openGoogleSystemBrowserLogin();
+      showToast('Opened Google sign-in in your system browser', 'info');
+    } catch (err) {
+      showToast(
+        `Could not open system browser: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  };
+
+  const spAvatar = getThumbnailUrl(spotifyStatus?.avatar_url, proxyPort, 'card');
+
+  return (
+    <div className="space-y-4">
+      {/* Spotify Account */}
+      <section className="glass-panel rounded-3xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            {spAvatar ? (
+              <img
+                src={spAvatar}
+                alt=""
+                className="h-11 w-11 rounded-full object-cover border border-white/15"
+              />
+            ) : (
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400 border border-emerald-400/25">
+                <User className="h-5 w-5" />
+              </div>
+            )}
+            <div>
+              <h3 className="text-base font-bold text-white">Spotify Account</h3>
+              <p className="text-xs text-white/55">
+                {spotifyStatus?.connected
+                  ? `Signed in as ${spotifyStatus.display_name || 'Spotify User'} — 2-way library & home sync active.`
+                  : 'Sign in directly inside Aether to sync playlists, Liked Songs, and Home feed.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {spotifyStatus?.connected ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isSyncingAccounts}
+                  onClick={() => void syncAllAccounts()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isSyncingAccounts ? 'animate-spin' : ''}`}
+                  />
+                  {isSyncingAccounts ? 'Syncing...' : 'Sync Now'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void disconnectSpotify()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void loginSpotify()}
+                className="flex items-center gap-2 rounded-full bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400 transition-colors"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Sign in with Spotify
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* YouTube / Google Account */}
+      <section className="glass-panel rounded-3xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-400/25">
+              <Play className="h-5 w-5 fill-current" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-white">YouTube / Google Account</h3>
+              <p className="text-xs text-white/55">
+                Sign in with Google to unlock reliable streaming &amp; sync YouTube Music library.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {ytmStatus?.connected ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-3 py-1 text-xs font-semibold text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {ytmStatus.account_name || 'Connected'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void disconnectYtm()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:text-rose-200"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSystemBrowserLogin()}
+                  className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-bold text-black hover:bg-white/90 transition-colors"
+                >
+                  <Chrome className="h-3.5 w-3.5" />
+                  Sign in with Google (System Browser)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loginYtm()}
+                  className="flex items-center gap-2 rounded-full bg-rose-500 px-4 py-2 text-xs font-bold text-white hover:bg-rose-400 transition-colors"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Sign in with YouTube
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Browser Extension Connect */}
+      <section className="glass-panel rounded-3xl p-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
+            <Chrome className="h-5 w-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-white">Browser Extension Sync</h3>
+            <p className="text-xs text-white/55">
+              Connect Chrome/Edge cookies or open the Aether companion extension folder.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openBrowserConnectModal}
+            className="glass-pill rounded-full px-3.5 py-1.5 text-xs font-semibold text-white hover:text-white"
+          >
+            Browser Connect
+          </button>
+          <button
+            type="button"
+            onClick={() => void openExtensionFolder()}
+            className="glass-pill rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/75 hover:text-white"
+          >
+            Extension Folder
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+};
+
+const ConnectionsDiscordAndProxyCard: React.FC = () => {
+  const discordRpcEnabled = usePlayerStore((s) => s.discordRpcEnabled);
+  const connectionsSettings = usePlayerStore((s) => s.connectionsSettings);
+  const setDiscordRpcEnabled = usePlayerStore((s) => s.setDiscordRpcEnabled);
+  const updateConnectionsSettings = usePlayerStore((s) => s.updateConnectionsSettings);
+  const showToast = usePlayerStore((s) => s.showToast);
+  const [proxyUrlDraft, setProxyUrlDraft] = useState(connectionsSettings.proxyUrl ?? '');
+
+  useEffect(() => {
+    setProxyUrlDraft(connectionsSettings.proxyUrl ?? '');
+  }, [connectionsSettings.proxyUrl]);
+
+  const handleApplyProxyUrl = () => {
+    const trimmed = proxyUrlDraft.trim();
+    updateConnectionsSettings({ proxyUrl: trimmed });
+    void api.setProxyConfig(connectionsSettings.proxyType, trimmed);
+    showToast(
+      trimmed ? `Proxy URL saved (${connectionsSettings.proxyType.toUpperCase()})` : 'Proxy URL cleared',
+      'success'
+    );
+  };
+
+  return (
+    <section className="glass-panel rounded-3xl p-6 space-y-4">
+      <div className="flex items-center gap-2">
+        <Activity className="h-4 w-4 text-indigo-400" />
+        <h3 className="text-sm font-bold text-white">Discord Rich Presence &amp; Proxy</h3>
+      </div>
+
+      <SettingRow
+        title="Share listening activity"
+        description="Display your currently playing track and timestamps on Discord."
+        borderTop={false}
+      >
+        <ToggleSwitch
+          checked={discordRpcEnabled}
+          onChange={setDiscordRpcEnabled}
+          ariaLabel="Share listening activity"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Show in Discord as"
+        description="Choose the application label displayed in your Discord activity status."
+      >
+        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+          {(
+            [
+              { id: 'aether', label: 'Aether' },
+              { id: 'spotify', label: 'Spotify' },
+            ] as { id: DiscordShowAs; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => updateConnectionsSettings({ discordShowAs: opt.id })}
+              className={`rounded-full px-3.5 py-1 transition-all ${
+                connectionsSettings.discordShowAs === opt.id
+                  ? 'bg-indigo-500 text-white shadow'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Proxy type"
+        description="Network routing mode for stream resolution and artwork requests."
+      >
+        <select
+          value={connectionsSettings.proxyType}
+          onChange={(e) => {
+            const proxyType = e.target.value as ProxyType;
+            updateConnectionsSettings({ proxyType });
+            void api.setProxyConfig(proxyType, proxyUrlDraft.trim());
+            showToast(`Proxy type: ${proxyType.toUpperCase()}`, 'info');
+          }}
+          aria-label="Proxy type"
+          className="glass-input rounded-xl px-3 py-1.5 text-xs font-semibold text-white min-w-[140px]"
+        >
+          <option value="auto" className="bg-[#161422]">Auto</option>
+          <option value="none" className="bg-[#161422]">None</option>
+          <option value="http" className="bg-[#161422]">HTTP</option>
+          <option value="socks5" className="bg-[#161422]">SOCKS5</option>
+        </select>
+      </SettingRow>
+
+      <SettingRow
+        title="Proxy URL"
+        description="Optional HTTP or SOCKS5 proxy address (e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080)."
+      >
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={proxyUrlDraft}
+            onChange={(e) => setProxyUrlDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleApplyProxyUrl();
+            }}
+            placeholder="http://127.0.0.1:7890"
+            aria-label="Proxy URL"
+            className="glass-input w-56 rounded-xl px-3 py-1.5 font-mono text-xs text-white placeholder:text-white/35"
+          />
+          <button
+            type="button"
+            onClick={handleApplyProxyUrl}
+            className="glass-pill rounded-xl px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/15"
+          >
+            Apply
+          </button>
+        </div>
+      </SettingRow>
+    </section>
+  );
+};
+
+/* =========================================================
+   9. KEYBOARD TAB PANEL (23 Click-to-Rebind Rows)
+   ========================================================= */
+
+const KeyboardShortcutsCard: React.FC<{ searchQuery?: string }> = ({
+  searchQuery = '',
+}) => {
+  const keyboardSettings = usePlayerStore((s) => s.keyboardSettings);
+  const updateKeyboardSettings = usePlayerStore((s) => s.updateKeyboardSettings);
+  const setCapturingShortcut = usePlayerStore((s) => s.setCapturingShortcut);
+  const updateKeyboardShortcut = usePlayerStore((s) => s.updateKeyboardShortcut);
+  const resetKeyboardShortcuts = usePlayerStore((s) => s.resetKeyboardShortcuts);
+  const showToast = usePlayerStore((s) => s.showToast);
+
+  const [capturingId, setCapturingId] = useState<ShortcutActionId | null>(null);
+
+  // Ensure global capturing flag is always cleaned up on cancel or unmount
+  useEffect(() => {
+    setCapturingShortcut(capturingId !== null);
+    return () => {
+      setCapturingShortcut(false);
+    };
+  }, [capturingId, setCapturingShortcut]);
+
+  useEffect(() => {
+    if (!capturingId) return;
+
+    const handleCaptureKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.key === 'Escape') {
+        setCapturingId(null);
+        return;
+      }
+
+      if (e.key === 'Backspace') {
+        updateKeyboardShortcut(capturingId, '');
+        setCapturingId(null);
+        showToast('Shortcut cleared', 'info');
+        return;
+      }
+
+      const combo = keyboardEventToCombo(e);
+      if (!combo) {
+        // Ignore standalone modifier presses (Control/Shift/Alt/Meta)
+        return;
+      }
+
+      updateKeyboardShortcut(capturingId, combo);
+      setCapturingId(null);
+      showToast(`Shortcut bound to ${formatShortcutCombo(combo)}`, 'success');
+    };
+
+    window.addEventListener('keydown', handleCaptureKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', handleCaptureKeyDown, { capture: true });
+    };
+  }, [capturingId, updateKeyboardShortcut, showToast]);
+
+  const q = searchQuery.trim().toLowerCase();
+  const visibleDefs = useMemo(() => {
+    if (!q) return DEFAULT_SHORTCUT_DEFS;
+    const filtered = DEFAULT_SHORTCUT_DEFS.filter(
+      (d) =>
+        d.label.toLowerCase().includes(q) ||
+        d.category.toLowerCase().includes(q) ||
+        (keyboardSettings.shortcuts[d.id] || '').toLowerCase().includes(q)
+    );
+    return filtered.length > 0 ? filtered : DEFAULT_SHORTCUT_DEFS;
+  }, [q, keyboardSettings.shortcuts]);
+
+  const categories = ['Playback', 'Navigation', 'Window & Tools'] as const;
+
+  return (
+    <div className="space-y-4">
+      <section className="glass-panel rounded-3xl p-6 space-y-4">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
+          System &amp; Media Key Integration
+        </h3>
+
+        <SettingRow
+          title="Media keys"
+          description="Allow hardware play/pause/next/previous keys via OS media session."
+          borderTop={false}
+        >
+          <ToggleSwitch
+            checked={keyboardSettings.mediaKeysEnabled}
+            onChange={(v) => updateKeyboardSettings({ mediaKeysEnabled: v })}
+            ariaLabel="Media keys"
+          />
+        </SettingRow>
+
+        <SettingRow
+          title="Global OS Hotkeys"
+          description="Control playback from any app using system-wide Win32 hotkeys."
+        >
+          <ToggleSwitch
+            checked={keyboardSettings.globalShortcutsInOtherWindows}
+            onChange={(v) => {
+              updateKeyboardSettings({ globalShortcutsInOtherWindows: v });
+              void api.setGlobalHotkeysEnabled(v);
+              showToast(
+                v ? 'Global OS hotkeys enabled' : 'Global OS hotkeys disabled',
+                'info'
+              );
+            }}
+            ariaLabel="Global OS Hotkeys"
+          />
+        </SettingRow>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+          {[
+            { label: 'Play / Pause', combo: 'Ctrl+Alt+Space' },
+            { label: 'Next Track', combo: 'Ctrl+Alt+Right' },
+            { label: 'Previous Track', combo: 'Ctrl+Alt+Left' },
+          ].map((hk) => (
+            <div
+              key={hk.combo}
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${keyboardSettings.globalShortcutsInOtherWindows
+                ? 'border-white/10 bg-white/[0.04] text-white/90'
+                : 'border-white/[0.06] bg-white/[0.02] text-white/45'
+                }`}
+            >
+              <span className="font-medium">{hk.label}</span>
+              <span className="rounded-md border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[10.5px] font-bold">
+                {hk.combo}
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="glass-panel rounded-3xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-white">
+              Keyboard Shortcuts ({DEFAULT_SHORTCUT_DEFS.length})
+            </h3>
+            <p className="text-xs text-white/55">
+              Click any shortcut to rebind · Backspace clears · Esc cancels
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCapturingId(null);
+              resetKeyboardShortcuts();
+            }}
+            className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/80 hover:text-white"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset all shortcuts
+          </button>
+        </div>
+
+        <div className="space-y-5">
+          {categories.map((cat) => {
+            const rows = visibleDefs.filter((d) => d.category === cat);
+            if (rows.length === 0) return null;
+            return (
+              <div key={cat} className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-white/45 px-1">
+                  {cat}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {rows.map((def) => {
+                    const isCapturing = capturingId === def.id;
+                    const currentCombo = keyboardSettings.shortcuts[def.id] ?? '';
+                    return (
+                      <div
+                        key={def.id}
+                        className={`flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 transition-all ${
+                          isCapturing
+                            ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15'
+                            : 'border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <span className="text-xs font-medium text-white/85 truncate">
+                          {def.label}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCapturingId((prev) => (prev === def.id ? null : def.id))
+                          }
+                          className={`shrink-0 rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold transition-all ${
+                            isCapturing
+                              ? 'bg-[var(--aether-accent)] text-[#0d0b14] animate-pulse'
+                              : currentCombo
+                                ? 'border border-white/15 bg-white/10 text-white hover:bg-white/20'
+                                : 'border border-dashed border-white/20 bg-transparent text-white/45 hover:text-white/75'
+                          }`}
+                        >
+                          {isCapturing
+                            ? 'Press keys…'
+                            : formatShortcutCombo(currentCombo)}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+};
+
+/* =========================================================
+   10. ABOUT TAB PANEL
+   ========================================================= */
+
+const AboutPanelCard: React.FC = () => {
+  const appInfo = usePlayerStore((s) => s.appInfo);
+  const glassPrefs = usePlayerStore((s) => s.glassPrefs);
+  const appearanceSettings = usePlayerStore((s) => s.appearanceSettings);
+  const performanceSettings = usePlayerStore((s) => s.performanceSettings);
+  const storageSettings = usePlayerStore((s) => s.storageSettings);
+  const audioFx = usePlayerStore((s) => s.audioFx);
+  const eqEnabled = usePlayerStore((s) => s.eqEnabled);
+  const eqMode = usePlayerStore((s) => s.eqMode);
+  const showToast = usePlayerStore((s) => s.showToast);
+
+  const [licenseOpen, setLicenseOpen] = useState(false);
+
+  const telemetry = audioEngine.getAudioTelemetry();
+
+  const handleCopyDebugInfo = async () => {
+    const safeDiagnostics = {
+      app: 'Aether Player',
+      version: appInfo?.version || '0.1.0',
+      runtime: isTauriEnv() ? 'tauri-desktop' : 'web-preview',
+      proxyPort: appInfo?.proxy_port ?? null,
+      ytDlpReady: appInfo?.yt_dlp_ready ?? null,
+      themeId: glassPrefs.themeId,
+      sceneId: glassPrefs.sceneId,
+      zoomPercent: appearanceSettings.zoomPercent,
+      appFont: appearanceSettings.appFont,
+      frameRateLimit: performanceSettings.frameRateLimit,
+      energySaver: performanceSettings.energySaver,
+      reduceMotion: glassPrefs.reduceMotion,
+      streamQuality: storageSettings.quality,
+      cacheLimitMb: storageSettings.cacheLimitMb,
+      audio: {
+        sampleRate: telemetry.sampleRate,
+        eqEnabled,
+        eqMode,
+        activeFx: audioFx,
+        normalization: telemetry.normalization,
+        playbackRate: telemetry.playbackRate,
+        preservesPitch: telemetry.preservesPitch,
+      },
+      platform: typeof navigator !== 'undefined' ? navigator.platform : 'unknown',
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown',
+    };
+
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(safeDiagnostics, null, 2));
+      showToast('Copied safe debug info to clipboard', 'success');
+    } catch {
+      showToast('Could not access clipboard', 'error');
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <section className="glass-panel rounded-3xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[var(--aether-accent)] via-[var(--aether-secondary)] to-indigo-600 shadow-lg border border-white/25">
+              <Disc3 className="h-8 w-8 text-white" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-lg font-extrabold text-white">Aether Player</h3>
+                <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                  v{appInfo?.version || '0.1.0'}
+                </span>
+              </div>
+              <p className="text-xs text-white/60 mt-0.5">
+                Overglow Liquid Glass Music Player · Parametric DSP &amp; Spicy Lyrics
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyDebugInfo()}
+              className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white hover:text-white"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              Copy debug info
+            </button>
+            <button
+              type="button"
+              onClick={() => setLicenseOpen(true)}
+              className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white/85 hover:text-white"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              View license
+            </button>
+          </div>
+        </div>
+
+        {/* Runtime Diagnostics Summary */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-white/[0.07]">
+          <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2.5">
+            <div className="text-[10.5px] text-white/45">Runtime</div>
+            <div className="text-xs font-bold text-white mt-0.5">
+              {isTauriEnv() ? 'Tauri Desktop' : 'Web Browser'}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2.5">
+            <div className="text-[10.5px] text-white/45">Sample Rate</div>
+            <div className="font-mono text-xs font-bold text-white mt-0.5">
+              {telemetry.sampleRate} Hz
+            </div>
+          </div>
+          <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2.5">
+            <div className="text-[10.5px] text-white/45">Stream Engine</div>
+            <div className="text-xs font-bold text-white mt-0.5">
+              {appInfo?.yt_dlp_ready ? 'yt-dlp Ready' : 'Standby'}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2.5">
+            <div className="text-[10.5px] text-white/45">Theme &amp; Zoom</div>
+            <div className="text-xs font-bold text-white mt-0.5 truncate">
+              {glassPrefs.themeId} · {appearanceSettings.zoomPercent}%
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {licenseOpen && (
+        <div
+          onClick={() => setLicenseOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="glass-modal w-full max-w-lg rounded-3xl p-6 space-y-4 animate-fade-up"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Shield className="h-5 w-5 text-[var(--aether-accent)]" />
+                <h3 className="text-base font-bold text-white">
+                  Aether Player — License &amp; Attributions
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLicenseOpen(false)}
+                className="rounded-full p-1.5 text-white/60 hover:bg-white/10 hover:text-white"
+                aria-label="Close License"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="aether-scroll max-h-72 overflow-y-auto rounded-2xl border border-white/10 bg-black/35 p-4 text-xs leading-relaxed text-white/75 space-y-3">
+              <p className="font-semibold text-white">MIT License — Copyright (c) Aether Player</p>
+              <p>
+                Permission is hereby granted, free of charge, to any person obtaining a copy
+                of this software and associated documentation files, to deal in the Software
+                without restriction, including without limitation the rights to use, copy,
+                modify, merge, publish, distribute, sublicense, and/or sell copies of the
+                Software.
+              </p>
+              <p>
+                THE SOFTWARE IS PROVIDED &ldquo;AS IS&rdquo;, WITHOUT WARRANTY OF ANY KIND,
+                EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+                MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+              </p>
+              <div className="pt-2 border-t border-white/10 text-[11px] text-white/55">
+                Built with Tauri v2, React, Zustand, Tailwind CSS, Lucide Icons, and the
+                Web Audio API. Overglow-inspired Liquid Glass design language.
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setLicenseOpen(false)}
+                className="glass-pill rounded-full px-4 py-1.5 text-xs font-semibold text-white"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* =========================================================
+   SEARCHABLE SECTION REGISTRY (CROSS-TAB LIVE FILTER)
+   ========================================================= */
+
+export interface SettingSectionDescriptor {
+  id: string;
+  tab: SettingsTab;
+  title: string;
+  keywords: string;
+  render: (searchQuery: string) => React.ReactNode;
+}
+
+const ALL_VIBES_KEYWORDS = MUSIC_VIBE_PRESETS.map((v) => v.label).join(' ');
+const ALL_LYRIC_FONT_KEYWORDS = LYRIC_FONTS.map((f) => f.label).join(' ');
+const ALL_APP_FONT_KEYWORDS = APP_FONTS.map((f) => f.label).join(' ');
+const ALL_SHORTCUT_KEYWORDS = DEFAULT_SHORTCUT_DEFS.map(
+  (d) => `${d.label} ${d.defaultCombo} ${d.category}`
+).join(' ');
+
+export const SETTING_SECTION_DESCRIPTORS: SettingSectionDescriptor[] = [
+  {
+    id: 'general-account',
+    tab: 'general',
+    title: 'Account Profile',
+    keywords: 'account profile spotify sign in disconnect status avatar',
+    render: () => <GeneralAccountCard />,
+  },
+  {
+    id: 'general-language-startup',
+    tab: 'general',
+    title: 'Language & Startup Behavior',
+    keywords:
+      'language english arabic startup windows launch minimized close button tray minimize',
+    render: () => <GeneralLanguageAndStartupCard />,
+  },
+  {
+    id: 'playback-controls',
+    tab: 'playback',
+    title: 'Playback & Audio Routing',
+    keywords:
+      'volume mute 8d sound automatic speed normalize quiet normal loud audio output device dac headphones crossfade repeat off all one shuffle auto-advance fall asleep gently sleep timer end of track',
+    render: () => <PlaybackControlsCard />,
+  },
+  {
+    id: 'playback-vibes',
+    tab: 'playback',
+    title: 'Speed & Music Vibes',
+    keywords: `speed rate pitch preserve tape ${ALL_VIBES_KEYWORDS}`,
+    render: () => <PlaybackVibesCard />,
+  },
+  {
+    id: 'equalizer-inline',
+    tab: 'equalizer',
+    title: 'Parametric Equalizer & DSP Effects',
+    keywords:
+      'equalizer eq 6-band 12-band basic pro preset custom undo reset response spectrum auto preamp effect underwater wave lofi telephone echo chorus reverb 8d',
+    render: () => <EqualizerInlineCard />,
+  },
+  {
+    id: 'lyrics-fonts',
+    tab: 'lyrics',
+    title: 'Lyrics Font Family (16 Fonts)',
+    keywords: `lyrics font family ${ALL_LYRIC_FONT_KEYWORDS}`,
+    render: () => <LyricsFontsCard />,
+  },
+  {
+    id: 'lyrics-options',
+    tab: 'lyrics',
+    title: 'Lyrics Display, Furigana & Timing',
+    keywords:
+      'lyrics text size small normal large highlight by word by line fill furigana kanji japanese korean chinese latin letters romanize timing adjustment offset ms',
+    render: () => <LyricsStyleAndTimingCard />,
+  },
+  {
+    id: 'appearance-glass',
+    tab: 'appearance',
+    title: 'Themes, Sidebar Covers & Glass Optics',
+    keywords:
+      'themes library covers only glass clear default tinted transparency blur refraction edge highlights rounded corners',
+    render: () => <AppearanceThemesAndGlassCard />,
+  },
+  {
+    id: 'appearance-fonts',
+    tab: 'appearance',
+    title: 'App Font (15 Fonts)',
+    keywords: `app font typography ${ALL_APP_FONT_KEYWORDS}`,
+    render: () => <AppearanceFontsCard />,
+  },
+  {
+    id: 'appearance-zoom-artwork',
+    tab: 'appearance',
+    title: 'Zoom Level & Artwork Quality',
+    keywords:
+      'zoom level dense default spacious 70 80 90 100 110 120 130 blurred artwork quality low highest',
+    render: () => <AppearanceZoomAndArtworkCard />,
+  },
+  {
+    id: 'performance-panel',
+    tab: 'performance',
+    title: 'Frame Rate, Energy Saver & Reduce Motion',
+    keywords:
+      'performance frame rate limit 60 fps 90 fps adaptive automatic energy saver 30 fps reduce motion battery gpu',
+    render: () => <PerformancePanelCard />,
+  },
+  {
+    id: 'storage-quality-cache',
+    tab: 'downloads_storage',
+    title: 'Streaming Quality & Cache Management',
+    keywords:
+      'downloads storage streaming quality low normal high highest cache limit restart 128 256 512 1g 2g clear cache',
+    render: () => <StorageQualityAndCacheCard />,
+  },
+  {
+    id: 'storage-local-folders',
+    tab: 'downloads_storage',
+    title: 'Local Music Folders',
+    keywords:
+      'local music folders scan rescan mp3 flac wav aac ogg m4a folder add remove',
+    render: () => <StorageLocalFoldersCard />,
+  },
+  {
+    id: 'connections-accounts',
+    tab: 'connections',
+    title: 'Spotify, YouTube & Browser Extension',
+    keywords:
+      'connections spotify youtube google account sync browser extension connect',
+    render: () => <ConnectionsAccountsCard />,
+  },
+  {
+    id: 'connections-discord-proxy',
+    tab: 'connections',
+    title: 'Discord Rich Presence & Network Proxy',
+    keywords:
+      'discord rich presence share listening activity show as aether spotify proxy type auto none http socks5',
+    render: () => <ConnectionsDiscordAndProxyCard />,
+  },
+  {
+    id: 'keyboard-shortcuts',
+    tab: 'keyboard',
+    title: 'Media Keys & 23 Rebindable Shortcuts',
+    keywords: `keyboard media keys shortcuts other windows rebind ${ALL_SHORTCUT_KEYWORDS}`,
+    render: (q) => <KeyboardShortcutsCard searchQuery={q} />,
+  },
+  {
+    id: 'about-panel',
+    tab: 'about',
+    title: 'About Aether, Diagnostics & License',
+    keywords: 'about version diagnostics copy debug info license mit',
+    render: () => <AboutPanelCard />,
+  },
+];

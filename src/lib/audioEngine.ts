@@ -1,4 +1,5 @@
 import type { LoopyConfig, Track } from '../types/aether';
+import { analyzeFromAnalyser, type TrackAnalysis } from './audioAnalyzer';
 
 export const EQ_FREQUENCIES = [
   32, 64, 125, 250, 500, 1000, 2000, 4000, 6000, 8000, 12000, 16000,
@@ -61,6 +62,24 @@ export interface AudioEngineCallbacks {
   onLoadedMetadata?: (durationMs: number) => void;
   onMediaNext?: () => void;
   onMediaPrev?: () => void;
+  onTrackAnalysis?: (analysis: TrackAnalysis) => void;
+}
+
+function createEqualPowerCurve(
+  from: number,
+  to: number,
+  fadeOut: boolean,
+  steps = 32
+): Float32Array {
+  const curve = new Float32Array(steps);
+  for (let i = 0; i < steps; i++) {
+    const t = i / (steps - 1);
+    const val = fadeOut
+      ? to + (from - to) * Math.cos(t * Math.PI * 0.5)
+      : from + (to - from) * Math.sin(t * Math.PI * 0.5);
+    curve[i] = Math.max(0.0001, val);
+  }
+  return curve;
 }
 
 type TimeSubscriber = (positionMs: number) => void;
@@ -100,6 +119,8 @@ class AudioEngine {
   private preampNode: GainNode | null = null;
   private filters: BiquadFilterNode[] = [];
   private analyser: AnalyserNode | null = null;
+  private analysisAnalyser: AnalyserNode | null = null;
+  private automixFilter: BiquadFilterNode | null = null;
   private gainNode: GainNode | null = null;
   private fxFilter: BiquadFilterNode | null = null;
   private fxPanner: StereoPannerNode | null = null;
@@ -120,6 +141,8 @@ class AudioEngine {
   private volume = 0.85;
   private muted = false;
   private crossfadeSec = 0;
+  private automixEnabled = false;
+  private analysisAbort: AbortController | null = null;
   private playbackRate = 1.0;
   private preservesPitch = true;
 
@@ -137,6 +160,7 @@ class AudioEngine {
   private lastSubEmitAt = 0;
   private lastStoreEmitAt = 0;
   private dspAttached = false;
+  private mediaKeysEnabled = true;
 
   constructor() {
     this.audio = new Audio();
@@ -157,6 +181,7 @@ class AudioEngine {
 
     this.audio.addEventListener('ended', () => {
       this.stopMonitor();
+      this.cancelTrackAnalysis();
       this.callbacks.onPlayingChange?.(false);
       this.callbacks.onEnded?.();
     });
@@ -273,6 +298,15 @@ class AudioEngine {
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.82;
 
+      const analysisAnalyser = ctx.createAnalyser();
+      analysisAnalyser.fftSize = 4096;
+      analysisAnalyser.smoothingTimeConstant = 0.5;
+
+      const automixFilter = ctx.createBiquadFilter();
+      automixFilter.type = 'lowshelf';
+      automixFilter.frequency.value = 220;
+      automixFilter.gain.value = 0;
+
       const fxFilter = ctx.createBiquadFilter();
       fxFilter.type = 'allpass';
 
@@ -312,7 +346,9 @@ class AudioEngine {
       fxDelay.connect(fxWet);
       fxWet.connect(compressor);
 
-      compressor.connect(analyser);
+      compressor.connect(analysisAnalyser);
+      compressor.connect(automixFilter);
+      automixFilter.connect(analyser);
       analyser.connect(gain);
       gain.connect(ctx.destination);
 
@@ -327,6 +363,8 @@ class AudioEngine {
       this.fxWet = fxWet;
       this.compressor = compressor;
       this.analyser = analyser;
+      this.analysisAnalyser = analysisAnalyser;
+      this.automixFilter = automixFilter;
       this.gainNode = gain;
       this.freqData = new Uint8Array(analyser.frequencyBinCount);
       this.audio.volume = 1;
@@ -559,6 +597,53 @@ class AudioEngine {
     this.crossfadeSec = Math.max(0, Math.min(12, sec));
   }
 
+  setAutomixEnabled(enabled: boolean): void {
+    this.automixEnabled = enabled;
+    if (!enabled && this.ctx && this.automixFilter) {
+      const now = this.ctx.currentTime;
+      this.automixFilter.gain.cancelScheduledValues(now);
+      this.automixFilter.gain.setTargetAtTime(0, now, 0.05);
+    }
+  }
+
+  getAutomixEnabled(): boolean {
+    return this.automixEnabled;
+  }
+
+  getAnalyserNode(): AnalyserNode | null {
+    return this.analysisAnalyser ?? this.analyser;
+  }
+
+  cancelTrackAnalysis(): void {
+    if (this.analysisAbort) {
+      this.analysisAbort.abort();
+      this.analysisAbort = null;
+    }
+  }
+
+  analyzeCurrentTrack(trackId: string): void {
+    this.cancelTrackAnalysis();
+    if (!trackId) return;
+    this.ensureAudioGraph();
+    const analyser = this.getAnalyserNode();
+    if (!analyser) return;
+
+    const controller = new AbortController();
+    this.analysisAbort = controller;
+
+    void analyzeFromAnalyser(analyser, trackId, controller.signal, {
+      isPlaying: () => !this.audio.paused,
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      if (this.analysisAbort === controller) {
+        this.analysisAbort = null;
+      }
+      if (result) {
+        this.callbacks.onTrackAnalysis?.(result);
+      }
+    });
+  }
+
   setPlaybackRate(rate: number): void {
     const clamped = Math.max(0.5, Math.min(2.0, Math.round(rate * 100) / 100));
     this.playbackRate = clamped;
@@ -600,6 +685,7 @@ class AudioEngine {
   }
 
   async loadUrl(url: string, autoplay: boolean, startAtSec = 0): Promise<void> {
+    this.cancelTrackAnalysis();
     this.currentBaseUrl = url;
     this.retryCount = 0;
     this.lastRetryPosSec = startAtSec;
@@ -615,13 +701,37 @@ class AudioEngine {
   ): Promise<void> {
     this.ensureAudioGraph();
 
-    if (!isRetry && this.crossfadeSec > 0 && !this.audio.paused && this.ctx && this.gainNode) {
-      const fade = Math.min(this.crossfadeSec * 0.35, 0.6);
+    if (
+      !isRetry &&
+      (this.automixEnabled || this.crossfadeSec > 0) &&
+      !this.audio.paused &&
+      this.ctx &&
+      this.gainNode
+    ) {
       const now = this.ctx.currentTime;
-      this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
-      this.gainNode.gain.linearRampToValueAtTime(0.001, now + fade);
-      await new Promise((r) => window.setTimeout(r, fade * 1000));
+      if (this.automixEnabled) {
+        const effectiveSec = Math.max(this.crossfadeSec, 4);
+        const fade = Math.min(effectiveSec * 0.35, 1.2);
+        const startGain = Math.max(0.001, this.gainNode.gain.value);
+        this.gainNode.gain.cancelScheduledValues(now);
+        this.gainNode.gain.setValueCurveAtTime(
+          createEqualPowerCurve(startGain, 0.001, true),
+          now,
+          fade
+        );
+        if (this.automixFilter) {
+          this.automixFilter.gain.cancelScheduledValues(now);
+          this.automixFilter.gain.setValueAtTime(this.automixFilter.gain.value, now);
+          this.automixFilter.gain.linearRampToValueAtTime(-9, now + fade);
+        }
+        await new Promise((r) => window.setTimeout(r, fade * 1000));
+      } else {
+        const fade = Math.min(this.crossfadeSec * 0.35, 0.6);
+        this.gainNode.gain.cancelScheduledValues(now);
+        this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
+        this.gainNode.gain.linearRampToValueAtTime(0.001, now + fade);
+        await new Promise((r) => window.setTimeout(r, fade * 1000));
+      }
     }
 
     this.stopMonitor();
@@ -667,12 +777,37 @@ class AudioEngine {
       const now = this.ctx.currentTime;
       const target = this.muted ? 0 : this.volume;
       this.gainNode.gain.cancelScheduledValues(now);
-      if (fadeIn && this.crossfadeSec > 0) {
+      if (fadeIn && this.automixEnabled) {
+        const effectiveSec = Math.max(this.crossfadeSec, 4);
+        const dur = Math.min(effectiveSec * 0.65, 2.4);
+        if (target > 0.001) {
+          this.gainNode.gain.setValueCurveAtTime(
+            createEqualPowerCurve(0.001, target, false),
+            now,
+            dur
+          );
+        } else {
+          this.gainNode.gain.setValueAtTime(0, now);
+        }
+        if (this.automixFilter) {
+          this.automixFilter.gain.cancelScheduledValues(now);
+          this.automixFilter.gain.setValueAtTime(-9, now);
+          this.automixFilter.gain.linearRampToValueAtTime(0, now + dur);
+        }
+      } else if (fadeIn && this.crossfadeSec > 0) {
         const dur = Math.min(this.crossfadeSec * 0.65, 2.2);
         this.gainNode.gain.setValueAtTime(0.001, now);
         this.gainNode.gain.linearRampToValueAtTime(target, now + dur);
+        if (this.automixFilter) {
+          this.automixFilter.gain.cancelScheduledValues(now);
+          this.automixFilter.gain.setTargetAtTime(0, now, 0.03);
+        }
       } else {
         this.gainNode.gain.setTargetAtTime(target, now, 0.02);
+        if (this.automixFilter) {
+          this.automixFilter.gain.cancelScheduledValues(now);
+          this.automixFilter.gain.setTargetAtTime(0, now, 0.03);
+        }
       }
     } else {
       this.audio.volume = this.muted ? 0 : this.volume;
@@ -834,7 +969,42 @@ class AudioEngine {
     this.rafId = window.requestAnimationFrame(tick);
   }
 
+  setMediaKeysEnabled(enabled: boolean): void {
+    this.mediaKeysEnabled = enabled;
+    if (enabled) {
+      this.setupMediaSessionHandlers();
+    } else {
+      this.clearMediaSessionHandlers();
+    }
+  }
+
+  getMediaKeysEnabled(): boolean {
+    return this.mediaKeysEnabled;
+  }
+
+  private clearMediaSessionHandlers(): void {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const actions: MediaSessionAction[] = [
+      'play',
+      'pause',
+      'previoustrack',
+      'nexttrack',
+      'seekto',
+      'seekbackward',
+      'seekforward',
+    ];
+    for (const action of actions) {
+      try {
+        ms.setActionHandler(action, null);
+      } catch {
+        // Ignore unsupported handlers
+      }
+    }
+  }
+
   private setupMediaSessionHandlers(): void {
+    if (!this.mediaKeysEnabled) return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
     try {

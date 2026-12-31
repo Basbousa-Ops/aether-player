@@ -37,10 +37,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const goForward = usePlayerStore((s) => s.goForward);
   const setQuickSearchOpen = usePlayerStore((s) => s.setQuickSearchOpen);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
-  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
-  const loginYtm = usePlayerStore((s) => s.loginYtm);
+  const closeToTray = usePlayerStore((s) => s.generalSettings.closeToTray);
 
   const [maximized, setMaximized] = useState(false);
 
@@ -80,40 +79,49 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
   const handleClose = () => {
     if (!isTauriEnv()) return;
-    void getCurrentWindow().close().catch(() => {});
+    const win = getCurrentWindow();
+    if (closeToTray) {
+      void win.hide().catch(() => {
+        void win.close().catch(() => {});
+      });
+    } else {
+      void win.close().catch(() => {});
+    }
   };
 
   return (
     <header
       data-tauri-drag-region
-      className="relative z-30 flex h-12 shrink-0 items-center justify-between gap-2.5 pb-2 select-none"
+      className="relative z-30 flex h-9 min-w-0 shrink-0 items-center justify-between gap-2 select-none"
     >
       {/* Left: Individual Overglow Floating Glass Pills */}
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <button
           type="button"
           onClick={() => (onToggleSidebar ? onToggleSidebar() : setActiveView('library'))}
           title={sidebarOpen ? 'Hide Sidebar' : 'Show Sidebar'}
-          className={`glass-pill flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
-            sidebarOpen ? 'text-white/85' : 'text-white/50 hover:text-white'
+          className={`glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+            sidebarOpen
+              ? 'bg-white/[0.14] text-white/95 border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+              : 'text-white/55 hover:text-white'
           }`}
         >
-          <PanelLeft className="h-4 w-4" />
+          <PanelLeft className="h-[18px] w-[18px]" />
         </button>
 
-        <div className="glass-pill flex h-9 items-center rounded-full px-1">
+        <div className="glass-pill flex h-9 shrink-0 items-center rounded-full px-1">
           <button
             type="button"
             disabled={!canGoBack}
             onClick={goBack}
             title="Back (Alt+Left)"
-            className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+            className={`flex h-7 w-7 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               canGoBack
-                ? 'text-white/75 hover:bg-white/10 hover:text-white'
+                ? 'text-white/75 hover:bg-white/[0.12] hover:text-white active:scale-[0.96]'
                 : 'text-white/25 cursor-not-allowed'
             }`}
           >
-            <ChevronLeft className="h-4 w-4" />
+            <ChevronLeft className="h-[18px] w-[18px]" />
           </button>
           <div className="h-3.5 w-px bg-white/10" />
           <button
@@ -121,13 +129,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             disabled={!canGoForward}
             onClick={goForward}
             title="Forward (Alt+Right)"
-            className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+            className={`flex h-7 w-7 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               canGoForward
-                ? 'text-white/75 hover:bg-white/10 hover:text-white'
+                ? 'text-white/75 hover:bg-white/[0.12] hover:text-white active:scale-[0.96]'
                 : 'text-white/25 cursor-not-allowed'
             }`}
           >
-            <ChevronRight className="h-4 w-4" />
+            <ChevronRight className="h-[18px] w-[18px]" />
           </button>
         </div>
 
@@ -135,65 +143,42 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           onClick={() => setActiveView('home')}
           title="Home"
-          className={`glass-pill flex h-9 w-9 items-center justify-center rounded-full transition-all ${
+          className={`glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
             activeView === 'home'
-              ? 'bg-white/[0.16] text-white border-white/25'
+              ? 'bg-white/[0.16] text-white border-white/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
               : 'text-white/75 hover:text-white'
           }`}
         >
-          <Home className="h-4 w-4" />
+          <Home className="h-[18px] w-[18px]" />
         </button>
 
-        {/* Floating Search Pill */}
+        {/* Responsive Floating Search Pill */}
         <button
           type="button"
           onClick={() => setQuickSearchOpen(true)}
-          className="glass-pill group flex h-9 w-[280px] sm:w-[360px] lg:w-[440px] items-center gap-2.5 rounded-full px-4 text-left text-[13px] text-white/55 hover:text-white/85"
+          className="glass-pill group flex h-9 flex-1 min-w-[140px] max-w-[440px] items-center gap-2.5 rounded-full px-4 text-left text-[13px] text-white/55 hover:text-white/90 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98]"
         >
-          <Search className="h-4 w-4 shrink-0 text-white/50 group-hover:text-white/80" />
+          <Search className="h-4 w-4 shrink-0 text-white/50 group-hover:text-white/85 transition-colors duration-200" />
           <span className="truncate">
             Search songs, artists, podcasts or paste a link
           </span>
         </button>
+
+        {/* Draggable Spacer */}
+        <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
       </div>
 
-      {/* Draggable Spacer */}
-      <div data-tauri-drag-region className="flex-1 h-full" />
-
-      {/* Right: YouTube Sign-In + Profile Pill + Floating Window Controls Capsule */}
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() =>
-            ytmStatus?.connected ? setActiveView('settings') : void loginYtm()
-          }
-          title={
-            ytmStatus?.connected
-              ? `YouTube connected (${ytmStatus.account_name || 'Google'})`
-              : 'Sign in with YouTube to unlock VPN playback'
-          }
-          className={`glass-pill flex h-8 items-center gap-1.5 rounded-full px-3 text-[11.5px] font-semibold transition-colors ${
-            ytmStatus?.connected
-              ? 'text-emerald-300 border-emerald-400/30'
-              : 'text-white/85 hover:text-white'
-          }`}
-        >
-          <span
-            className={`h-2 w-2 rounded-full ${
-              ytmStatus?.connected ? 'bg-emerald-400' : 'bg-rose-500'
-            }`}
-          />
-          <span>{ytmStatus?.connected ? 'YT' : 'Sign in YT'}</span>
-        </button>
+      {/* Right: RightPanel Toggle + Profile Pill + Floating Window Controls Capsule */}
+      <div className="flex shrink-0 items-center gap-2">
 
         {onToggleRightPanel && (
           <button
             type="button"
             onClick={onToggleRightPanel}
             title={rightOpen ? 'Close Queue / Lyrics / Details Panel' : 'Open Queue / Lyrics / Details Panel'}
-            className={`glass-pill flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
+            className={`glass-pill flex h-9 w-9 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
               rightOpen
-                ? 'bg-white/[0.16] text-white border-white/25'
+                ? 'bg-white/[0.16] text-white border-white/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
                 : 'text-white/75 hover:text-white'
             }`}
           >
@@ -211,7 +196,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               ? `Signed in as ${spotifyStatus.display_name || 'Spotify'} — click to sync`
               : 'Sign in with Spotify'
           }
-          className="glass-pill flex h-9 w-9 items-center justify-center rounded-full text-white/80 hover:text-white"
+          className="glass-pill flex h-9 w-9 items-center justify-center rounded-full text-white/80 hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
         >
           <User className="h-4 w-4" />
         </button>
@@ -221,7 +206,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={handleMinimize}
             aria-label="Minimize"
-            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-white/10 hover:text-white transition-colors"
+            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-white/[0.12] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
@@ -229,7 +214,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={() => void handleToggleMaximize()}
             aria-label={maximized ? 'Restore' : 'Maximize'}
-            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-white/10 hover:text-white transition-colors"
+            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-white/[0.12] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
           >
             {maximized ? (
               <Minimize2 className="h-3 w-3" />
@@ -241,7 +226,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={handleClose}
             aria-label="Close"
-            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-rose-500/80 hover:text-white transition-colors"
+            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-rose-500/80 hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
           >
             <X className="h-3.5 w-3.5" />
           </button>

@@ -107,7 +107,7 @@ export const SwapSourceModal: React.FC = () => {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="glass-modal flex max-h-[82vh] w-full max-w-xl flex-col rounded-3xl overflow-hidden animate-fade-up"
+        className="glass-modal flex max-h-[82%] w-full max-w-xl flex-col rounded-3xl overflow-hidden animate-fade-up"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">

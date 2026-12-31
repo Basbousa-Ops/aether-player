@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { LogicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
-  AlignCenter,
-  Calendar,
+  CassetteTape,
+  Disc3,
+  Image as ImageIcon,
   Maximize2,
   Mic2,
   Music,
@@ -13,14 +15,20 @@ import {
   Play,
   Repeat,
   Repeat1,
+  Repeat2,
+  RotateCcw,
+  Shuffle,
   SkipBack,
   SkipForward,
   Sparkles,
+  Volume1,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { api, isTauriEnv } from '../lib/tauri';
 import {
-  formatReleaseDate,
+  formatSecPrecise,
   formatTime,
   getProxiedArtworkUrl,
   isRtlText,
@@ -33,13 +41,43 @@ import {
 } from '../lib/lyricsHelper';
 import type { PlayerSyncState } from '../types/aether';
 
+type MiniplayerSkin = 'cover' | 'vinyl' | 'cassette' | 'lyrics';
+
+const SKIN_ORDER: MiniplayerSkin[] = ['cover', 'vinyl', 'cassette', 'lyrics'];
+const SKIN_LABELS: Record<MiniplayerSkin, string> = {
+  cover: 'Cover',
+  vinyl: 'Vinyl',
+  cassette: 'Cassette',
+  lyrics: 'Lyrics',
+};
+const LS_MINIPLAYER_SKIN = 'aether_miniplayer_skin_v1';
+
+function loadSavedSkin(): MiniplayerSkin {
+  try {
+    const raw = localStorage.getItem(LS_MINIPLAYER_SKIN);
+    if (raw === 'cover' || raw === 'vinyl' || raw === 'cassette' || raw === 'lyrics') {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 'cover';
+}
+
 export const MiniplayerApp: React.FC = () => {
   const [syncState, setSyncState] = useState<PlayerSyncState | null>(null);
   const [proxyPort, setProxyPort] = useState<number | null>(null);
-  const [lyricsOnly, setLyricsOnly] = useState(false);
+  const [skin, setSkin] = useState<MiniplayerSkin>(loadSavedSkin);
+  const [lastVisualSkin, setLastVisualSkin] = useState<'cover' | 'vinyl' | 'cassette'>(() => {
+    const initial = loadSavedSkin();
+    return initial === 'lyrics' ? 'cover' : initial;
+  });
+  const [lyricsOpen, setLyricsOpen] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [freeScrolling, setFreeScrolling] = useState(false);
   const [livePosMs, setLivePosMs] = useState(0);
+  const [scrubMs, setScrubMs] = useState<number | null>(null);
+  const [localVolume, setLocalVolume] = useState(0.85);
 
   const syncAnchorRef = useRef<{ posMs: number; at: number; playing: boolean; durMs: number }>({
     posMs: 0,
@@ -53,10 +91,26 @@ export const MiniplayerApp: React.FC = () => {
   const programmaticScrollRef = useRef(false);
   const lastActiveIdxRef = useRef(-1);
 
+  const seekTrackRef = useRef<HTMLDivElement | null>(null);
+  const isScrubbingRef = useRef(false);
+  const isDraggingVolRef = useRef(false);
+  const volSyncHoldUntilRef = useRef(0);
+
   useEffect(() => {
     document.body.style.background = 'transparent';
     document.documentElement.style.background = 'transparent';
   }, []);
+
+  // Resize miniplayer window cleanly on mount (320x320), Lyrics-only mode (340x360), or Lyrics drawer (320x440)
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    const isLyricsOnly = skin === 'lyrics';
+    const targetWidth = isLyricsOnly ? 340 : 320;
+    const targetHeight = isLyricsOnly ? 360 : lyricsOpen ? 440 : 320;
+    void getCurrentWindow()
+      .setSize(new LogicalSize(targetWidth, targetHeight))
+      .catch(() => {});
+  }, [lyricsOpen, skin]);
 
   // Hydrate state + subscribe to Tauri "aether://player-state"
   useEffect(() => {
@@ -71,7 +125,12 @@ export const MiniplayerApp: React.FC = () => {
         playing: st.is_playing,
         durMs: st.duration_ms,
       };
-      setLivePosMs(st.position_ms);
+      if (!isScrubbingRef.current) {
+        setLivePosMs(st.position_ms);
+      }
+      if (!isDraggingVolRef.current && performance.now() >= volSyncHoldUntilRef.current) {
+        setLocalVolume(st.volume);
+      }
       document.documentElement.style.setProperty(
         '--aether-accent',
         st.accent_color || '#7c6cff'
@@ -127,7 +186,7 @@ export const MiniplayerApp: React.FC = () => {
       const a = syncAnchorRef.current;
       if (!a.playing) return;
 
-      if (now - lastEmit >= 50) {
+      if (now - lastEmit >= 50 && !isScrubbingRef.current) {
         lastEmit = now;
         const extrapolated = a.posMs + (now - a.at);
         const clamped = a.durMs > 0 ? Math.min(a.durMs, extrapolated) : extrapolated;
@@ -165,14 +224,32 @@ export const MiniplayerApp: React.FC = () => {
     lastActiveIdxRef.current = -1;
   }, [syncState?.track?.id]);
 
+  // Ensure volume drag state clears even if pointer is released outside the slider
+  useEffect(() => {
+    const releaseDrag = () => {
+      if (isDraggingVolRef.current) {
+        isDraggingVolRef.current = false;
+        volSyncHoldUntilRef.current = performance.now() + 350;
+      }
+    };
+    window.addEventListener('pointerup', releaseDrag);
+    window.addEventListener('pointercancel', releaseDrag);
+    return () => {
+      window.removeEventListener('pointerup', releaseDrag);
+      window.removeEventListener('pointercancel', releaseDrag);
+    };
+  }, []);
+
   const lyrics = syncState?.lyrics ?? null;
   const isSynced = isRealSyncedLyrics(lyrics);
   const offsetMs = lyrics?.offset_ms ?? 0;
   const effectiveMs = livePosMs + offsetMs;
   const activeIdx = isSynced && lyrics ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
 
+  const lyricsVisible = skin === 'lyrics' || lyricsOpen;
+
   useEffect(() => {
-    if (!isSynced || freeScrolling || activeIdx < 0) return;
+    if (!lyricsVisible || !isSynced || freeScrolling || activeIdx < 0) return;
     if (activeIdx === lastActiveIdxRef.current) return;
     lastActiveIdxRef.current = activeIdx;
 
@@ -189,11 +266,42 @@ export const MiniplayerApp: React.FC = () => {
     window.setTimeout(() => {
       programmaticScrollRef.current = false;
     }, 500);
-  }, [activeIdx, isSynced, freeScrolling]);
+  }, [activeIdx, isSynced, freeScrolling, lyricsVisible]);
 
   const sendCmd = (action: string, payload?: unknown) => {
     if (!isTauriEnv()) return;
     void api.sendMiniplayerCommand(action, payload).catch(() => {});
+  };
+
+  const handleRootPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest('button, input, a, [data-no-drag]')) return;
+    if (isTauriEnv()) {
+      void getCurrentWindow().startDragging().catch(() => {});
+    }
+  };
+
+  const applySkin = (next: MiniplayerSkin) => {
+    if (next !== 'lyrics') {
+      setLastVisualSkin(next);
+    }
+    setSkin(next);
+    try {
+      localStorage.setItem(LS_MINIPLAYER_SKIN, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCycleSkin = () => {
+    const next = SKIN_ORDER[(SKIN_ORDER.indexOf(skin) + 1) % SKIN_ORDER.length];
+    applySkin(next);
+  };
+
+  const handleReturnToVisualSkin = () => {
+    applySkin(lastVisualSkin);
   };
 
   const handleTogglePin = async () => {
@@ -216,25 +324,14 @@ export const MiniplayerApp: React.FC = () => {
     void getCurrentWindow().close().catch(() => {});
   };
 
-  const handleSeekClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!syncState || syncState.duration_ms <= 0) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const targetMs = Math.round(frac * syncState.duration_ms);
-    setLivePosMs(targetMs);
-    syncAnchorRef.current.posMs = targetMs;
-    syncAnchorRef.current.at = performance.now();
-    sendCmd('seek', { position_ms: targetMs });
-  };
-
   const accent = syncState?.accent_color || '#7c6cff';
   const secondary = syncState?.secondary_color || '#38bdf8';
   const track = syncState?.track ?? null;
   const artUrl = getProxiedArtworkUrl(track?.artwork_url, proxyPort);
-  const releaseLabel = formatReleaseDate(track?.release_date);
   const durationMs = syncState?.duration_ms || track?.duration_ms || 0;
+  const displayPosMs = scrubMs !== null ? scrubMs : livePosMs;
   const progressPct =
-    durationMs > 0 ? Math.max(0, Math.min(100, (livePosMs / durationMs) * 100)) : 0;
+    durationMs > 0 ? Math.max(0, Math.min(100, (displayPosMs / durationMs) * 100)) : 0;
 
   const loopy = syncState?.loopy ?? null;
   const durationSec = durationMs / 1000;
@@ -246,311 +343,340 @@ export const MiniplayerApp: React.FC = () => {
     loopy?.end_sec != null && durationSec > 0
       ? Math.max(0, Math.min(100, (loopy.end_sec / durationSec) * 100))
       : null;
+  const hasLoopPoints =
+    loopy?.start_sec != null || loopy?.end_sec != null || Boolean(loopy?.loop_enabled);
 
-  return (
-    <div
-      className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-2xl border border-white/15 text-white select-none shadow-2xl"
-      style={{
-        background: `radial-gradient(circle at 18% 15%, color-mix(in srgb, ${accent} 34%, rgba(12,14,24,0.95)), rgba(10, 12, 20, 0.94) 58%, color-mix(in srgb, ${secondary} 22%, rgba(8,10,18,0.97)))`,
-      }}
-    >
-      {/* Top Drag Bar */}
+  const handleSeekPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !syncState || durationMs <= 0) return;
+    e.stopPropagation();
+
+    const calcTargetMs = (clientX: number): number => {
+      const el = seekTrackRef.current;
+      if (!el) return 0;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      return Math.round(frac * durationMs);
+    };
+
+    isScrubbingRef.current = true;
+    const initialMs = calcTargetMs(e.clientX);
+    setScrubMs(initialMs);
+
+    const onMove = (ev: PointerEvent) => {
+      setScrubMs(calcTargetMs(ev.clientX));
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      const finalMs = calcTargetMs(ev.clientX);
+      isScrubbingRef.current = false;
+      setScrubMs(null);
+      setLivePosMs(finalMs);
+      syncAnchorRef.current.posMs = finalMs;
+      syncAnchorRef.current.at = performance.now();
+      sendCmd('seek', { position_ms: finalMs });
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleSetLoopA = () => {
+    if (!track) return;
+    const sec = Number((livePosMs / 1000).toFixed(2));
+    sendCmd('set-loop-a', { sec });
+  };
+
+  const handleSetLoopB = () => {
+    if (!track) return;
+    const sec = Number((livePosMs / 1000).toFixed(2));
+    sendCmd('set-loop-b', { sec });
+  };
+
+  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const next = parseFloat(e.target.value);
+    if (!Number.isFinite(next)) return;
+    setLocalVolume(next);
+    volSyncHoldUntilRef.current = performance.now() + 350;
+    sendCmd('set-volume', { volume: next });
+  };
+
+  const handleToggleMute = () => {
+    volSyncHoldUntilRef.current = 0;
+    isDraggingVolRef.current = false;
+    sendCmd('toggle-mute');
+  };
+
+  const SkinIcon =
+    skin === 'vinyl'
+      ? Disc3
+      : skin === 'cassette'
+        ? CassetteTape
+        : skin === 'lyrics'
+          ? Mic2
+          : ImageIcon;
+  const VolumeIcon =
+    localVolume <= 0.01 ? VolumeX : localVolume < 0.5 ? Volume1 : Volume2;
+
+  if (skin === 'lyrics') {
+    return (
       <div
-        data-tauri-drag-region
-        className={`relative z-20 flex h-9 shrink-0 items-center justify-between px-3 border-b border-white/[0.08] bg-black/30 transition-opacity duration-200 ${
-          lyricsOnly ? 'opacity-20 group-hover/mini:opacity-100' : 'opacity-100'
-        }`}
+        onPointerDown={handleRootPointerDown}
+        className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[22px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
+        style={{
+          background: `radial-gradient(circle at 20% 15%, color-mix(in srgb, ${accent} 38%, rgba(10,12,22,0.97)), rgba(7, 8, 16, 0.98) 60%, color-mix(in srgb, ${secondary} 24%, rgba(7,9,16,0.99)))`,
+        }}
       >
-        <div data-tauri-drag-region className="flex items-center gap-1.5 min-w-0">
-          <span
-            className="h-2 w-2 shrink-0 rounded-full"
-            style={{
-              background: `linear-gradient(135deg, ${accent}, ${secondary})`,
-              boxShadow: `0 0 8px ${accent}`,
-            }}
-          />
-          <span
-            data-tauri-drag-region
-            className="truncate text-[11px] font-semibold tracking-wide text-white/75"
-          >
-            {lyricsOnly ? track?.title || 'Aether Lyrics' : 'Aether Miniplayer'}
-          </span>
+        {/* Subtle Blurred Artwork Backdrop */}
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          {artUrl && (
+            <img
+              src={artUrl}
+              alt=""
+              aria-hidden="true"
+              className="h-full w-full scale-125 object-cover opacity-22 blur-3xl"
+            />
+          )}
+          <div className="absolute inset-0 bg-black/58" />
         </div>
 
-        <div className="flex items-center gap-1">
+        {/* Hover-Revealed Top Controls + Quick Toggle Back to Visual Skin */}
+        <div
+          data-no-drag
+          className="absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3 pt-2.5 pb-4 opacity-0 group-hover/mini:opacity-100 focus-within:opacity-100 transition-opacity duration-200"
+        >
           <button
             type="button"
-            onClick={() => setLyricsOnly((v) => !v)}
-            title={lyricsOnly ? 'Switch to Compact Mode' : 'Switch to Lyrics-Only Mode'}
-            className={`flex h-6 items-center gap-1 rounded-full px-2 text-[10px] font-semibold transition-all ${
-              lyricsOnly
-                ? 'bg-white/20 text-white'
-                : 'bg-white/[0.07] text-white/70 hover:bg-white/15 hover:text-white'
-            }`}
+            onClick={handleReturnToVisualSkin}
+            title={`Switch back to ${SKIN_LABELS[lastVisualSkin]} view`}
+            className="flex items-center gap-1.5 rounded-full border border-white/20 bg-black/60 px-2.5 py-1 text-[10.5px] font-semibold text-white/90 backdrop-blur-md shadow-lg transition-all hover:border-white/35 hover:bg-black/80 hover:text-white cursor-pointer"
           >
-            <AlignCenter className="h-3 w-3" />
-            <span>{lyricsOnly ? 'Compact' : 'Lyrics Only'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleTogglePin()}
-            title={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
-            className={`flex h-6 w-6 items-center justify-center rounded-full transition-colors ${
-              alwaysOnTop
-                ? 'bg-white/15 text-[var(--aether-secondary)]'
-                : 'text-white/55 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            {alwaysOnTop ? <Pin className="h-3 w-3" /> : <PinOff className="h-3 w-3" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExpandToMain}
-            title="Return to Full Player"
-            className="flex h-6 w-6 items-center justify-center rounded-full text-white/70 hover:bg-white/15 hover:text-white transition-colors"
-          >
-            <Maximize2 className="h-3 w-3" />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleClose}
-            title="Close Miniplayer"
-            className="flex h-6 w-6 items-center justify-center rounded-full text-white/60 hover:bg-rose-500/80 hover:text-white transition-colors"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-      </div>
-
-      {/* Compact Track Header */}
-      {!lyricsOnly && (
-        <div className="relative z-10 flex items-center gap-3 px-3.5 pt-3 pb-2 shrink-0">
-          <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-white/15 bg-white/[0.07] shadow-lg">
-            {artUrl ? (
-              <img
-                src={artUrl}
-                alt={track?.title || 'Cover'}
-                className="h-full w-full object-cover"
-              />
+            {lastVisualSkin === 'vinyl' ? (
+              <Disc3 className="h-3 w-3 text-[var(--aether-secondary)]" />
+            ) : lastVisualSkin === 'cassette' ? (
+              <CassetteTape className="h-3 w-3 text-[var(--aether-secondary)]" />
             ) : (
-              <div className="flex h-full w-full items-center justify-center text-white/30">
-                <Music className="h-5 w-5" />
-              </div>
+              <ImageIcon className="h-3 w-3 text-[var(--aether-secondary)]" />
             )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-bold text-white">
-              {track?.title || 'Nothing playing'}
-            </div>
-            <div className="truncate text-xs text-white/65">
-              {track?.artist || 'Play a song in Aether'}
-            </div>
-            {releaseLabel && (
-              <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] text-white/55">
-                <Calendar className="h-2.5 w-2.5 text-[var(--aether-secondary)]" />
-                <span>{releaseLabel}</span>
-              </div>
-            )}
+            <span>{SKIN_LABELS[lastVisualSkin]}</span>
+          </button>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleCycleSkin}
+              title={`Skin: ${SKIN_LABELS[skin]} (click to switch)`}
+              aria-label={`Switch skin, current ${SKIN_LABELS[skin]}`}
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/85 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/75 hover:text-white"
+            >
+              <SkinIcon className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleTogglePin()}
+              title={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
+              aria-label={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
+              className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md shadow-lg transition-all hover:scale-105 ${
+                alwaysOnTop
+                  ? 'border-white/25 bg-black/55 text-[var(--aether-secondary)] hover:bg-black/75'
+                  : 'border-white/15 bg-black/50 text-white/60 hover:border-white/30 hover:bg-black/70 hover:text-white'
+              }`}
+            >
+              {alwaysOnTop ? <Pin className="h-3.5 w-3.5" /> : <PinOff className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={handleExpandToMain}
+              title="Restore Main Window"
+              aria-label="Restore Main Window"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/85 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/75 hover:text-white"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleClose}
+              title="Close Miniplayer"
+              aria-label="Close Miniplayer"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/80 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
-      )}
 
-      {/* Synced Lyrics Body */}
-      <div className="relative flex-1 min-h-0 overflow-hidden">
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-8 bg-gradient-to-b from-black/45 to-transparent" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10 bg-gradient-to-t from-black/55 to-transparent" />
+        {/* Full-Viewport High-Contrast Live-Synced Lyrics */}
+        <div data-no-drag className="relative z-10 flex-1 min-h-0 overflow-hidden">
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-10 bg-gradient-to-b from-black/65 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-14 bg-gradient-to-t from-black/75 to-transparent" />
 
-        {isSynced && lyrics ? (
-          <div
-            ref={scrollRef}
-            onScroll={() => {
-              if (!programmaticScrollRef.current) setFreeScrolling(true);
-            }}
-            className="aether-scroll h-full overflow-y-auto px-4 py-12 space-y-3.5"
-          >
-            {lyrics.lines.map((line, idx) => {
-              const rtl = isRtlText(line.text);
-              const isCurrent = idx === activeIdx;
-              const isPast = activeIdx >= 0 && idx < activeIdx;
-              const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : idx;
-              const words = computeLineWords(
-                line,
-                lyrics.lines[idx + 1],
-                effectiveMs,
-                isCurrent,
-                isPast
-              );
+          {isSynced && lyrics ? (
+            <div
+              ref={scrollRef}
+              onScroll={() => {
+                if (!programmaticScrollRef.current) setFreeScrolling(true);
+              }}
+              className="aether-scroll h-full overflow-y-auto px-5 py-12 space-y-4"
+            >
+              {lyrics.lines.map((line, idx) => {
+                const rtl = isRtlText(line.text);
+                const isCurrent = idx === activeIdx;
+                const isPast = activeIdx >= 0 && idx < activeIdx;
+                const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : idx;
+                const words = computeLineWords(
+                  line,
+                  lyrics.lines[idx + 1],
+                  effectiveMs,
+                  isCurrent,
+                  isPast
+                );
 
-              return (
-                <button
-                  key={`${idx}-${line.start_ms}`}
-                  ref={(el) => {
-                    lineRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  dir={rtl ? 'rtl' : 'ltr'}
-                  onClick={() => {
-                    setFreeScrolling(false);
-                    sendCmd('seek', { position_ms: Math.max(0, line.start_ms - offsetMs) });
-                  }}
-                  className={`block w-full rounded-xl px-2 py-1 transition-all duration-200 cursor-pointer hover:bg-white/[0.06] ${
-                    rtl ? 'text-right lyric-rtl' : 'text-left'
-                  } ${
-                    isCurrent
-                      ? 'opacity-100 scale-[1.02]'
-                      : dist === 1
-                        ? 'opacity-50 hover:opacity-90'
-                        : 'opacity-25 hover:opacity-80'
-                  }`}
-                >
-                  <div
-                    className={`font-bold leading-snug ${
+                return (
+                  <button
+                    key={`${idx}-${line.start_ms}`}
+                    ref={(el) => {
+                      lineRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    dir={rtl ? 'rtl' : 'ltr'}
+                    onClick={() => {
+                      setFreeScrolling(false);
+                      sendCmd('seek', { position_ms: Math.max(0, line.start_ms - offsetMs) });
+                    }}
+                    className={`block w-full rounded-xl px-2 py-1.5 transition-all duration-200 cursor-pointer hover:bg-white/[0.06] ${
+                      rtl ? 'text-right lyric-rtl' : 'text-left'
+                    } ${
                       isCurrent
-                        ? lyricsOnly
-                          ? 'text-xl'
-                          : 'text-[17px]'
-                        : lyricsOnly
-                          ? 'text-base'
-                          : 'text-sm'
+                        ? 'opacity-100 scale-[1.03]'
+                        : dist === 1
+                          ? 'opacity-55 hover:opacity-90'
+                          : 'opacity-25 hover:opacity-80'
                     }`}
                   >
-                    {words.map((w, wIdx) => (
-                      <React.Fragment key={wIdx}>
-                        <span
-                          className={
-                            w.isActive
-                              ? 'lyric-word lyric-word-active'
-                              : w.isSung
-                                ? 'lyric-word lyric-word-sung'
-                                : 'lyric-word'
-                          }
-                          style={
-                            w.isActive
-                              ? getWordFillStyle(w.progress, rtl)
-                              : undefined
-                          }
-                        >
-                          {w.text}
-                        </span>
-                        {wIdx < words.length - 1 ? ' ' : ''}
-                      </React.Fragment>
-                    ))}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ) : lyrics?.plain_text ? (
-          <div className="aether-scroll h-full overflow-y-auto px-4 py-6 space-y-2">
-            {lyrics.plain_text.split('\n').map((l, idx) => {
-              const trimmed = l.trim();
-              if (!trimmed) return <div key={idx} className="h-2" />;
-              const rtl = isRtlText(trimmed);
-              return (
-                <p
-                  key={idx}
-                  dir={rtl ? 'rtl' : 'ltr'}
-                  className={`text-sm font-medium text-white/80 ${
-                    rtl ? 'text-right lyric-rtl' : 'text-left'
-                  }`}
-                >
-                  {trimmed}
-                </p>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-white/45">
-            <Mic2 className="h-7 w-7 opacity-50" />
-            <span className="text-xs">
-              {track ? 'No synced lyrics for this track' : 'Waiting for music…'}
-            </span>
-          </div>
-        )}
+                    <div
+                      className={`font-extrabold leading-snug tracking-tight ${
+                        isCurrent ? 'text-[22px]' : 'text-[15px]'
+                      }`}
+                    >
+                      {words.map((w, wIdx) => (
+                        <React.Fragment key={wIdx}>
+                          <span
+                            className={
+                              w.isActive
+                                ? 'lyric-word lyric-word-active'
+                                : w.isSung
+                                  ? 'lyric-word lyric-word-sung'
+                                  : 'lyric-word'
+                            }
+                            style={
+                              w.isActive
+                                ? getWordFillStyle(w.progress, rtl)
+                                : undefined
+                            }
+                          >
+                            {w.text}
+                          </span>
+                          {wIdx < words.length - 1 ? ' ' : ''}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : lyrics?.sync_type === 'instrumental' ? (
+            <div className="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center">
+              <Music className="h-8 w-8 text-[var(--aether-secondary)] opacity-80" />
+              <div className="text-base font-bold text-white/90">Instrumental</div>
+              {track && (
+                <div className="truncate max-w-full text-xs text-white/55">
+                  {track.title} · {track.artist}
+                </div>
+              )}
+            </div>
+          ) : lyrics?.plain_text ? (
+            <div className="aether-scroll h-full overflow-y-auto px-5 py-10 space-y-2.5">
+              {lyrics.plain_text.split('\n').map((l, idx) => {
+                const trimmed = l.trim();
+                if (!trimmed) return <div key={idx} className="h-2" />;
+                const rtl = isRtlText(trimmed);
+                return (
+                  <p
+                    key={idx}
+                    dir={rtl ? 'rtl' : 'ltr'}
+                    className={`text-[15px] font-semibold leading-relaxed text-white/90 ${
+                      rtl ? 'text-right lyric-rtl' : 'text-left'
+                    }`}
+                  >
+                    {trimmed}
+                  </p>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center text-white/55">
+              <Mic2 className="h-8 w-8 opacity-55" />
+              <div className="text-sm font-semibold text-white/80">
+                {track ? 'No lyrics available for this track' : 'Waiting for music…'}
+              </div>
+              {track && (
+                <div className="truncate max-w-full text-xs text-white/50">
+                  {track.title} — {track.artist}
+                </div>
+              )}
+            </div>
+          )}
 
-        {freeScrolling && isSynced && (
-          <button
-            type="button"
-            onClick={() => {
-              setFreeScrolling(false);
-              lastActiveIdxRef.current = -1;
-            }}
-            className="accent-glow-btn absolute bottom-3 right-3 z-20 flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold text-white shadow-xl"
-          >
-            <Sparkles className="h-3 w-3" />
-            Resume sync
-          </button>
-        )}
-      </div>
-
-      {/* Bottom Seekbar + Compact Controls */}
-      <div
-        className={`relative z-20 shrink-0 border-t border-white/[0.08] bg-black/35 px-3.5 transition-all ${
-          lyricsOnly
-            ? 'py-2 opacity-30 group-hover/mini:opacity-100'
-            : 'py-2.5 opacity-100'
-        }`}
-      >
-        <div
-          onClick={handleSeekClick}
-          className="group relative flex h-4 cursor-pointer items-center"
-        >
-          <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/15">
-            {durationSec > 0 &&
-              loopy?.skip_zones?.map((z) => (
-                <div
-                  key={z.id}
-                  className="skip-zone-stripes absolute inset-y-0"
-                  style={{
-                    left: `${(z.start_sec / durationSec) * 100}%`,
-                    width: `${Math.max(1, ((z.end_sec - z.start_sec) / durationSec) * 100)}%`,
-                  }}
-                />
-              ))}
-            {aPct !== null && bPct !== null && bPct > aPct && (
-              <div
-                className="absolute inset-y-0 rounded-full"
-                style={{
-                  left: `${aPct}%`,
-                  width: `${bPct - aPct}%`,
-                  background:
-                    'linear-gradient(90deg, rgba(168,85,247,0.75), rgba(56,189,248,0.75))',
-                }}
-              />
-            )}
-            <div
-              className="absolute inset-y-0 left-0 rounded-full"
-              style={{
-                width: `${progressPct}%`,
-                background: `linear-gradient(90deg, ${accent}, ${secondary})`,
+          {freeScrolling && isSynced && (
+            <button
+              type="button"
+              onClick={() => {
+                setFreeScrolling(false);
+                lastActiveIdxRef.current = -1;
               }}
-            />
-          </div>
+              className="accent-glow-btn absolute bottom-16 right-3 z-20 flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-xl"
+            >
+              <Sparkles className="h-3 w-3" />
+              Resume sync
+            </button>
+          )}
         </div>
 
-        {!lyricsOnly && (
-          <div className="mt-1 flex items-center justify-between">
-            <span className="font-mono text-[10px] text-white/50">
-              {formatTime(livePosMs)}
-            </span>
+        {/* Hover-Revealed Bottom Transport Bar */}
+        <div
+          data-no-drag
+          className="absolute inset-x-0 bottom-0 z-30 flex flex-col gap-1.5 bg-gradient-to-t from-black/92 via-black/75 to-transparent px-3.5 pt-6 pb-3 opacity-0 group-hover/mini:opacity-100 focus-within:opacity-100 transition-opacity duration-200"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-bold text-white">
+                {track?.title || 'Nothing playing'}
+              </div>
+              <div className="truncate text-[10.5px] text-white/65">
+                {track?.artist || 'Play a song in Aether'}
+              </div>
+            </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
                 onClick={() => sendCmd('prev')}
-                className="flex h-7 w-7 items-center justify-center rounded-full text-white/80 hover:bg-white/10 hover:text-white"
+                title="Previous"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-colors"
               >
                 <SkipBack className="h-3.5 w-3.5 fill-current" />
               </button>
               <button
                 type="button"
                 onClick={() => sendCmd('toggle')}
-                className="accent-glow-btn flex h-8 w-8 items-center justify-center rounded-full text-white"
+                title={isPlaying ? 'Pause' : 'Play'}
+                className="accent-glow-btn flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white"
               >
-                {syncState?.is_playing ? (
+                {isPlaying ? (
                   <Pause className="h-4 w-4 fill-current" />
                 ) : (
                   <Play className="h-4 w-4 fill-current translate-x-[1px]" />
@@ -559,34 +685,807 @@ export const MiniplayerApp: React.FC = () => {
               <button
                 type="button"
                 onClick={() => sendCmd('next')}
-                className="flex h-7 w-7 items-center justify-center rounded-full text-white/80 hover:bg-white/10 hover:text-white"
+                title="Next"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-colors"
               >
                 <SkipForward className="h-3.5 w-3.5 fill-current" />
               </button>
+            </div>
+          </div>
+
+          <div
+            ref={seekTrackRef}
+            onPointerDown={handleSeekPointerDown}
+            className="group/seek relative flex h-3.5 cursor-pointer items-center"
+          >
+            <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/18">
+              <div
+                className="absolute inset-y-0 left-0 rounded-full"
+                style={{
+                  width: `${progressPct}%`,
+                  background: `linear-gradient(90deg, ${accent}, ${secondary})`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onPointerDown={handleRootPointerDown}
+      className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[22px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
+      style={{
+        background: `radial-gradient(circle at 20% 15%, color-mix(in srgb, ${accent} 38%, rgba(12,14,24,0.96)), rgba(9, 10, 18, 0.96) 60%, color-mix(in srgb, ${secondary} 26%, rgba(8,10,18,0.98)))`,
+      }}
+    >
+      {/* Background Artwork / Ambient Layer */}
+      {!lyricsOpen ? (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          {skin === 'cover' ? (
+            <>
+              {artUrl ? (
+                <img
+                  src={artUrl}
+                  alt={track?.title || 'Album cover'}
+                  className="h-full w-full object-cover transition-transform duration-700 group-hover/mini:scale-[1.03]"
+                />
+              ) : (
+                <div
+                  className="flex h-full w-full items-center justify-center"
+                  style={{
+                    background: `radial-gradient(circle at 30% 25%, color-mix(in srgb, ${accent} 45%, #181426), #0b0c14 75%)`,
+                  }}
+                >
+                  <Music className="h-14 w-14 text-white/25" />
+                </div>
+              )}
+              <div className="absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/65 via-black/20 to-transparent" />
+              <div className="absolute inset-x-0 bottom-0 h-52 bg-gradient-to-t from-black/95 via-black/70 to-transparent" />
+            </>
+          ) : (
+            <>
+              {artUrl && (
+                <img
+                  src={artUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="h-full w-full scale-125 object-cover opacity-40 blur-2xl"
+                />
+              )}
+              <div
+                className="absolute inset-0"
+                style={{
+                  background: `radial-gradient(circle at 50% 34%, color-mix(in srgb, ${accent} 22%, transparent), rgba(8, 10, 18, 0.88) 78%)`,
+                }}
+              />
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          {artUrl && (
+            <img
+              src={artUrl}
+              alt=""
+              aria-hidden="true"
+              className="h-full w-full scale-125 object-cover opacity-28 blur-2xl"
+            />
+          )}
+          <div className="absolute inset-0 bg-black/55" />
+        </div>
+      )}
+
+      {/* Floating Top-Left Subtle Skin / Loop Status Chip */}
+      <div className="pointer-events-none absolute top-2.5 left-3 z-30 flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white/80 backdrop-blur-md">
+          <span
+            className="h-1.5 w-1.5 rounded-full"
+            style={{
+              background: `linear-gradient(135deg, ${accent}, ${secondary})`,
+              boxShadow: `0 0 8px ${accent}`,
+            }}
+          />
+          <span>{SKIN_LABELS[skin]}</span>
+        </span>
+        {loopy?.loop_enabled && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold backdrop-blur-md"
+            style={{
+              borderColor: `color-mix(in srgb, ${accent} 55%, rgba(255,255,255,0.2))`,
+              background: `color-mix(in srgb, ${accent} 25%, rgba(0,0,0,0.55))`,
+            }}
+          >
+            A–B
+          </span>
+        )}
+      </div>
+
+      {/* Floating Top-Right Dark Glass Circular Controls */}
+      <div
+        data-no-drag
+        className="absolute top-2.5 right-2.5 z-30 flex items-center gap-1"
+      >
+        <button
+          type="button"
+          onClick={handleCycleSkin}
+          title={`Skin: ${SKIN_LABELS[skin]} (click to switch)`}
+          aria-label={`Switch skin, current ${SKIN_LABELS[skin]}`}
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/50 text-white/85 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/70 hover:text-white"
+        >
+          <SkinIcon className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setLyricsOpen((v) => !v)}
+          title={lyricsOpen ? 'Collapse Lyrics Drawer' : 'Open Lyrics Drawer'}
+          aria-label={lyricsOpen ? 'Collapse Lyrics Drawer' : 'Open Lyrics Drawer'}
+          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md shadow-lg transition-all hover:scale-105 ${
+            lyricsOpen
+              ? 'border-white/40 text-white'
+              : 'border-white/15 bg-black/50 text-white/80 hover:border-white/30 hover:bg-black/70 hover:text-white'
+          }`}
+          style={
+            lyricsOpen
+              ? {
+                  background: `color-mix(in srgb, ${accent} 45%, rgba(12,14,24,0.75))`,
+                  boxShadow: `0 0 12px color-mix(in srgb, ${accent} 55%, transparent)`,
+                }
+              : undefined
+          }
+        >
+          <Mic2 className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleTogglePin()}
+          title={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
+          aria-label={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
+          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md shadow-lg transition-all hover:scale-105 ${
+            alwaysOnTop
+              ? 'border-white/25 bg-black/55 text-[var(--aether-secondary)] hover:bg-black/75'
+              : 'border-white/15 bg-black/50 text-white/60 hover:border-white/30 hover:bg-black/70 hover:text-white'
+          }`}
+        >
+          {alwaysOnTop ? <Pin className="h-3.5 w-3.5" /> : <PinOff className="h-3.5 w-3.5" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleExpandToMain}
+          title="Restore Main Window"
+          aria-label="Restore Main Window"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/50 text-white/85 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/70 hover:text-white"
+        >
+          <Maximize2 className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleClose}
+          title="Close Miniplayer"
+          aria-label="Close Miniplayer"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/80 backdrop-blur-md shadow-lg opacity-0 group-hover/mini:opacity-100 focus:opacity-100 transition-all duration-150 hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Main Compact Player Stage (320x320 full-bleed OR compact top header when Lyrics Drawer is open) */}
+      <div
+        className={`relative z-10 flex flex-col justify-between ${
+          lyricsOpen ? 'shrink-0 px-3.5 pt-10 pb-2.5' : 'flex-1 min-h-0 px-3.5 pt-10 pb-3'
+        }`}
+      >
+        {/* Skin Visual Stage */}
+        {!lyricsOpen ? (
+          <div className="flex flex-1 min-h-0 items-center justify-center">
+            {skin === 'vinyl' && (
+              <div className="relative flex items-center justify-center -mt-2">
+                {/* Ambient glow behind vinyl */}
+                <div
+                  className="pointer-events-none absolute h-44 w-44 rounded-full opacity-45 blur-xl"
+                  style={{
+                    background: `radial-gradient(circle, ${accent}, ${secondary} 65%, transparent)`,
+                  }}
+                />
+                {/* Grooved Spinning Disc */}
+                <div
+                  className={`relative flex h-[168px] w-[168px] items-center justify-center rounded-full border border-white/15 shadow-[0_14px_38px_rgba(0,0,0,0.8)] ${
+                    isPlaying ? 'animate-vinyl' : 'animate-vinyl-paused'
+                  }`}
+                  style={{
+                    backgroundImage: `
+                      conic-gradient(from 30deg, transparent 0deg, rgba(255,255,255,0.12) 28deg, transparent 62deg, transparent 185deg, rgba(255,255,255,0.09) 215deg, transparent 250deg),
+                      repeating-radial-gradient(circle at center, rgba(255,255,255,0.06) 0px, rgba(255,255,255,0.01) 1.5px, rgba(10,11,18,0.92) 3px)
+                    `,
+                    backgroundColor: '#0c0d14',
+                  }}
+                >
+                  {/* Inner Label Ring */}
+                  <div className="relative h-[68px] w-[68px] overflow-hidden rounded-full border-2 border-white/25 bg-black/60 shadow-inner">
+                    {artUrl ? (
+                      <img
+                        src={artUrl}
+                        alt={track?.title || 'Vinyl Label'}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div
+                        className="flex h-full w-full items-center justify-center"
+                        style={{
+                          background: `linear-gradient(135deg, ${accent}, ${secondary})`,
+                        }}
+                      >
+                        <Music className="h-5 w-5 text-white/80" />
+                      </div>
+                    )}
+                    {/* Spindle Hole */}
+                    <div className="absolute left-1/2 top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/40 bg-[#08090f] shadow-inner" />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {skin === 'cassette' && (
+              <div className="relative -mt-1 flex flex-col items-center">
+                <div
+                  className="relative flex h-[146px] w-[254px] flex-col justify-between overflow-hidden rounded-2xl border border-white/20 bg-gradient-to-b from-white/[0.13] via-[#151722]/90 to-black/92 p-2.5 shadow-[0_18px_42px_rgba(0,0,0,0.75)] backdrop-blur-md"
+                >
+                  {/* Corner Screws */}
+                  <span className="absolute left-2 top-2 h-1.5 w-1.5 rounded-full bg-white/30" />
+                  <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-white/30" />
+                  <span className="absolute bottom-2 left-2 h-1.5 w-1.5 rounded-full bg-white/30" />
+                  <span className="absolute bottom-2 right-2 h-1.5 w-1.5 rounded-full bg-white/30" />
+
+                  {/* Cassette Label Area */}
+                  <div className="relative mx-2 mt-0.5 flex items-center gap-2 overflow-hidden rounded-lg border border-white/15 bg-black/55 px-2 py-1.5">
+                    <div
+                      className="absolute inset-x-0 top-0 h-0.5"
+                      style={{
+                        background: `linear-gradient(90deg, ${accent}, ${secondary})`,
+                      }}
+                    />
+                    <div className="h-8 w-8 shrink-0 overflow-hidden rounded border border-white/15 bg-white/10">
+                      {artUrl ? (
+                        <img
+                          src={artUrl}
+                          alt={track?.title || 'Cassette art'}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center text-white/40">
+                          <Music className="h-4 w-4" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[10px] font-bold uppercase tracking-wider text-white/90">
+                        {track?.title || 'AETHER TYPE-II'}
+                      </div>
+                      <div className="truncate text-[9px] text-white/55">
+                        {track?.artist || 'HI-FI CHROME • 90 MIN'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Translucent Tape Window with Dual Spinning Reels */}
+                  <div className="relative mx-4 flex h-12 items-center justify-between overflow-hidden rounded-lg border border-white/20 bg-black/80 px-4 shadow-inner">
+                    {/* Subtle Artwork Reflection Inside Window */}
+                    {artUrl && (
+                      <img
+                        src={artUrl}
+                        alt=""
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-20 blur-[1px]"
+                      />
+                    )}
+                    {/* Tape Ribbon Bridge */}
+                    <div className="pointer-events-none absolute inset-x-10 top-1/2 h-3 -translate-y-1/2 border-y border-white/10 bg-[#1a1312]/80" />
+
+                    {/* Left Reel */}
+                    <div
+                      className={`relative z-10 flex h-9 w-9 items-center justify-center rounded-full border-2 border-white/35 bg-[#0e1018]/90 ${
+                        isPlaying ? 'animate-vinyl' : 'animate-vinyl-paused'
+                      }`}
+                    >
+                      <span className="h-full w-[1.5px] bg-white/30" />
+                      <span className="absolute h-[1.5px] w-full bg-white/30" />
+                      <span className="absolute h-3 w-3 rounded-full border border-white/40 bg-black" />
+                    </div>
+
+                    <div className="relative z-10 rounded px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest text-white/45 bg-black/60">
+                      C-90
+                    </div>
+
+                    {/* Right Reel */}
+                    <div
+                      className={`relative z-10 flex h-9 w-9 items-center justify-center rounded-full border-2 border-white/35 bg-[#0e1018]/90 ${
+                        isPlaying ? 'animate-vinyl' : 'animate-vinyl-paused'
+                      }`}
+                    >
+                      <span className="h-full w-[1.5px] bg-white/30" />
+                      <span className="absolute h-[1.5px] w-full bg-white/30" />
+                      <span className="absolute h-3 w-3 rounded-full border border-white/40 bg-black" />
+                    </div>
+                  </div>
+
+                  {/* Bottom Trapezoid Capstan Housing */}
+                  <div className="mx-auto flex h-3 w-32 items-center justify-between rounded-t-md border-x border-t border-white/15 bg-black/70 px-4">
+                    <span className="h-1 w-1 rounded-full bg-white/30" />
+                    <span className="h-1 w-6 rounded-full bg-white/15" />
+                    <span className="h-1 w-1 rounded-full bg-white/30" />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Compact Header Strip when Lyrics Drawer is Expanded */
+          <div className="mb-1.5 flex items-center gap-2.5">
+            {skin === 'vinyl' ? (
+              <div
+                className={`relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/20 bg-[#0d0f17] shadow-lg ${
+                  isPlaying ? 'animate-vinyl' : 'animate-vinyl-paused'
+                }`}
+                style={{
+                  backgroundImage:
+                    'repeating-radial-gradient(circle at center, rgba(255,255,255,0.06) 0px, rgba(10,11,18,0.92) 2.5px)',
+                }}
+              >
+                <div className="h-6 w-6 overflow-hidden rounded-full border border-white/25">
+                  {artUrl ? (
+                    <img src={artUrl} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <div
+                      className="h-full w-full"
+                      style={{ background: accent }}
+                    />
+                  )}
+                </div>
+                <div className="absolute h-1.5 w-1.5 rounded-full bg-black border border-white/40" />
+              </div>
+            ) : skin === 'cassette' ? (
+              <div className="relative flex h-11 w-14 shrink-0 flex-col justify-between overflow-hidden rounded-lg border border-white/20 bg-black/70 p-1 shadow-lg">
+                <div
+                  className="h-1 w-full rounded-full"
+                  style={{
+                    background: `linear-gradient(90deg, ${accent}, ${secondary})`,
+                  }}
+                />
+                <div className="flex items-center justify-between px-1">
+                  <span
+                    className={`h-3.5 w-3.5 rounded-full border border-white/45 ${
+                      isPlaying ? 'animate-vinyl' : 'animate-vinyl-paused'
+                    }`}
+                  />
+                  <span
+                    className={`h-3.5 w-3.5 rounded-full border border-white/45 ${
+                      isPlaying ? 'animate-vinyl' : 'animate-vinyl-paused'
+                    }`}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-white/15 bg-white/10 shadow-lg">
+                {artUrl ? (
+                  <img
+                    src={artUrl}
+                    alt={track?.title || 'Cover'}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-white/35">
+                    <Music className="h-5 w-5" />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] font-bold leading-tight text-white">
+                {track?.title || 'Nothing playing'}
+              </div>
+              <div className="truncate text-[11px] text-white/65">
+                {track?.artist || 'Play a song in Aether'}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Bottom HUD: Track Info (in 320x320) + Inline A/B Loop + Transport + Volume + Seekbar */}
+        <div className="flex flex-col gap-1.5">
+          {/* Track Title + Inline A/B Loop Row */}
+          <div className="flex items-end justify-between gap-2">
+            {!lyricsOpen ? (
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-bold leading-snug text-white drop-shadow">
+                  {track?.title || 'Nothing playing'}
+                </div>
+                <div className="truncate text-[11px] text-white/70">
+                  {track?.artist || 'Play a song in Aether'}
+                </div>
+              </div>
+            ) : (
+              <div className="text-[10px] font-medium text-white/50">
+                {hasLoopPoints ? 'A–B Loop' : 'Loop Points'}
+              </div>
+            )}
+
+            {/* Inline A / B Loop Start & End Buttons */}
+            <div data-no-drag className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                disabled={!track}
+                onClick={handleSetLoopA}
+                title={
+                  loopy?.start_sec != null
+                    ? `Loop A: ${formatSecPrecise(loopy.start_sec)} (click to update)`
+                    : 'Set Loop Start (A)'
+                }
+                className={`flex h-6 min-w-[24px] cursor-pointer items-center justify-center rounded-md border px-1.5 text-[10px] font-bold transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
+                  loopy?.start_sec != null
+                    ? 'border-white/35 text-white shadow-sm'
+                    : 'border-white/15 bg-black/45 text-white/75 hover:border-white/30 hover:bg-white/15 hover:text-white'
+                }`}
+                style={
+                  loopy?.start_sec != null
+                    ? {
+                        background: `color-mix(in srgb, ${accent} 42%, rgba(0,0,0,0.6))`,
+                      }
+                    : undefined
+                }
+              >
+                A
+              </button>
+
+              <button
+                type="button"
+                disabled={!track}
+                onClick={handleSetLoopB}
+                title={
+                  loopy?.end_sec != null
+                    ? `Loop B: ${formatSecPrecise(loopy.end_sec)} (click to update)`
+                    : 'Set Loop End (B)'
+                }
+                className={`flex h-6 min-w-[24px] cursor-pointer items-center justify-center rounded-md border px-1.5 text-[10px] font-bold transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
+                  loopy?.end_sec != null
+                    ? 'border-white/35 text-white shadow-sm'
+                    : 'border-white/15 bg-black/45 text-white/75 hover:border-white/30 hover:bg-white/15 hover:text-white'
+                }`}
+                style={
+                  loopy?.end_sec != null
+                    ? {
+                        background: `color-mix(in srgb, ${secondary} 42%, rgba(0,0,0,0.6))`,
+                      }
+                    : undefined
+                }
+              >
+                B
+              </button>
+
+              {hasLoopPoints && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => sendCmd('toggle-loop')}
+                    title={loopy?.loop_enabled ? 'Disable A–B Loop' : 'Enable A–B Loop'}
+                    className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border transition-all ${
+                      loopy?.loop_enabled
+                        ? 'border-white/40 text-white'
+                        : 'border-white/15 bg-black/45 text-white/65 hover:text-white'
+                    }`}
+                    style={
+                      loopy?.loop_enabled
+                        ? {
+                            background: `linear-gradient(135deg, ${accent}, ${secondary})`,
+                          }
+                        : undefined
+                    }
+                  >
+                    <Repeat2 className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendCmd('clear-loop')}
+                    title="Clear A–B Loop"
+                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-white/15 bg-black/45 text-white/60 hover:border-rose-400/40 hover:bg-rose-500/30 hover:text-white transition-all"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Transport + Mute + Volume Slider Row */}
+          <div className="flex items-center justify-between gap-2">
+            {/* Transport */}
+            <div data-no-drag className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => sendCmd('toggle-shuffle')}
+                title={syncState?.shuffle ? 'Shuffle On' : 'Shuffle Off'}
+                className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-white/10 ${
+                  syncState?.shuffle
+                    ? 'text-[var(--aether-secondary)]'
+                    : 'text-white/55 hover:text-white'
+                }`}
+              >
+                <Shuffle className="h-3 w-3" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => sendCmd('prev')}
+                title="Previous"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-colors"
+              >
+                <SkipBack className="h-3.5 w-3.5 fill-current" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => sendCmd('toggle')}
+                title={isPlaying ? 'Pause' : 'Play'}
+                className="accent-glow-btn flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white"
+              >
+                {isPlaying ? (
+                  <Pause className="h-4 w-4 fill-current" />
+                ) : (
+                  <Play className="h-4 w-4 fill-current translate-x-[1px]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => sendCmd('next')}
+                title="Next"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-colors"
+              >
+                <SkipForward className="h-3.5 w-3.5 fill-current" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => sendCmd('repeat')}
                 title={`Repeat: ${syncState?.repeat_mode ?? 'off'}`}
-                className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/10 ${
+                className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-white/10 ${
                   syncState?.repeat_mode && syncState.repeat_mode !== 'off'
                     ? 'text-[var(--aether-secondary)]'
-                    : 'text-white/50 hover:text-white'
+                    : 'text-white/55 hover:text-white'
                 }`}
               >
                 {syncState?.repeat_mode === 'one' ? (
-                  <Repeat1 className="h-3.5 w-3.5" />
+                  <Repeat1 className="h-3 w-3" />
                 ) : (
-                  <Repeat className="h-3.5 w-3.5" />
+                  <Repeat className="h-3 w-3" />
                 )}
               </button>
             </div>
 
-            <span className="font-mono text-[10px] text-white/50">
-              {formatTime(durationMs)}
-            </span>
+            {/* Mute + Volume Slider */}
+            <div data-no-drag className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                title={localVolume <= 0.01 ? 'Unmute' : 'Mute'}
+                className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/75 hover:bg-white/10 hover:text-white transition-colors"
+              >
+                <VolumeIcon className="h-3.5 w-3.5" />
+              </button>
+              <input
+                type="range"
+                data-no-drag
+                aria-label="Miniplayer Volume"
+                min={0}
+                max={1}
+                step={0.01}
+                value={localVolume}
+                onPointerDown={() => {
+                  isDraggingVolRef.current = true;
+                }}
+                onChange={handleVolumeChange}
+                className="glass-range w-[76px]"
+              />
+            </div>
           </div>
-        )}
+
+          {/* Bottom Interactive Seekbar */}
+          <div data-no-drag className="flex flex-col">
+            <div
+              ref={seekTrackRef}
+              onPointerDown={handleSeekPointerDown}
+              className="group/seek relative flex h-4 cursor-pointer items-center"
+            >
+              <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                {durationSec > 0 &&
+                  loopy?.skip_zones?.map((z) => (
+                    <div
+                      key={z.id}
+                      className="skip-zone-stripes absolute inset-y-0"
+                      style={{
+                        left: `${(z.start_sec / durationSec) * 100}%`,
+                        width: `${Math.max(1, ((z.end_sec - z.start_sec) / durationSec) * 100)}%`,
+                      }}
+                    />
+                  ))}
+                {aPct !== null && bPct !== null && bPct > aPct && (
+                  <div
+                    className="absolute inset-y-0 rounded-full"
+                    style={{
+                      left: `${aPct}%`,
+                      width: `${bPct - aPct}%`,
+                      opacity: loopy?.loop_enabled ? 0.9 : 0.45,
+                      background: `linear-gradient(90deg, ${accent}, ${secondary})`,
+                    }}
+                  />
+                )}
+                <div
+                  className="absolute inset-y-0 left-0 rounded-full"
+                  style={{
+                    width: `${progressPct}%`,
+                    background: `linear-gradient(90deg, ${accent}, ${secondary})`,
+                  }}
+                />
+              </div>
+
+              {aPct !== null && (
+                <span
+                  className="pointer-events-none absolute top-1/2 h-2.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/85"
+                  style={{ left: `${aPct}%` }}
+                />
+              )}
+              {bPct !== null && (
+                <span
+                  className="pointer-events-none absolute top-1/2 h-2.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-300"
+                  style={{ left: `${bPct}%` }}
+                />
+              )}
+              <span
+                className="pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow opacity-0 group-hover/seek:opacity-100 transition-opacity"
+                style={{ left: `${progressPct}%` }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between font-mono text-[10px] leading-none text-white/55">
+              <span>{formatTime(displayPosMs)}</span>
+              <span>{formatTime(durationMs)}</span>
+            </div>
+          </div>
+        </div>
       </div>
+
+      {/* Expandable Frosted-Glass Synced Lyrics Drawer (320x440) */}
+      {lyricsOpen && (
+        <div
+          data-no-drag
+          className="relative z-10 flex-1 min-h-0 overflow-hidden border-t border-white/12 bg-black/45 backdrop-blur-xl"
+        >
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-black/50 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-8 bg-gradient-to-t from-black/60 to-transparent" />
+
+          {isSynced && lyrics ? (
+            <div
+              ref={scrollRef}
+              onScroll={() => {
+                if (!programmaticScrollRef.current) setFreeScrolling(true);
+              }}
+              className="aether-scroll h-full overflow-y-auto px-4 py-7 space-y-3"
+            >
+              {lyrics.lines.map((line, idx) => {
+                const rtl = isRtlText(line.text);
+                const isCurrent = idx === activeIdx;
+                const isPast = activeIdx >= 0 && idx < activeIdx;
+                const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : idx;
+                const words = computeLineWords(
+                  line,
+                  lyrics.lines[idx + 1],
+                  effectiveMs,
+                  isCurrent,
+                  isPast
+                );
+
+                return (
+                  <button
+                    key={`${idx}-${line.start_ms}`}
+                    ref={(el) => {
+                      lineRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    dir={rtl ? 'rtl' : 'ltr'}
+                    onClick={() => {
+                      setFreeScrolling(false);
+                      sendCmd('seek', { position_ms: Math.max(0, line.start_ms - offsetMs) });
+                    }}
+                    className={`block w-full rounded-xl px-2 py-1 transition-all duration-200 cursor-pointer hover:bg-white/[0.06] ${
+                      rtl ? 'text-right lyric-rtl' : 'text-left'
+                    } ${
+                      isCurrent
+                        ? 'opacity-100 scale-[1.02]'
+                        : dist === 1
+                          ? 'opacity-50 hover:opacity-90'
+                          : 'opacity-25 hover:opacity-80'
+                    }`}
+                  >
+                    <div
+                      className={`font-bold leading-snug ${
+                        isCurrent ? 'text-[16px]' : 'text-[13px]'
+                      }`}
+                    >
+                      {words.map((w, wIdx) => (
+                        <React.Fragment key={wIdx}>
+                          <span
+                            className={
+                              w.isActive
+                                ? 'lyric-word lyric-word-active'
+                                : w.isSung
+                                  ? 'lyric-word lyric-word-sung'
+                                  : 'lyric-word'
+                            }
+                            style={
+                              w.isActive
+                                ? getWordFillStyle(w.progress, rtl)
+                                : undefined
+                            }
+                          >
+                            {w.text}
+                          </span>
+                          {wIdx < words.length - 1 ? ' ' : ''}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : lyrics?.plain_text ? (
+            <div className="aether-scroll h-full overflow-y-auto px-4 py-5 space-y-2">
+              {lyrics.plain_text.split('\n').map((l, idx) => {
+                const trimmed = l.trim();
+                if (!trimmed) return <div key={idx} className="h-2" />;
+                const rtl = isRtlText(trimmed);
+                return (
+                  <p
+                    key={idx}
+                    dir={rtl ? 'rtl' : 'ltr'}
+                    className={`text-[13px] font-medium text-white/80 ${
+                      rtl ? 'text-right lyric-rtl' : 'text-left'
+                    }`}
+                  >
+                    {trimmed}
+                  </p>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-white/45">
+              <Mic2 className="h-6 w-6 opacity-50" />
+              <span className="text-xs">
+                {track ? 'No synced lyrics for this track' : 'Waiting for music…'}
+              </span>
+            </div>
+          )}
+
+          {freeScrolling && isSynced && (
+            <button
+              type="button"
+              onClick={() => {
+                setFreeScrolling(false);
+                lastActiveIdxRef.current = -1;
+              }}
+              className="accent-glow-btn absolute bottom-3 right-3 z-20 flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-xl"
+            >
+              <Sparkles className="h-3 w-3" />
+              Resume sync
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

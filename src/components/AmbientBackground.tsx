@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { hexToRgb } from '../lib/format';
+import { getThumbnailUrl, hexToRgb } from '../lib/format';
 import { audioEngine } from '../lib/audioEngine';
 import {
   applyGlassPrefsToDom,
@@ -17,6 +17,24 @@ interface AmbientBackgroundProps {
   intensity?: number;
   className?: string;
   reactive?: boolean;
+  forceMusicBackground?: boolean;
+}
+
+function syncElementColorAttributes(prefs: GlassPrefs): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  const ec = prefs.elementColors ?? {};
+
+  const toggleAttr = (attr: string, active: boolean) => {
+    if (active) root.setAttribute(attr, 'true');
+    else root.removeAttribute(attr);
+  };
+
+  toggleAttr('data-custom-panels', Boolean(ec.panelsAndCards));
+  toggleAttr('data-custom-text', Boolean(ec.text));
+  toggleAttr('data-custom-muted', Boolean(ec.mutedText));
+  toggleAttr('data-custom-buttons', Boolean(ec.buttons || ec.buttonText));
+  toggleAttr('data-custom-play', Boolean(ec.playButton || ec.playIcon));
 }
 
 export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
@@ -24,27 +42,49 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
   secondaryOverride,
   intensity = 1,
   className = '',
+  forceMusicBackground = false,
 }) => {
   const storeAccent = usePlayerStore((s) => s.accentColor);
   const storeSecondary = usePlayerStore((s) => s.secondaryColor);
-  const [prefs, setPrefs] = useState<GlassPrefs>(() => loadGlassPrefs());
+  const storeGlassPrefs = usePlayerStore((s) => s.glassPrefs);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
+  const blurredArtwork = usePlayerStore((s) => s.appearanceSettings.blurredArtwork);
+  const artworkQuality = usePlayerStore((s) => s.appearanceSettings.artworkQuality);
+  const performanceSettings = usePlayerStore((s) => s.performanceSettings);
+
+  const [prefs, setPrefs] = useState<GlassPrefs>(() => storeGlassPrefs || loadGlassPrefs());
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
+    setPrefs(storeGlassPrefs);
+    applyGlassPrefsToDom(storeGlassPrefs);
+    syncElementColorAttributes(storeGlassPrefs);
+  }, [storeGlassPrefs]);
+
+  useEffect(() => {
     applyGlassPrefsToDom(prefs);
+    syncElementColorAttributes(prefs);
     const onThemeChange = (e: Event) => {
       const detail = (e as CustomEvent<GlassPrefs>).detail;
-      if (detail) setPrefs(detail);
-      else setPrefs(loadGlassPrefs());
+      const next = detail || loadGlassPrefs();
+      setPrefs(next);
+      syncElementColorAttributes(next);
     };
     window.addEventListener('aether-theme-changed', onThemeChange);
     return () => window.removeEventListener('aether-theme-changed', onThemeChange);
   }, []);
 
+  const allPalettes = [...OVERGLOW_THEMES, ...(prefs.customColorThemes ?? [])];
   const activeTheme =
-    OVERGLOW_THEMES.find((t) => t.id === prefs.themeId) || OVERGLOW_THEMES[0];
+    allPalettes.find((t) => t.id === prefs.themeId) || OVERGLOW_THEMES[0];
+
+  const ec = prefs.elementColors ?? {};
   const accent =
     accentOverride ??
+    ec.accent ??
+    prefs.accentOverride ??
     (activeTheme.id === 'from_song' ? storeAccent : activeTheme.accent);
   const secondary =
     secondaryOverride ??
@@ -54,15 +94,52 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
   const [sr, sg, sb] = hexToRgb(secondary);
   const boost = Math.min(1.25, Math.max(0.7, intensity));
 
-  // Subtle, refined Overglow obsidian-velvet backdrop (never muddy neon soup!)
-  const backgroundImage = [
-    `radial-gradient(ellipse 68% 58% at 18% 12%, rgba(${ar}, ${ag}, ${ab}, ${(0.20 * boost).toFixed(3)}) 0%, transparent 65%)`,
-    `radial-gradient(ellipse 62% 54% at 84% 18%, rgba(${sr}, ${sg}, ${sb}, ${(0.16 * boost).toFixed(3)}) 0%, transparent 65%)`,
-    `radial-gradient(ellipse 70% 50% at 50% 92%, rgba(${ar}, ${ag}, ${ab}, ${(0.12 * boost).toFixed(3)}) 0%, transparent 62%)`,
-    `linear-gradient(180deg, rgba(10, 9, 16, 0.25) 0%, rgba(7, 6, 12, 0.62) 100%)`,
-  ].join(', ');
+  const isThemeBgMode = !forceMusicBackground && prefs.backgroundMode === 'theme';
+  const customBackground = ec.background;
+
+  const blurredArtUrl =
+    !isThemeBgMode &&
+    (forceMusicBackground || blurredArtwork) &&
+    currentTrack?.artwork_url
+      ? getThumbnailUrl(currentTrack.artwork_url, proxyPort, 'card', artworkQuality)
+      : '';
+
+  let backgroundColor = customBackground || activeTheme.bg;
+  let backgroundImage: string;
+
+  if (customBackground) {
+    // Bypass hardcoded dark gradient overlay when Element Colors -> Background is set
+    backgroundImage = isThemeBgMode
+      ? 'none'
+      : [
+          `radial-gradient(ellipse 68% 58% at 18% 12%, rgba(${ar}, ${ag}, ${ab}, ${(0.14 * boost).toFixed(3)}) 0%, transparent 65%)`,
+          `radial-gradient(ellipse 62% 54% at 84% 18%, rgba(${sr}, ${sg}, ${sb}, ${(0.11 * boost).toFixed(3)}) 0%, transparent 65%)`,
+        ].join(', ');
+  } else if (isThemeBgMode) {
+    // Pure theme background using --bg-top / --bg-bottom (no album wash, no hardcoded dark overlay)
+    if (prefs.windowStyle === 'spotify' && activeTheme.id === 'from_song') {
+      backgroundColor = '#121212';
+      backgroundImage = 'linear-gradient(180deg, #181818 0%, #121212 42%, #0a0a0a 100%)';
+    } else {
+      backgroundColor = activeTheme.bgBottom;
+      backgroundImage = [
+        `radial-gradient(ellipse 72% 52% at 18% 10%, rgba(${ar}, ${ag}, ${ab}, ${(0.16 * boost).toFixed(3)}) 0%, transparent 64%)`,
+        `radial-gradient(ellipse 60% 48% at 84% 16%, rgba(${sr}, ${sg}, ${sb}, ${(0.12 * boost).toFixed(3)}) 0%, transparent 64%)`,
+        `linear-gradient(180deg, var(--bg-top, ${activeTheme.bgTop}) 0%, var(--bg-bottom, ${activeTheme.bgBottom}) 100%)`,
+      ].join(', ');
+    }
+  } else {
+    // Music-reactive Overglow obsidian-velvet backdrop
+    backgroundImage = [
+      `radial-gradient(ellipse 68% 58% at 18% 12%, rgba(${ar}, ${ag}, ${ab}, ${(0.20 * boost).toFixed(3)}) 0%, transparent 65%)`,
+      `radial-gradient(ellipse 62% 54% at 84% 18%, rgba(${sr}, ${sg}, ${sb}, ${(0.16 * boost).toFixed(3)}) 0%, transparent 65%)`,
+      `radial-gradient(ellipse 70% 50% at 50% 92%, rgba(${ar}, ${ag}, ${ab}, ${(0.12 * boost).toFixed(3)}) 0%, transparent 62%)`,
+      `linear-gradient(180deg, rgba(10, 9, 16, 0.25) 0%, rgba(7, 6, 12, 0.62) 100%)`,
+    ].join(', ');
+  }
 
   // Optional live audio-reactive scene canvas when scene != 'calm'
+  // Throttled cleanly by PerformanceSettings (energySaver 30fps cap, frameRateLimit 60/90/adaptive, autoPerformance)
   useEffect(() => {
     if (prefs.sceneId === 'calm') return;
     const canvas = canvasRef.current;
@@ -72,14 +149,28 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
 
     let raf = 0;
     let t = 0;
+    let lastDrawAt = 0;
+
+    const targetFps = performanceSettings.energySaver
+      ? 30
+      : performanceSettings.frameRateLimit === '90'
+        ? 90
+        : performanceSettings.frameRateLimit === 'adaptive'
+          ? performanceSettings.autoPerformance && !isPlaying
+            ? 24
+            : 60
+          : 60;
+    const minFrameMs = 1000 / targetFps;
+    const resScale = performanceSettings.energySaver ? 0.35 : 0.5;
+
     const resize = () => {
-      canvas.width = Math.max(320, Math.floor(window.innerWidth * 0.5));
-      canvas.height = Math.max(200, Math.floor(window.innerHeight * 0.5));
+      canvas.width = Math.max(240, Math.floor(window.innerWidth * resScale));
+      canvas.height = Math.max(150, Math.floor(window.innerHeight * resScale));
     };
     resize();
     window.addEventListener('resize', resize);
 
-    const draw = () => {
+    const drawFrame = () => {
       const w = canvas.width;
       const h = canvas.height;
       const energy = audioEngine.getBassEnergy ? audioEngine.getBassEnergy() : 0.15;
@@ -123,8 +214,8 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       } else {
         // Cosmos / Fireflies / Lava / Neon / Kaleidoscope drifting orbs
         for (let i = 0; i < 18; i++) {
-          const px = ((Math.sin(t * 0.35 + i * 2.1) * 0.45 + 0.5) * w);
-          const py = ((Math.cos(t * 0.28 + i * 1.7) * 0.45 + 0.5) * h);
+          const px = (Math.sin(t * 0.35 + i * 2.1) * 0.45 + 0.5) * w;
+          const py = (Math.cos(t * 0.28 + i * 1.7) * 0.45 + 0.5) * h;
           const rad = prefs.sceneId === 'lava' ? 42 + energy * 30 : 3 + (i % 4) * 1.5;
           ctx.beginPath();
           ctx.arc(px, py, rad, 0, Math.PI * 2);
@@ -135,29 +226,78 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
           ctx.fill();
         }
       }
-      raf = window.requestAnimationFrame(draw);
     };
-    raf = window.requestAnimationFrame(draw);
+
+    const loop = (now: number) => {
+      raf = 0;
+      if (document.hidden || prefs.reduceMotion) return;
+      if (now - lastDrawAt >= minFrameMs - 1.5) {
+        lastDrawAt = now;
+        drawFrame();
+      }
+      raf = window.requestAnimationFrame(loop);
+    };
+
+    drawFrame();
+    if (!prefs.reduceMotion && !document.hidden) {
+      raf = window.requestAnimationFrame(loop);
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (raf) {
+          window.cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else if (!prefs.reduceMotion && !raf) {
+        raf = window.requestAnimationFrame(loop);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
-      window.cancelAnimationFrame(raf);
+      if (raf) window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [prefs.sceneId, ar, ag, ab, sr, sg, sb]);
+  }, [
+    prefs.sceneId,
+    prefs.reduceMotion,
+    ar,
+    ag,
+    ab,
+    sr,
+    sg,
+    sb,
+    isPlaying,
+    performanceSettings.frameRateLimit,
+    performanceSettings.autoPerformance,
+    performanceSettings.energySaver,
+  ]);
 
   return (
     <div
       className={`pointer-events-none fixed inset-0 overflow-hidden ${className}`}
       aria-hidden="true"
       style={{
-        backgroundColor: activeTheme.bg,
+        backgroundColor,
         backgroundImage,
         transition: 'background-color 0.8s ease, background-image 0.8s ease',
       }}
     >
+      {blurredArtUrl && (
+        <img
+          src={blurredArtUrl}
+          alt=""
+          className="absolute inset-0 h-full w-full scale-125 object-cover opacity-[0.22] blur-[72px] saturate-150 transition-opacity duration-700"
+        />
+      )}
       {prefs.sceneId !== 'calm' && (
         <canvas
           ref={canvasRef}
-          className="h-full w-full opacity-80 blur-[18px]"
+          className={`relative h-full w-full opacity-80 ${
+            performanceSettings.energySaver ? 'blur-[10px]' : 'blur-[18px]'
+          }`}
         />
       )}
     </div>

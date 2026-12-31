@@ -4,9 +4,11 @@ pub mod discord_rpc;
 pub mod lyrics;
 pub mod models;
 pub mod spotify;
+pub mod system_integration;
 pub mod taskbar;
 pub mod ytm;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,10 +16,11 @@ use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tokio::sync::RwLock;
 
 use once_cell::sync::Lazy;
 
-use crate::audio_proxy::ProxyState;
+use crate::audio_proxy::{AudioCacheInfo, ProxyState};
 use crate::db::{AudioMatchRecord, BlockedArtist, CustomEqPreset, Database};
 
 static SYNC_ALL_INFLIGHT: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
@@ -30,11 +33,45 @@ use crate::models::{
 
 pub struct AppState {
     pub db: Arc<Database>,
-    pub http: reqwest::Client,
+    pub http: Arc<RwLock<reqwest::Client>>,
     pub proxy_state: Arc<ProxyState>,
     pub proxy_port: u16,
     pub latest_player_state: Mutex<Option<PlayerSyncState>>,
     pub discord_rpc: DiscordRpcManager,
+    pub close_to_tray: Arc<AtomicBool>,
+}
+
+impl AppState {
+    pub async fn http_client(&self) -> reqwest::Client {
+        self.http.read().await.clone()
+    }
+}
+
+fn build_http_client(proxy_type: &str, proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(10))
+        .pool_idle_timeout(Duration::from_secs(60));
+
+    match proxy_type.trim().to_ascii_lowercase().as_str() {
+        "none" => {
+            builder = builder.no_proxy();
+        }
+        "http" | "socks5" => {
+            if let Some(url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+                let proxy = reqwest::Proxy::all(url)
+                    .map_err(|e| format!("Invalid proxy URL '{url}': {e}"))?;
+                builder = builder.proxy(proxy);
+            }
+        }
+        _ => {
+            // "auto" -> default system proxy
+        }
+    }
+
+    builder
+        .build()
+        .map_err(|e| format!("Failed to build reqwest client: {e}"))
 }
 
 // ─── App Info ─────────────────────────────────────────────────────────────────
@@ -82,7 +119,8 @@ async fn unified_home(
     app_state: State<'_, AppState>,
     _source: Option<String>,
 ) -> Result<Vec<HomeSection>, String> {
-    spotify::spotify_home(&app_state.db, &app_state.http).await
+    let http = app_state.http_client().await;
+    spotify::spotify_home(&app_state.db, &http).await
 }
 
 #[tauri::command]
@@ -96,7 +134,8 @@ async fn unified_search(
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    spotify::spotify_search(&app_state.db, &app_state.http, trimmed).await
+    let http = app_state.http_client().await;
+    spotify::spotify_search(&app_state.db, &http, trimmed).await
 }
 
 // ─── YouTube Music Commands ───────────────────────────────────────────────────
@@ -108,7 +147,8 @@ async fn ytm_get_status(app_state: State<'_, AppState>) -> Result<YtmAuthStatus,
 
 #[tauri::command]
 async fn ytm_login_window(app: AppHandle, app_state: State<'_, AppState>) -> Result<(), String> {
-    ytm::ytm_login_window(&app, app_state.db.clone(), app_state.http.clone())
+    let http = app_state.http_client().await;
+    ytm::ytm_login_window(&app, app_state.db.clone(), http)
 }
 
 #[tauri::command]
@@ -118,12 +158,14 @@ async fn ytm_disconnect(app_state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 async fn ytm_sync_library(app_state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
-    ytm::ytm_sync_library(&app_state.db, &app_state.http).await
+    let http = app_state.http_client().await;
+    ytm::ytm_sync_library(&app_state.db, &http).await
 }
 
 #[tauri::command]
 async fn ytm_home(app_state: State<'_, AppState>) -> Result<Vec<HomeSection>, String> {
-    ytm::ytm_home(&app_state.db, &app_state.http).await
+    let http = app_state.http_client().await;
+    ytm::ytm_home(&app_state.db, &http).await
 }
 
 #[tauri::command]
@@ -133,7 +175,8 @@ async fn ytm_search(
     filter: Option<String>,
 ) -> Result<Vec<Track>, String> {
     let f = filter.unwrap_or_else(|| "songs".to_string());
-    ytm::ytm_search(&app_state.db, &app_state.http, &query, &f).await
+    let http = app_state.http_client().await;
+    ytm::ytm_search(&app_state.db, &http, &query, &f).await
 }
 
 #[tauri::command]
@@ -141,7 +184,8 @@ async fn ytm_up_next(
     app_state: State<'_, AppState>,
     video_id: String,
 ) -> Result<Vec<Track>, String> {
-    ytm::ytm_up_next(&app_state.db, &app_state.http, &video_id).await
+    let http = app_state.http_client().await;
+    ytm::ytm_up_next(&app_state.db, &http, &video_id).await
 }
 
 #[tauri::command]
@@ -149,7 +193,8 @@ async fn ytm_playlist(
     app_state: State<'_, AppState>,
     playlist_id_or_url: String,
 ) -> Result<Playlist, String> {
-    let playlist = ytm::ytm_playlist(&app_state.db, &app_state.http, &playlist_id_or_url).await?;
+    let http = app_state.http_client().await;
+    let playlist = ytm::ytm_playlist(&app_state.db, &http, &playlist_id_or_url).await?;
     app_state.db.upsert_playlist_with_tracks(&playlist)
 }
 
@@ -177,15 +222,17 @@ async fn prefetch_stream(app_state: State<'_, AppState>, track: Track) -> Result
     let title = track.title.clone();
 
     tauri::async_runtime::spawn(async move {
-        tracing::info!("[Prefetch] Warming stream cache for '{}'", title);
-        match audio_proxy::match_track_to_ytm(&db, &proxy.http, &track).await {
-            Ok(matched) => match proxy.resolve_video_stream(&matched.ytm_video_id).await {
-                Ok(_) => tracing::info!(
-                    "[Prefetch] Ready for '{}' (video_id={})",
+        tracing::info!("[Prefetch] Warming stream & disk cache for '{}'", title);
+        let http = proxy.client().await;
+        match audio_proxy::match_track_to_ytm(&db, &http, &track).await {
+            Ok(matched) => match proxy.warm_disk_cache(&matched.ytm_video_id).await {
+                Ok(path) => tracing::info!(
+                    "[Prefetch] Disk cache ready for '{}' (video_id={}, path={})",
                     title,
-                    matched.ytm_video_id
+                    matched.ytm_video_id,
+                    path.display()
                 ),
-                Err(e) => tracing::warn!("[Prefetch] Stream resolve failed for '{}': {}", title, e),
+                Err(e) => tracing::warn!("[Prefetch] Disk cache warm failed for '{}': {}", title, e),
             },
             Err(e) => tracing::warn!("[Prefetch] Audio match failed for '{}': {}", title, e),
         }
@@ -208,11 +255,12 @@ async fn search_audio_matches(
         query
     );
 
-    let mut songs = ytm::ytm_search(&app_state.db, &app_state.http, &query, "songs")
+    let http = app_state.http_client().await;
+    let mut songs = ytm::ytm_search(&app_state.db, &http, &query, "songs")
         .await
         .unwrap_or_default();
     if songs.len() < 5 {
-        if let Ok(all) = ytm::ytm_search(&app_state.db, &app_state.http, &query, "all").await {
+        if let Ok(all) = ytm::ytm_search(&app_state.db, &http, &query, "all").await {
             for t in all {
                 if !songs.iter().any(|existing| existing.id == t.id) {
                     songs.push(t);
@@ -257,9 +305,10 @@ async fn get_lyrics(
     track: Track,
     force_refresh: Option<bool>,
 ) -> Result<LyricsData, String> {
+    let http = app_state.http_client().await;
     lyrics::get_lyrics(
         &app_state.db,
-        &app_state.http,
+        &http,
         &track,
         force_refresh.unwrap_or(false),
     )
@@ -285,7 +334,8 @@ async fn enrich_release_date(
     app_state: State<'_, AppState>,
     track: Track,
 ) -> Result<Option<String>, String> {
-    lyrics::enrich_release_date(&app_state.db, &app_state.http, &track).await
+    let http = app_state.http_client().await;
+    lyrics::enrich_release_date(&app_state.db, &http, &track).await
 }
 
 // ─── Spotify Commands ─────────────────────────────────────────────────────────
@@ -300,7 +350,8 @@ async fn spotify_login_window(
 
 #[tauri::command]
 async fn spotify_home(app_state: State<'_, AppState>) -> Result<Vec<HomeSection>, String> {
-    spotify::spotify_home(&app_state.db, &app_state.http).await
+    let http = app_state.http_client().await;
+    spotify::spotify_home(&app_state.db, &http).await
 }
 
 #[tauri::command]
@@ -308,7 +359,8 @@ async fn spotify_search(
     app_state: State<'_, AppState>,
     query: String,
 ) -> Result<Vec<Track>, String> {
-    spotify::spotify_search(&app_state.db, &app_state.http, &query).await
+    let http = app_state.http_client().await;
+    spotify::spotify_search(&app_state.db, &http, &query).await
 }
 
 #[tauri::command]
@@ -317,9 +369,10 @@ async fn spotify_search_all(
     query: String,
     filter: Option<String>,
 ) -> Result<SpotifySearchResults, String> {
+    let http = app_state.http_client().await;
     spotify::spotify_search_all(
         &app_state.db,
-        &app_state.http,
+        &http,
         &query,
         filter.as_deref().unwrap_or("all"),
     )
@@ -331,7 +384,8 @@ async fn spotify_preview_entity(
     app_state: State<'_, AppState>,
     uri: String,
 ) -> Result<Playlist, String> {
-    spotify::spotify_preview_entity(&app_state.db, &app_state.http, &uri).await
+    let http = app_state.http_client().await;
+    spotify::spotify_preview_entity(&app_state.db, &http, &uri).await
 }
 
 #[tauri::command]
@@ -339,7 +393,8 @@ async fn spotify_get_artist(
     app_state: State<'_, AppState>,
     uri: String,
 ) -> Result<SpotifyArtistDetail, String> {
-    spotify::spotify_get_artist(&app_state.db, &app_state.http, &uri).await
+    let http = app_state.http_client().await;
+    spotify::spotify_get_artist(&app_state.db, &http, &uri).await
 }
 
 #[tauri::command]
@@ -347,7 +402,8 @@ async fn spotify_save_to_library(
     app_state: State<'_, AppState>,
     playlist: Playlist,
 ) -> Result<Playlist, String> {
-    spotify::spotify_save_to_library(&app_state.db, &app_state.http, playlist).await
+    let http = app_state.http_client().await;
+    spotify::spotify_save_to_library(&app_state.db, &http, playlist).await
 }
 
 #[tauri::command]
@@ -355,7 +411,8 @@ async fn spotify_open_entity(
     app_state: State<'_, AppState>,
     uri: String,
 ) -> Result<Playlist, String> {
-    spotify::spotify_open_entity(&app_state.db, &app_state.http, &uri).await
+    let http = app_state.http_client().await;
+    spotify::spotify_open_entity(&app_state.db, &http, &uri).await
 }
 
 #[tauri::command]
@@ -410,7 +467,8 @@ async fn spotify_import_url(
     app_state: State<'_, AppState>,
     url: String,
 ) -> Result<Playlist, String> {
-    spotify::spotify_import_url(&app_state.db, &app_state.http, &url).await
+    let http = app_state.http_client().await;
+    spotify::spotify_import_url(&app_state.db, &http, &url).await
 }
 
 #[tauri::command]
@@ -431,12 +489,14 @@ async fn spotify_start_oauth(
     app: AppHandle,
     app_state: State<'_, AppState>,
 ) -> Result<SpotifyAuthStatus, String> {
-    spotify::spotify_start_oauth(&app, &app_state.db, &app_state.http).await
+    let http = app_state.http_client().await;
+    spotify::spotify_start_oauth(&app, &app_state.db, &http).await
 }
 
 #[tauri::command]
 async fn spotify_sync_library(app_state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
-    spotify::spotify_sync_library(&app_state.db, &app_state.http).await
+    let http = app_state.http_client().await;
+    spotify::spotify_sync_library(&app_state.db, &http).await
 }
 
 #[tauri::command]
@@ -464,9 +524,9 @@ async fn sync_all_accounts(app: AppHandle, app_state: State<'_, AppState>) -> Re
     );
 
     let db_sp = app_state.db.clone();
-    let http_sp = app_state.http.clone();
+    let http_sp = app_state.http_client().await;
     let db_ytm = app_state.db.clone();
-    let http_ytm = app_state.http.clone();
+    let http_ytm = http_sp.clone();
 
     let (sp_res, ytm_res) = tokio::join!(
         async move {
@@ -555,7 +615,7 @@ async fn toggle_favorite(app_state: State<'_, AppState>, track: Track) -> Result
     let is_now_liked = app_state.db.toggle_favorite(&track)?;
 
     let db = app_state.db.clone();
-    let http = app_state.http.clone();
+    let http = app_state.http_client().await;
     let sp_id = track.spotify_id.clone();
     let ytm_vid = track.ytm_video_id.clone().or_else(|| {
         db.get_audio_match(&track.id)
@@ -951,6 +1011,194 @@ async fn update_discord_rpc(
     Ok(())
 }
 
+// ─── System Integration, Audio Cache, Download, Proxy & Browser Login ─────────
+
+fn sanitize_filename(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control() {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    let trimmed = out.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "Aether Track".to_string()
+    } else {
+        trimmed.chars().take(160).collect()
+    }
+}
+
+fn default_download_dir() -> std::path::PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let music_dir = std::path::PathBuf::from(&profile).join("Music");
+        if music_dir.exists() {
+            return music_dir.join("Aether");
+        }
+        let downloads_dir = std::path::PathBuf::from(&profile).join("Downloads");
+        if downloads_dir.exists() {
+            return downloads_dir.join("Aether");
+        }
+        return music_dir.join("Aether");
+    }
+    std::env::temp_dir().join("AetherDownloads")
+}
+
+#[tauri::command]
+async fn set_close_to_tray(
+    app_state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    app_state.close_to_tray.store(enabled, Ordering::Relaxed);
+    app_state
+        .db
+        .set_setting("close_to_tray", if enabled { "true" } else { "false" })
+}
+
+#[tauri::command]
+async fn set_launch_on_startup(
+    app_state: State<'_, AppState>,
+    mode: String,
+) -> Result<(), String> {
+    let normalized = mode.trim().to_ascii_lowercase();
+    system_integration::set_launch_on_startup(&normalized)?;
+    app_state.db.set_setting("launch_on_startup", &normalized)
+}
+
+#[tauri::command]
+async fn set_global_hotkeys_enabled(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    system_integration::set_global_hotkeys_enabled(&app, enabled)?;
+    app_state.db.set_setting(
+        "global_hotkeys_enabled",
+        if enabled { "true" } else { "false" },
+    )
+}
+
+#[tauri::command]
+async fn get_audio_cache_info(
+    app_state: State<'_, AppState>,
+) -> Result<AudioCacheInfo, String> {
+    Ok(app_state.proxy_state.get_audio_cache_info().await)
+}
+
+#[tauri::command]
+async fn set_audio_cache_limit(
+    app_state: State<'_, AppState>,
+    max_mb: u64,
+) -> Result<(), String> {
+    let clamped = max_mb.clamp(128, 2048);
+    app_state
+        .db
+        .set_setting("audio_cache_limit_mb", &clamped.to_string())?;
+    app_state.proxy_state.set_audio_cache_limit(clamped).await
+}
+
+#[tauri::command]
+async fn clear_audio_cache(
+    app_state: State<'_, AppState>,
+) -> Result<AudioCacheInfo, String> {
+    app_state.proxy_state.clear_audio_cache().await
+}
+
+#[tauri::command]
+async fn download_track_to_folder(
+    app_state: State<'_, AppState>,
+    track: Track,
+    folder_path: Option<String>,
+) -> Result<String, String> {
+    let dest_dir = match folder_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => std::path::PathBuf::from(custom),
+        None => default_download_dir(),
+    };
+    tokio::fs::create_dir_all(&dest_dir)
+        .await
+        .map_err(|e| format!("Failed to create download folder: {e}"))?;
+
+    let base_name = sanitize_filename(&format!("{} - {}", track.artist, track.title));
+
+    if track.source == "local" || track.id.starts_with("local:") {
+        if let Some(raw_path) = track.id.strip_prefix("local:") {
+            let src = std::path::PathBuf::from(raw_path);
+            if src.is_file() {
+                let ext = src
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("mp3");
+                let dest = dest_dir.join(format!("{base_name}.{ext}"));
+                tokio::fs::copy(&src, &dest)
+                    .await
+                    .map_err(|e| format!("Failed to copy local track: {e}"))?;
+                return Ok(dest.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    let http = app_state.http_client().await;
+    let matched = audio_proxy::match_track_to_ytm(&app_state.db, &http, &track).await?;
+    let cached_path = app_state
+        .proxy_state
+        .warm_disk_cache(&matched.ytm_video_id)
+        .await?;
+    let ext = cached_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("m4a");
+    let dest_path = dest_dir.join(format!("{base_name}.{ext}"));
+    tokio::fs::copy(&cached_path, &dest_path)
+        .await
+        .map_err(|e| format!("Failed to save downloaded track: {e}"))?;
+    tracing::info!(
+        "[Download] Saved '{}' to {}",
+        track.title,
+        dest_path.display()
+    );
+    Ok(dest_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn set_proxy_config(
+    app_state: State<'_, AppState>,
+    proxy_type: String,
+    proxy_url: Option<String>,
+) -> Result<(), String> {
+    let normalized = proxy_type.trim().to_ascii_lowercase();
+    let clean_url = proxy_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let new_client = build_http_client(&normalized, clean_url.as_deref())?;
+    *app_state.http.write().await = new_client;
+
+    app_state.db.set_setting("proxy_type", &normalized)?;
+    app_state
+        .db
+        .set_setting("proxy_url", clean_url.as_deref().unwrap_or(""))?;
+    tracing::info!("[Proxy] Updated live HTTP client (type={normalized})");
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_google_system_browser_login(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+) -> Result<(), String> {
+    let url = format!(
+        "http://127.0.0.1:{}/connect?provider=google",
+        app_state.proxy_port
+    );
+    tauri_plugin_opener::OpenerExt::opener(&app)
+        .open_url(&url, None::<&str>)
+        .map_err(|e| format!("Failed to open system browser: {e}"))?;
+    Ok(())
+}
+
 // ─── Tauri Entrypoint ─────────────────────────────────────────────────────────
 
 pub fn run() {
@@ -973,9 +1221,19 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
-                    window.app_handle().exit(0);
+                    let close_to_tray = window
+                        .app_handle()
+                        .try_state::<AppState>()
+                        .map(|s| s.close_to_tray.load(Ordering::Relaxed))
+                        .unwrap_or(false);
+                    if close_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        window.app_handle().exit(0);
+                    }
                 }
             }
         })
@@ -987,20 +1245,56 @@ pub fn run() {
             let db_path = app_data_dir.join("aether.db");
             let db = Arc::new(Database::open(&db_path)?);
 
-            let http = reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .connect_timeout(Duration::from_secs(10))
-                .pool_idle_timeout(Duration::from_secs(60))
-                .build()
-                .map_err(|e| format!("Failed to build reqwest client: {e}"))?;
+            let saved_proxy_type = db
+                .get_setting("proxy_type")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "auto".to_string());
+            let saved_proxy_url = db.get_setting("proxy_url").ok().flatten();
+            let initial_http = build_http_client(&saved_proxy_type, saved_proxy_url.as_deref())
+                .or_else(|_| build_http_client("auto", None))?;
+            let http = Arc::new(RwLock::new(initial_http));
 
-            let proxy_state = Arc::new(ProxyState::new(http.clone()));
+            let cache_limit_mb = db
+                .get_setting("audio_cache_limit_mb")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(512)
+                .clamp(128, 2048);
+            let audio_cache_dir = app_data_dir.join("audio_cache");
+
+            let proxy_state = Arc::new(ProxyState::new(
+                http.clone(),
+                audio_cache_dir,
+                cache_limit_mb.saturating_mul(1024 * 1024),
+            ));
             let app_handle = app.handle().clone();
             let proxy_port = tauri::async_runtime::block_on(async {
                 proxy_state.set_app_context(app_handle.clone(), db.clone()).await;
                 audio_proxy::start_proxy_server(proxy_state.clone()).await
             })?;
             spotify::init_runtime(app_handle.clone(), proxy_port);
+
+            let close_to_tray_enabled = db
+                .get_setting("close_to_tray")
+                .ok()
+                .flatten()
+                .map(|v| v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            let close_to_tray = Arc::new(AtomicBool::new(close_to_tray_enabled));
+
+            let hotkeys_enabled = db
+                .get_setting("global_hotkeys_enabled")
+                .ok()
+                .flatten()
+                .map(|v| v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if hotkeys_enabled {
+                let _ = system_integration::set_global_hotkeys_enabled(&app_handle, true);
+            }
+
+            let start_minimized = std::env::args().any(|a| a == "--minimized");
 
             // Pre-warm YouTube visitorData in background so the very first song plays in ~350ms
             {
@@ -1010,8 +1304,12 @@ pub fn run() {
                 });
             }
 
-            // Safety fallback: ensure main window becomes visible even if frontend takes a moment
-            {
+            // Safety fallback: ensure main window becomes visible unless launched with --minimized
+            if start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            } else {
                 let app_show = app_handle;
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(650)).await;
@@ -1030,20 +1328,44 @@ pub fn run() {
                 proxy_port,
                 latest_player_state: Mutex::new(None),
                 discord_rpc,
+                close_to_tray,
             });
 
             // Build System Tray
+            let play_pause_item =
+                MenuItem::with_id(app, "play_pause", "Play/Pause", true, None::<&str>)?;
+            let next_item = MenuItem::with_id(app, "next", "Next", true, None::<&str>)?;
+            let prev_item = MenuItem::with_id(app, "prev", "Previous", true, None::<&str>)?;
             let show_item = MenuItem::with_id(app, "show", "Show Aether", true, None::<&str>)?;
             let mini_item =
                 MenuItem::with_id(app, "miniplayer", "Toggle Miniplayer", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Aether", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &mini_item, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &play_pause_item,
+                    &next_item,
+                    &prev_item,
+                    &show_item,
+                    &mini_item,
+                    &quit_item,
+                ],
+            )?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .tooltip("Aether Music Player")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
+                    "play_pause" => {
+                        let _ = app.emit("aether://media-toggle", ());
+                    }
+                    "next" => {
+                        let _ = app.emit("aether://media-next", ());
+                    }
+                    "prev" => {
+                        let _ = app.emit("aether://media-prev", ());
+                    }
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.unminimize();
@@ -1177,6 +1499,15 @@ pub fn run() {
             get_player_state,
             send_miniplayer_command,
             update_discord_rpc,
+            set_close_to_tray,
+            set_launch_on_startup,
+            set_global_hotkeys_enabled,
+            get_audio_cache_info,
+            set_audio_cache_limit,
+            clear_audio_cache,
+            download_track_to_folder,
+            set_proxy_config,
+            open_google_system_browser_login,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Aether Tauri application");

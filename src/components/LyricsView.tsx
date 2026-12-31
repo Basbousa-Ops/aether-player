@@ -20,6 +20,8 @@ import {
   getSyncTypeLabel,
   getWordFillStyle,
   isRealSyncedLyrics,
+  parseFurigana,
+  romanizeCjk,
 } from '../lib/lyricsHelper';
 import { usePlayerStore } from '../store/playerStore';
 
@@ -27,6 +29,8 @@ export const LyricsView: React.FC = () => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
+  const lyricsSettings = usePlayerStore((s) => s.lyricsSettings);
+  const artworkQuality = usePlayerStore((s) => s.appearanceSettings.artworkQuality);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const storePositionMs = usePlayerStore((s) => s.positionMs);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
@@ -125,9 +129,29 @@ export const LyricsView: React.FC = () => {
     );
   }
 
-  const artUrl = getThumbnailUrl(currentTrack.artwork_url, proxyPort, 'hero');
+  const artUrl = getThumbnailUrl(currentTrack.artwork_url, proxyPort, 'hero', artworkQuality);
   const releaseLabel = formatReleaseDate(currentTrack.release_date);
   const offsetMs = lyrics?.offset_ms ?? 0;
+
+  const renderTransformedText = (rawText: string) => {
+    const segments = parseFurigana(rawText);
+    return segments.map((seg, idx) => {
+      if (lyricsSettings.romanizeCjk) {
+        const sourceForRomanize =
+          lyricsSettings.furigana && seg.reading ? seg.reading : seg.base;
+        return <React.Fragment key={idx}>{romanizeCjk(sourceForRomanize)}</React.Fragment>;
+      }
+      if (lyricsSettings.furigana && seg.reading) {
+        return (
+          <ruby key={idx}>
+            {seg.base}
+            <rt>{seg.reading}</rt>
+          </ruby>
+        );
+      }
+      return <React.Fragment key={idx}>{seg.base}</React.Fragment>;
+    });
+  };
 
   return (
     <div className="relative flex h-full w-full flex-col lg:grid lg:grid-cols-[340px_1fr] gap-6 p-6 overflow-hidden">
@@ -258,7 +282,7 @@ export const LyricsView: React.FC = () => {
       </div>
 
       {/* RIGHT: Luminous Scrolling Spicy Lyrics Stage */}
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl glass-panel">
+      <div className="lyrics-font-surface relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl glass-panel">
         {/* Top & Bottom soft gradient masks */}
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-16 bg-gradient-to-b from-[#090b14]/80 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-20 bg-gradient-to-t from-[#090b14]/85 to-transparent" />
@@ -297,14 +321,37 @@ export const LyricsView: React.FC = () => {
               const isCurrent = idx === activeIdx;
               const isPast = activeIdx >= 0 && idx < activeIdx;
               const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : idx;
+              const nextLine = lyrics.lines[idx + 1];
 
-              const words = computeLineWords(
-                line,
-                lyrics.lines[idx + 1],
-                effectiveMs,
-                isCurrent,
-                isPast
-              );
+              const lineEndMs =
+                line.end_ms && line.end_ms > line.start_ms + 150
+                  ? line.end_ms
+                  : nextLine && nextLine.start_ms > line.start_ms + 250
+                    ? Math.min(line.start_ms + 6500, nextLine.start_ms - 80)
+                    : line.start_ms + 2500;
+              const lineProgress = isCurrent
+                ? Math.max(
+                    0,
+                    Math.min(
+                      1,
+                      (effectiveMs - line.start_ms) /
+                        Math.max(300, lineEndMs - line.start_ms)
+                    )
+                  )
+                : isPast
+                  ? 1
+                  : 0;
+
+              const words =
+                lyricsSettings.highlightMode === 'word'
+                  ? computeLineWords(
+                      line,
+                      nextLine,
+                      effectiveMs,
+                      isCurrent,
+                      isPast
+                    )
+                  : null;
 
               const opacityClass = isCurrent
                 ? 'opacity-100'
@@ -345,30 +392,53 @@ export const LyricsView: React.FC = () => {
                         : 'text-xl sm:text-2xl md:text-[26px]'
                     }`}
                   >
-                    {words.map((w, wIdx) => {
-                      const cls = w.isActive
-                        ? 'lyric-word lyric-word-active'
-                        : w.isSung
-                          ? 'lyric-word lyric-word-sung'
-                          : isCurrent
-                            ? 'lyric-word'
-                            : 'lyric-word text-white/75';
-                      return (
-                        <React.Fragment key={wIdx}>
-                          <span
-                            className={cls}
-                            style={
-                              w.isActive
-                                ? getWordFillStyle(w.progress, rtl)
-                                : undefined
-                            }
-                          >
-                            {w.text}
-                          </span>
-                          {wIdx < words.length - 1 ? ' ' : ''}
-                        </React.Fragment>
-                      );
-                    })}
+                    <span className="lyrics-scaled-line inline-block">
+                      {words ? (
+                        words.map((w, wIdx) => {
+                          const cls = w.isActive
+                            ? 'lyric-word lyric-word-active'
+                            : w.isSung
+                              ? 'lyric-word lyric-word-sung'
+                              : isCurrent
+                                ? 'lyric-word'
+                                : 'lyric-word text-white/75';
+                          return (
+                            <React.Fragment key={wIdx}>
+                              <span
+                                className={cls}
+                                style={
+                                  w.isActive
+                                    ? getWordFillStyle(w.progress, rtl)
+                                    : undefined
+                                }
+                              >
+                                {renderTransformedText(w.text)}
+                              </span>
+                              {wIdx < words.length - 1 ? ' ' : ''}
+                            </React.Fragment>
+                          );
+                        })
+                      ) : lyricsSettings.highlightMode === 'fill' && isCurrent ? (
+                        <span
+                          className="lyric-line-fill"
+                          style={getWordFillStyle(lineProgress, rtl)}
+                        >
+                          {renderTransformedText(line.text || '♪')}
+                        </span>
+                      ) : (
+                        <span
+                          className={
+                            isCurrent
+                              ? 'lyric-line-active'
+                              : isPast
+                                ? 'text-white/85'
+                                : 'text-white/70'
+                          }
+                        >
+                          {renderTransformedText(line.text || '♪')}
+                        </span>
+                      )}
+                    </span>
                   </div>
                 </button>
               );
@@ -388,7 +458,9 @@ export const LyricsView: React.FC = () => {
                     rtl ? 'text-right lyric-rtl' : 'text-left'
                   }`}
                 >
-                  {trimmed}
+                  <span className="lyrics-scaled-line inline-block">
+                    {renderTransformedText(trimmed)}
+                  </span>
                 </p>
               );
             })}

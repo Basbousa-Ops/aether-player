@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, FileCode2, Info, X } from 'lucide-react';
 import { api, isTauriEnv } from './lib/tauri';
+import { applyDocumentLanguage } from './lib/i18n';
+import { audioEngine } from './lib/audioEngine';
 import { usePlayerStore } from './store/playerStore';
 import { AmbientBackground } from './components/AmbientBackground';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
-import { RightPanel, type RightPanelTab } from './components/RightPanel';
+import { RightPanel } from './components/RightPanel';
 import { PlayerBar } from './components/PlayerBar';
 import { HomeView } from './components/HomeView';
 import { SearchView } from './components/SearchView';
@@ -19,11 +21,13 @@ import { StatsView } from './components/StatsView';
 import { SettingsView } from './components/SettingsView';
 import { ThemesView } from './components/ThemesView';
 import { RecentsView } from './components/RecentsView';
+import { ExpandedPlayer } from './components/ExpandedPlayer';
 import { CinemaMode } from './components/CinemaMode';
 import { EqualizerModal } from './components/EqualizerModal';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { QueueDrawer } from './components/QueueDrawer';
 import { SwapSourceModal } from './components/SwapSourceModal';
+import { TrackCreditsModal } from './components/TrackCreditsModal';
 import { MiniplayerApp } from './components/MiniplayerApp';
 
 const MainDesktopApp: React.FC = () => {
@@ -33,21 +37,88 @@ const MainDesktopApp: React.FC = () => {
   const toastMessage = usePlayerStore((s) => s.toastMessage);
   const toastType = usePlayerStore((s) => s.toastType);
   const clearToast = usePlayerStore((s) => s.clearToast);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem('aether_sidebar_w'));
-    return Number.isFinite(saved) && saved >= 64 ? saved : 244;
-  });
-  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
-  const [rightOpen, setRightOpen] = useState(false);
-  const [rightTab, setRightTab] = useState<RightPanelTab>('lyrics');
+  const sidebarOpen = usePlayerStore((s) => s.sidebarOpen);
+  const sidebarWidth = usePlayerStore((s) => s.sidebarWidth);
+  const setSidebarOpen = usePlayerStore((s) => s.setSidebarOpen);
+  const setSidebarWidth = usePlayerStore((s) => s.setSidebarWidth);
+  const rightOpen = usePlayerStore((s) => s.rightOpen);
+  const setRightOpen = usePlayerStore((s) => s.setRightOpen);
+  const language = usePlayerStore((s) => s.generalSettings.language);
 
-  // Mouse-following specular glass lighting across all .glass-* surfaces
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const [cssDropActive, setCssDropActive] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  const effectiveSidebarWidth = dragWidth ?? sidebarWidth;
+
+  // Window-level .css Overglow theme drag-and-drop importer
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) =>
+      Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files'));
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setCssDropActive(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0 || e.relatedTarget === null) {
+        dragDepthRef.current = 0;
+        setCssDropActive(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setCssDropActive(false);
+      if (!hasFiles(e)) return;
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      if (!file.name.toLowerCase().endsWith('.css') && file.type !== 'text/css') {
+        usePlayerStore
+          .getState()
+          .showToast('Please drop a .css Overglow theme file', 'error');
+        return;
+      }
+      void file.text().then((cssText) => {
+        usePlayerStore
+          .getState()
+          .importThemeCss(cssText, file.name.replace(/\.css$/i, ''));
+      });
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
+
+  // Mouse-following specular glass lighting across all .glass-* and .hero-banner surfaces
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
-      const glass = target.closest('.glass-panel, .glass-pill, .glass-card, .glass-dock') as HTMLElement | null;
+      const glass = target.closest('.glass-panel, .glass-pill, .glass-card, .glass-dock, .hero-banner') as HTMLElement | null;
       if (!glass) return;
       const r = glass.getBoundingClientRect();
       glass.style.setProperty('--mx', `${(e.clientX - r.left).toFixed(1)}px`);
@@ -57,17 +128,20 @@ const MainDesktopApp: React.FC = () => {
     return () => window.removeEventListener('pointermove', onMove);
   }, []);
 
-  // Drag-to-resize sidebar (snaps to 68px covers-only rail when dragged narrow!)
+  // Drag-to-resize sidebar (snaps to 72px covers-only rail when dragged narrow!)
   useEffect(() => {
     if (!isResizingSidebar) return;
+    let latest = dragWidth ?? sidebarWidth;
     const onMove = (e: PointerEvent) => {
       const raw = e.clientX - 12;
-      const next = raw < 135 ? 68 : Math.min(360, Math.max(195, raw));
-      setSidebarWidth(next);
+      const next = raw < 135 ? 72 : Math.min(340, Math.max(200, raw));
+      latest = next;
+      setDragWidth(next);
     };
     const onUp = () => {
       setIsResizingSidebar(false);
-      localStorage.setItem('aether_sidebar_w', String(sidebarWidth));
+      setDragWidth(null);
+      setSidebarWidth(latest);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -75,7 +149,7 @@ const MainDesktopApp: React.FC = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [isResizingSidebar, sidebarWidth]);
+  }, [isResizingSidebar, dragWidth, sidebarWidth, setSidebarWidth]);
 
   useEffect(() => {
     if (isTauriEnv()) {
@@ -85,27 +159,51 @@ const MainDesktopApp: React.FC = () => {
   }, [init]);
 
   useEffect(() => {
+    applyDocumentLanguage(language);
+  }, [language]);
+
+  useEffect(() => {
+    audioEngine.setCallbacks({
+      onTrackAnalysis: (analysis) => {
+        usePlayerStore.getState().setTrackAnalysis(analysis);
+      },
+    });
+  }, []);
+
+  useEffect(() => {
     if (!isTauriEnv()) return;
     void api.setTaskbarPlaying(isPlaying).catch(() => {});
   }, [isPlaying]);
 
   useEffect(() => {
     if (!isTauriEnv()) return;
+    let cancelled = false;
     const unsubs: Array<() => void> = [];
     void Promise.all([
       listen('aether://media-prev', () => {
-        void usePlayerStore.getState().prevTrack();
+        const st = usePlayerStore.getState();
+        if (!st.keyboardSettings.mediaKeysEnabled) return;
+        void st.prevTrack();
       }),
       listen('aether://media-toggle', () => {
-        void usePlayerStore.getState().togglePlay();
+        const st = usePlayerStore.getState();
+        if (!st.keyboardSettings.mediaKeysEnabled) return;
+        void st.togglePlay();
       }),
       listen('aether://media-next', () => {
-        void usePlayerStore.getState().nextTrack();
+        const st = usePlayerStore.getState();
+        if (!st.keyboardSettings.mediaKeysEnabled) return;
+        void st.nextTrack();
       }),
     ]).then((fns) => {
+      if (cancelled) {
+        for (const fn of fns) fn();
+        return;
+      }
       unsubs.push(...fns);
     });
     return () => {
+      cancelled = true;
       for (const fn of unsubs) fn();
     };
   }, []);
@@ -135,73 +233,66 @@ const MainDesktopApp: React.FC = () => {
         return <StatsView />;
       case 'settings':
         return <SettingsView />;
+      case 'expanded':
+        return <ExpandedPlayer />;
       default:
         return <HomeView />;
     }
   };
 
   return (
-    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#14111b] text-white">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-transparent text-[var(--text)]">
       {/* Live Fluid Overglow Background */}
       <AmbientBackground />
 
-      {/* Main Split Workspace: Full-height Resizable Sidebar + Main Canvas with Floating Capsule Dock */}
-      <div className="relative z-10 flex flex-1 min-h-0 overflow-hidden p-3">
+      {/* Main Split Workspace: Full-height Resizable Sidebar + Right Column (TitleBar + [Main, RightPanel] + PlayerBar) */}
+      <div className="relative z-10 flex flex-1 min-h-0 min-w-0 gap-[var(--gap,12px)] overflow-hidden p-[var(--gap,12px)]">
         {sidebarOpen && (
-          <>
-            <Sidebar width={sidebarWidth} compact={sidebarWidth <= 80} />
+          <div className="relative flex min-h-0 shrink-0">
+            <Sidebar width={effectiveSidebarWidth} compact={effectiveSidebarWidth <= 80} />
             {/* Draggable Resize Handle */}
             <div
               role="separator"
               aria-orientation="vertical"
               onPointerDown={(e) => {
                 e.preventDefault();
+                setDragWidth(sidebarWidth);
                 setIsResizingSidebar(true);
               }}
               onDoubleClick={() => {
-                const next = sidebarWidth <= 80 ? 244 : 68;
+                const next = sidebarWidth <= 80 ? 304 : 72;
+                setDragWidth(null);
                 setSidebarWidth(next);
-                localStorage.setItem('aether_sidebar_w', String(next));
               }}
               title="Drag to resize sidebar (double-click for compact rail)"
-              className={`group relative mx-1 flex w-2 shrink-0 cursor-col-resize items-center justify-center ${
+              className={`group absolute -right-2.5 inset-y-0 z-20 flex w-2.5 cursor-col-resize items-center justify-center ${
                 isResizingSidebar ? 'opacity-100' : 'opacity-0 hover:opacity-100'
               } transition-opacity`}
             >
               <div className="h-16 w-1 rounded-full bg-white/30 group-hover:bg-[var(--aether-accent)] transition-colors" />
             </div>
-          </>
+          </div>
         )}
 
-        {/* Right Side: Top Floating Pills + Scrollable Main Content + Floating Capsule Player Dock */}
-        <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden">
+        {/* Right Side: Top Floating Pills -> [Main + RightPanel] -> Full-width Floating Capsule PlayerBar */}
+        <div className="relative flex flex-1 min-w-0 flex-col gap-[var(--gap,12px)] overflow-hidden">
           <TitleBar
             sidebarOpen={sidebarOpen}
-            onToggleSidebar={() => setSidebarOpen((v) => !v)}
+            onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
             rightOpen={rightOpen}
-            onToggleRightPanel={() => setRightOpen((v) => !v)}
+            onToggleRightPanel={() => setRightOpen(!rightOpen)}
           />
-          <div className="relative flex flex-1 min-h-0 gap-3 overflow-hidden">
+          <div className="flex flex-1 min-h-0 min-w-0 gap-[var(--gap,12px)] overflow-hidden">
             <main
               key={activeView}
-              className="animate-view-enter flex-1 min-w-0 overflow-hidden pb-[92px]"
+              className="animate-view-enter flex-1 min-w-0 overflow-hidden"
             >
               {renderView()}
             </main>
-            <RightPanel
-              open={rightOpen}
-              tab={rightTab}
-              onTabChange={setRightTab}
-              onClose={() => setRightOpen(false)}
-            />
+            <RightPanel />
           </div>
 
-          {/* Floating Capsule Player Dock — ONLY under the main area, never under the sidebar! */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30">
-            <div className="pointer-events-auto">
-              <PlayerBar />
-            </div>
-          </div>
+          <PlayerBar />
         </div>
       </div>
 
@@ -210,7 +301,25 @@ const MainDesktopApp: React.FC = () => {
       <EqualizerModal />
       <QuickSearchModal />
       <SwapSourceModal />
+      <TrackCreditsModal />
       <CinemaMode />
+
+      {/* Drag-and-Drop .css Theme Overlay */}
+      {cssDropActive && (
+        <div className="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center bg-black/55 backdrop-blur-md animate-fade-up">
+          <div className="glass-panel flex flex-col items-center gap-3 rounded-3xl border border-[var(--accent)]/60 px-10 py-8 text-center shadow-2xl">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent)]/20 text-[var(--accent)]">
+              <FileCode2 className="h-7 w-7" />
+            </div>
+            <div className="text-lg font-bold text-white">
+              Drop .css theme to import
+            </div>
+            <div className="text-xs text-white/65">
+              Applies immediately to Overglow Themes Studio
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Floating Glass Toast Notification */}
       {toastMessage && (
