@@ -312,9 +312,9 @@ export const PlayerBar: React.FC = () => {
       )}
 
       <div className="glass-dock @container rounded-[var(--radius,26px)] px-2.5 @[820px]:px-4 py-2">
-        <div className="flex items-center justify-between gap-2 @[820px]:gap-3">
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(210px,360px)_minmax(0,1fr)] items-center gap-2 @[820px]:gap-3">
           {/* LEFT: Now Playing Info */}
-          <div className="flex min-w-0 flex-1 items-center gap-2 @[820px]:gap-3 overflow-hidden">
+          <div className="flex min-w-0 items-center gap-2 @[820px]:gap-3">
             <button
               type="button"
               onClick={() => setActiveView(activeView === 'expanded' ? 'home' : 'expanded')}
@@ -358,7 +358,7 @@ export const PlayerBar: React.FC = () => {
               )}
             </button>
 
-            <div className="min-w-0 flex-1 overflow-hidden">
+            <div className="min-w-0 flex-1">
               {currentTrack ? (
                 <>
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -368,6 +368,16 @@ export const PlayerBar: React.FC = () => {
                       className="truncate text-[13px] @[820px]:text-[13.5px] font-semibold text-white hover:underline text-left"
                     >
                       {currentTrack.title}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void toggleFavorite(currentTrack)}
+                      title={isFav ? 'Remove from Liked Songs (F)' : 'Save to Liked Songs (F)'}
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
+                        isFav ? 'text-rose-400' : 'text-white/55 hover:text-white'
+                      }`}
+                    >
+                      <Heart className={`h-3.5 w-3.5 ${isFav ? 'fill-rose-400' : ''}`} />
                     </button>
                   </div>
                   <div className="block max-w-full truncate text-left text-[11.5px] @[820px]:text-xs text-white/60">
@@ -389,14 +399,14 @@ export const PlayerBar: React.FC = () => {
                       )
                     )}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-1 overflow-hidden text-[10.5px] text-white/45">
+                  <div className="mt-0.5 flex items-center gap-1 min-w-0 text-[10.5px] text-white/45">
                     {releaseLabel && (
                       <span
                         title={`Released ${releaseLabel}`}
-                        className="hidden @[720px]:inline-flex items-center gap-1 whitespace-nowrap shrink-0 truncate max-w-[115px] rounded-full bg-white/[0.06] border border-white/[0.09] px-1.5 py-0.5 text-[10px] font-medium text-white/75"
+                        className="hidden @[720px]:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full bg-white/[0.06] border border-white/[0.09] px-2 py-0.5 text-[10px] font-medium text-white/75"
                       >
                         <Calendar className="h-2.5 w-2.5 shrink-0 text-[var(--aether-secondary)]" />
-                        <span className="truncate">{releaseLabel}</span>
+                        <span>{releaseLabel}</span>
                       </span>
                     )}
                     {bpmKeyLabel && (
@@ -406,25 +416,10 @@ export const PlayerBar: React.FC = () => {
                             ? `${bpmKeyLabel} (${currentAnalysis.musicalKey})`
                             : bpmKeyLabel
                         }
-                        className="hidden @[760px]:inline-flex items-center whitespace-nowrap shrink-0 rounded-full bg-white/[0.06] border border-white/[0.09] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white/80 tabular-nums"
+                        className="hidden @[760px]:inline-flex items-center whitespace-nowrap shrink-0 rounded-full bg-white/[0.06] border border-white/[0.09] px-2 py-0.5 font-mono text-[9.5px] font-semibold text-white/80 tabular-nums"
                       >
                         {bpmKeyLabel}
                       </span>
-                    )}
-                    {isVibeOrSpeedModified && (
-                      <button
-                        type="button"
-                        onClick={() => setSpeedOpen(true)}
-                        title="Active Speed / Music Vibe"
-                        className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full border border-[var(--aether-accent)]/45 bg-[var(--aether-accent)]/18 px-1.5 py-0.5 text-[9.5px] font-semibold text-white hover:bg-[var(--aether-accent)]/28 transition-colors"
-                      >
-                        <Sparkles className="h-2.5 w-2.5 shrink-0 text-[var(--aether-accent)]" />
-                        {activeVibe && activeVibe.id !== 'normal'
-                          ? activeVibe.shortLabel
-                          : audioFx !== 'none' && Math.abs(playbackRate - 1) < 0.005
-                            ? audioFx.toUpperCase()
-                            : `${playbackRate.toFixed(2).replace(/0$/, '')}x`}
-                      </button>
                     )}
                     {loopy?.loop_enabled && (
                       <span className="inline-flex items-center whitespace-nowrap shrink-0 rounded-full bg-violet-500/25 border border-violet-400/40 px-1.5 py-0.5 text-[9.5px] font-semibold text-violet-200">
@@ -441,22 +436,10 @@ export const PlayerBar: React.FC = () => {
               )}
             </div>
 
-            {currentTrack && (
-              <button
-                type="button"
-                onClick={() => void toggleFavorite(currentTrack)}
-                title={isFav ? 'Remove from Liked Songs (F)' : 'Save to Liked Songs (F)'}
-                className={`flex h-7 w-7 @[860px]:h-8 @[860px]:w-8 shrink-0 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
-                  isFav ? 'text-rose-400' : 'text-white/55 hover:text-white'
-                }`}
-              >
-                <Heart className={`h-4 w-4 ${isFav ? 'fill-rose-400' : ''}`} />
-              </button>
-            )}
           </div>
 
           {/* CENTER: Transport Controls + Loopy Seekbar */}
-          <div className="flex w-[clamp(214px,35%,370px)] min-w-0 shrink-0 flex-col items-center gap-1">
+          <div className="flex w-full min-w-0 flex-col items-center gap-1">
             <div className="flex items-center gap-1 @[820px]:gap-2">
               <button
                 type="button"
@@ -545,7 +528,7 @@ export const PlayerBar: React.FC = () => {
           </div>
 
           {/* RIGHT: Panel Toggles, Speed & Vibes, Volume, More Controls */}
-          <div className="flex min-w-0 shrink-0 items-center justify-end gap-0.5 @[860px]:gap-1">
+          <div className="flex min-w-0 items-center justify-end gap-0.5 @[860px]:gap-1">
             <button
               type="button"
               onClick={() => toggleRightPanelTab('lyrics')}

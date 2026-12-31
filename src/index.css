@@ -153,6 +153,7 @@
 
   .glass-dock {
     position: relative;
+    transform: translateZ(0);
     border-radius: var(--radius);
     background: var(--glass-bg-strong);
     color: var(--text);
@@ -224,6 +225,8 @@
 
   .glass-card {
     position: relative;
+    transform: translateZ(0);
+    contain: layout style paint;
     border-radius: calc(var(--radius) - 6px);
     background: var(--glass-bg-soft);
     color: var(--text);
@@ -321,6 +324,7 @@
   }
 
   .glass-modal {
+    transform: translateZ(0);
     border-radius: var(--radius);
     background: var(--glass-bg-strong, rgba(13, 15, 26, 0.78));
     color: var(--text);
@@ -918,4 +922,19 @@ input[type='range'].glass-range:hover::-webkit-slider-thumb {
     rgba(251, 146, 60, 0.45) 4px,
     rgba(251, 146, 60, 0.45) 8px
   );
+}
+
+/* Pause all CSS animations when window is hidden/minimized */
+html[data-window-hidden="true"] *,
+html[data-window-hidden="true"] *::before,
+html[data-window-hidden="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+/* Transparent root surface for native rounded-corner miniplayer window */
+html.aether-miniplayer,
+html.aether-miniplayer body,
+html.aether-miniplayer #root {
+  background: transparent !important;
+  background-color: transparent !important;
 }

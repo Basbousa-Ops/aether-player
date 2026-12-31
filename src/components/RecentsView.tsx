@@ -53,7 +53,7 @@ export const RecentsView: React.FC = () => {
                 </div>
                 <div className="h-10 w-10 shrink-0 overflow-hidden rounded-xl bg-white/10">
                   {art ? (
-                    <img src={art} alt="" className="h-full w-full object-cover" />
+                    <img src={art} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-white/40">
                       <Music2 className="h-4 w-4" />

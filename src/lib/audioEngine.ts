@@ -195,7 +195,7 @@ class AudioEngine {
       const now = performance.now();
       this.enforceLoopy(now);
       if (typeof document !== 'undefined' && document.hidden) {
-        if (now - this.lastStoreEmitAt >= 250) {
+        if (now - this.lastStoreEmitAt >= 1000) {
           this.lastStoreEmitAt = now;
           this.callbacks.onTimeUpdate?.(this.getCurrentTimeMs(), this.getDurationMs());
         }
@@ -956,8 +956,8 @@ class AudioEngine {
           this.timeSubscribers.forEach((fn) => fn(posMs));
         }
 
-        // 4Hz (250ms) store updates
-        if (now - this.lastStoreEmitAt >= 250) {
+        // 1Hz (1000ms) store updates to avoid app-wide Zustand churn
+        if (now - this.lastStoreEmitAt >= 1000) {
           this.lastStoreEmitAt = now;
           this.callbacks.onTimeUpdate?.(posMs, this.getDurationMs());
         }

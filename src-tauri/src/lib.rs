@@ -1106,6 +1106,24 @@ fn toggle_miniplayer_inner(app: &AppHandle) -> Result<bool, String> {
         .build()
         .map_err(|e| format!("Failed to create miniplayer window: {e}"))?;
 
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd_raw) = win.hwnd() {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::Graphics::Dwm::{
+                DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+            };
+            let hwnd = HWND(hwnd_raw.0 as *mut core::ffi::c_void);
+            let pref = DWMWCP_ROUND;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &pref as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of_val(&pref) as u32,
+                );
+            }
+        }
+
         if let Some(state) = app.try_state::<AppState>() {
             if let Ok(guard) = state.latest_player_state.lock() {
                 if let Some(ref ps) = *guard {
@@ -1415,7 +1433,7 @@ pub fn run() {
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=128 --disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,CalculateNativeWinOcclusion --disable-background-networking --disable-component-update --disable-gpu-shader-disk-cache",
+            "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=128 --disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,CalculateNativeWinOcclusion --disable-background-networking --disable-component-update --disable-gpu-shader-disk-cache --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --disable-background-timer-throttling=false",
         );
     }
 

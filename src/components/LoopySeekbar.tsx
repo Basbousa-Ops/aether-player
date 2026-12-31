@@ -27,8 +27,12 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
   const clearLoopy = usePlayerStore((s) => s.clearLoopy);
   const showToast = usePlayerStore((s) => s.showToast);
 
-  // High-frequency 60fps position for silky scrubbing and playback bar glide
-  const [livePosMs, setLivePosMs] = useState(storePositionMs);
+  // Ref-driven playback bar glide (0 React re-renders per tick); only integer second updates 1x/sec
+  const livePosMsRef = useRef(storePositionMs);
+  const durationMsRef = useRef(durationMs);
+  durationMsRef.current = durationMs;
+
+  const [displayedSec, setDisplayedSec] = useState(() => Math.floor(storePositionMs / 1000));
   const [dragTarget, setDragTarget] = useState<DragTarget>(null);
   const [previewMs, setPreviewMs] = useState<number | null>(null);
   const [hoverFrac, setHoverFrac] = useState<number | null>(null);
@@ -40,25 +44,45 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
   const [skipLabel, setSkipLabel] = useState('');
 
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const fillRef = useRef<HTMLDivElement | null>(null);
+  const thumbRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragTarget>(null);
   dragRef.current = dragTarget;
 
+  const applyProgressToDom = (posMs: number, durMs: number) => {
+    const frac = durMs > 0 ? Math.max(0, Math.min(1, posMs / durMs)) : 0;
+    if (fillRef.current) {
+      fillRef.current.style.transform = `scaleX(${frac})`;
+    }
+    if (thumbRef.current) {
+      thumbRef.current.style.left = `${frac * 100}%`;
+    }
+  };
+
   useEffect(() => {
-    setLivePosMs(storePositionMs);
-  }, [storePositionMs]);
+    if (dragRef.current === 'seek') return;
+    livePosMsRef.current = storePositionMs;
+    applyProgressToDom(storePositionMs, durationMs);
+    const nextSec = Math.floor(storePositionMs / 1000);
+    setDisplayedSec((prev) => (prev === nextSec ? prev : nextSec));
+  }, [storePositionMs, durationMs]);
 
   useEffect(() => {
     return audioEngine.subscribeTime((ms) => {
       if (dragRef.current !== 'seek') {
-        setLivePosMs(ms);
+        livePosMsRef.current = ms;
+        applyProgressToDom(ms, durationMsRef.current);
+        const nextSec = Math.floor(ms / 1000);
+        setDisplayedSec((prev) => (prev === nextSec ? prev : nextSec));
       }
     });
   }, []);
 
   const durationSec = Math.max(0, durationMs / 1000);
-  const displayPosMs = previewMs !== null ? previewMs : livePosMs;
-  const progressPct =
-    durationMs > 0 ? Math.max(0, Math.min(100, (displayPosMs / durationMs) * 100)) : 0;
+  const displayPosMs = previewMs !== null ? previewMs : displayedSec * 1000;
+  const activePosForRender = previewMs !== null ? previewMs : livePosMsRef.current;
+  const progressFrac =
+    durationMs > 0 ? Math.max(0, Math.min(1, activePosForRender / durationMs)) : 0;
 
   const getFracFromClientX = (clientX: number): number => {
     const el = trackRef.current;
@@ -89,7 +113,9 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
       if (dragTarget === 'seek') {
         const targetMs = frac * durationMs;
         setPreviewMs(null);
-        setLivePosMs(targetMs);
+        livePosMsRef.current = targetMs;
+        applyProgressToDom(targetMs, durationMs);
+        setDisplayedSec(Math.floor(targetMs / 1000));
         seekTo(targetMs);
       }
       setDragTarget(null);
@@ -112,7 +138,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
 
   const handleSetA = () => {
     if (!currentTrack) return;
-    const sec = Number((livePosMs / 1000).toFixed(2));
+    const sec = Number((livePosMsRef.current / 1000).toFixed(2));
     const hasB = loopy?.end_sec != null && loopy.end_sec > sec + 0.2;
     void updateLoopy({
       start_sec: sec,
@@ -123,7 +149,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
 
   const handleSetB = () => {
     if (!currentTrack) return;
-    const sec = Number((livePosMs / 1000).toFixed(2));
+    const sec = Number((livePosMsRef.current / 1000).toFixed(2));
     const startSec = loopy?.start_sec ?? 0;
     const valid = sec > startSec + 0.2;
     void updateLoopy({
@@ -140,7 +166,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
       void updateLoopy({ loop_enabled: false });
       return;
     }
-    const startSec = loopy?.start_sec ?? Math.max(0, livePosMs / 1000 - 5);
+    const startSec = loopy?.start_sec ?? Math.max(0, livePosMsRef.current / 1000 - 5);
     const endSec =
       loopy?.end_sec ??
       Math.min(durationSec || startSec + 10, startSec + 15);
@@ -156,7 +182,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
   };
 
   const openSkipPopover = () => {
-    const cur = Math.floor(livePosMs / 1000);
+    const cur = Math.floor(livePosMsRef.current / 1000);
     setSkipStartStr(String(cur));
     setSkipEndStr(String(Math.min(Math.floor(durationSec || cur + 15), cur + 15)));
     setSkipLabel('');
@@ -264,9 +290,12 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
 
             {/* Playback Fill */}
             <div
-              className="pointer-events-none absolute inset-y-0 left-0 z-20 rounded-full"
+              ref={fillRef}
+              className="pointer-events-none absolute inset-y-0 left-0 right-0 z-20 rounded-full"
               style={{
-                width: `${progressPct}%`,
+                transform: `scaleX(${progressFrac})`,
+                transformOrigin: 'left center',
+                willChange: 'transform',
                 background:
                   'linear-gradient(90deg, var(--aether-accent), var(--aether-secondary))',
                 boxShadow:
@@ -276,9 +305,10 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
 
             {/* Draggable Playhead Thumb */}
             <div
+              ref={thumbRef}
               className="pointer-events-none absolute top-1/2 z-30 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_12px_rgba(255,255,255,0.9)] transition-transform duration-150 scale-0 group-hover:scale-100"
               style={{
-                left: `${progressPct}%`,
+                left: `${progressFrac * 100}%`,
                 transform:
                   dragTarget === 'seek'
                     ? 'translate(-50%, -50%) scale(1.18)'

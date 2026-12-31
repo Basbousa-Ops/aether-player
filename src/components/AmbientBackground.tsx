@@ -76,6 +76,24 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     return () => window.removeEventListener('aether-theme-changed', onThemeChange);
   }, []);
 
+  // Sync document.hidden to <html data-window-hidden="true"> so CSS animations pause when hidden
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncHiddenAttr = () => {
+      if (document.hidden) {
+        document.documentElement.setAttribute('data-window-hidden', 'true');
+      } else {
+        document.documentElement.removeAttribute('data-window-hidden');
+      }
+    };
+    syncHiddenAttr();
+    document.addEventListener('visibilitychange', syncHiddenAttr);
+    return () => {
+      document.removeEventListener('visibilitychange', syncHiddenAttr);
+      document.documentElement.removeAttribute('data-window-hidden');
+    };
+  }, []);
+
   const allPalettes = [...OVERGLOW_THEMES, ...(prefs.customColorThemes ?? [])];
   const activeTheme =
     allPalettes.find((t) => t.id === prefs.themeId) || OVERGLOW_THEMES[0];
@@ -282,6 +300,8 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       style={{
         backgroundColor,
         backgroundImage,
+        transform: 'translateZ(0)',
+        contain: 'layout style paint',
         transition: 'background-color 0.8s ease, background-image 0.8s ease',
       }}
     >

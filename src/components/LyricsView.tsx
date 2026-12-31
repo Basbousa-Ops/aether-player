@@ -90,7 +90,6 @@ export const LyricsView: React.FC = () => {
   const secondaryColor = usePlayerStore((s) => s.secondaryColor);
   const artworkQuality = usePlayerStore((s) => s.appearanceSettings.artworkQuality);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
-  const storePositionMs = usePlayerStore((s) => s.positionMs);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const seekTo = usePlayerStore((s) => s.seekTo);
   const adjustLyricsOffset = usePlayerStore((s) => s.adjustLyricsOffset);
@@ -102,7 +101,7 @@ export const LyricsView: React.FC = () => {
   const setCinemaOpen = usePlayerStore((s) => s.setCinemaOpen);
   const showToast = usePlayerStore((s) => s.showToast);
 
-  const [livePosMs, setLivePosMs] = useState(storePositionMs);
+  const [livePosMs, setLivePosMs] = useState(() => audioEngine.getCurrentTimeMs());
   const [freeScrolling, setFreeScrolling] = useState(false);
 
   // Switch Lyrics Modal state
@@ -127,14 +126,41 @@ export const LyricsView: React.FC = () => {
   const lastActiveIdxRef = useRef<number>(-1);
 
   useEffect(() => {
-    setLivePosMs(storePositionMs);
-  }, [storePositionMs]);
+    const initialMs = audioEngine.getCurrentTimeMs();
+    setLivePosMs(initialMs);
+    const synced = isRealSyncedLyrics(lyrics);
+    const lines = lyrics?.lines ?? [];
+    const offset = lyrics?.offset_ms ?? 0;
+    const needsSmooth =
+      lyricsSettings.highlightMode === 'word' || lyricsSettings.highlightMode === 'fill';
+    let lastIdx = synced ? findActiveLineIndex(lines, initialMs + offset) : -1;
+    let lastGapAfter = synced
+      ? (getInstrumentalGapProgress(lines, initialMs + offset)?.afterIndex ?? null)
+      : null;
+    let lastEmitAt = 0;
 
-  useEffect(() => {
     return audioEngine.subscribeTime((ms) => {
-      setLivePosMs(ms);
+      if (document.hidden) return;
+      if (!synced) return;
+      const effMs = ms + offset;
+      const gap = getInstrumentalGapProgress(lines, effMs);
+      if (needsSmooth || gap !== null) {
+        const now = performance.now();
+        if (now - lastEmitAt < 66) return;
+        lastEmitAt = now;
+        lastIdx = findActiveLineIndex(lines, effMs);
+        lastGapAfter = gap?.afterIndex ?? null;
+        setLivePosMs(ms);
+        return;
+      }
+      const nextIdx = findActiveLineIndex(lines, effMs);
+      if (nextIdx !== lastIdx || lastGapAfter !== null) {
+        lastIdx = nextIdx;
+        lastGapAfter = null;
+        setLivePosMs(ms);
+      }
     });
-  }, []);
+  }, [lyrics, lyricsSettings.highlightMode]);
 
   // Reset scroll & selection state on track change
   useEffect(() => {

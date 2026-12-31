@@ -856,7 +856,6 @@ export const CinemaMode: React.FC = () => {
   const secondaryColor = usePlayerStore((s) => s.secondaryColor);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const favorites = usePlayerStore((s) => s.favorites);
-  const storePositionMs = usePlayerStore((s) => s.positionMs);
 
   const setCinemaOpen = usePlayerStore((s) => s.setCinemaOpen);
   const setCinemaStyle = usePlayerStore((s) => s.setCinemaStyle);
@@ -875,7 +874,7 @@ export const CinemaMode: React.FC = () => {
   const toggleMiniplayer = usePlayerStore((s) => s.toggleMiniplayer);
 
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [livePosMs, setLivePosMs] = useState(storePositionMs);
+  const [livePosMs, setLivePosMs] = useState(() => audioEngine.getCurrentTimeMs());
   const [bassEnergy, setBassEnergy] = useState(0);
   const [nowDate, setNowDate] = useState(() => new Date());
   const [showLyricsInCinema, setShowLyricsInCinema] = useState(true);
@@ -892,14 +891,43 @@ export const CinemaMode: React.FC = () => {
     [cinemaConfig.adjust, accentColor, secondaryColor]
   );
 
-  useEffect(() => {
-    setLivePosMs(storePositionMs);
-  }, [storePositionMs]);
-
   // Subscribe time while open; sample bass energy ONLY while playing & visible (~20Hz)
   useEffect(() => {
     if (!cinemaOpen) return;
-    const unsub = audioEngine.subscribeTime((ms) => setLivePosMs(ms));
+    const initialMs = audioEngine.getCurrentTimeMs();
+    setLivePosMs(initialMs);
+    const synced = isRealSyncedLyrics(lyrics);
+    const lines = lyrics?.lines ?? [];
+    const offset = lyrics?.offset_ms ?? 0;
+    const needsSmooth =
+      showLyricsInCinema &&
+      (lyricsSettings.highlightMode === 'word' || lyricsSettings.highlightMode === 'fill');
+    let lastIdx = synced ? findActiveLineIndex(lines, initialMs + offset) : -1;
+    let lastGapAfter = synced
+      ? (getInstrumentalGapProgress(lines, initialMs + offset)?.afterIndex ?? null)
+      : null;
+    let lastTimeEmit = 0;
+
+    const unsub = audioEngine.subscribeTime((ms) => {
+      if (document.hidden || !synced || !showLyricsInCinema) return;
+      const effMs = ms + offset;
+      const gap = getInstrumentalGapProgress(lines, effMs);
+      if (needsSmooth || gap !== null) {
+        const now = performance.now();
+        if (now - lastTimeEmit < 66) return;
+        lastTimeEmit = now;
+        lastIdx = findActiveLineIndex(lines, effMs);
+        lastGapAfter = gap?.afterIndex ?? null;
+        setLivePosMs(ms);
+        return;
+      }
+      const nextIdx = findActiveLineIndex(lines, effMs);
+      if (nextIdx !== lastIdx || lastGapAfter !== null) {
+        lastIdx = nextIdx;
+        lastGapAfter = null;
+        setLivePosMs(ms);
+      }
+    });
     if (!isPlaying) {
       setBassEnergy(0);
       return unsub;
@@ -942,7 +970,7 @@ export const CinemaMode: React.FC = () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [cinemaOpen, isPlaying]);
+  }, [cinemaOpen, isPlaying, lyrics, lyricsSettings.highlightMode, showLyricsInCinema]);
 
   // Live clock ticker for Big Clock & Lock Screen styles
   useEffect(() => {

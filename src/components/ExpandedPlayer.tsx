@@ -211,7 +211,6 @@ export const ExpandedPlayer: React.FC = () => {
   const favorites = usePlayerStore((s) => s.favorites);
   const playlists = usePlayerStore((s) => s.playlists);
   const lyrics = usePlayerStore((s) => s.lyrics);
-  const storePositionMs = usePlayerStore((s) => s.positionMs);
   const rightOpen = usePlayerStore((s) => s.rightOpen);
   const rightTab = usePlayerStore((s) => s.rightTab);
   const accentColor = usePlayerStore((s) => s.accentColor);
@@ -247,19 +246,29 @@ export const ExpandedPlayer: React.FC = () => {
   const [moreOpen, setMoreOpen] = useState(false);
   const [playlistSubOpen, setPlaylistSubOpen] = useState(false);
   const [inlineLyricsOpen, setInlineLyricsOpen] = useState(true);
-  const [livePosMs, setLivePosMs] = useState(storePositionMs);
+  const [livePosMs, setLivePosMs] = useState(() => audioEngine.getCurrentTimeMs());
   const [loopyExpanded, setLoopyExpanded] = useState(false);
 
   const moreRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setLivePosMs(storePositionMs);
-  }, [storePositionMs]);
-
-  useEffect(() => {
     if (!inlineLyricsOpen) return;
-    return audioEngine.subscribeTime((ms) => setLivePosMs(ms));
-  }, [inlineLyricsOpen]);
+    const initialMs = audioEngine.getCurrentTimeMs();
+    setLivePosMs(initialMs);
+    const synced = isRealSyncedLyrics(lyrics);
+    const lines = lyrics?.lines ?? [];
+    const offset = lyrics?.offset_ms ?? 0;
+    let lastIdx = synced ? findActiveLineIndex(lines, initialMs + offset) : -1;
+
+    return audioEngine.subscribeTime((ms) => {
+      if (document.hidden || !synced) return;
+      const nextIdx = findActiveLineIndex(lines, ms + offset);
+      if (nextIdx !== lastIdx) {
+        lastIdx = nextIdx;
+        setLivePosMs(ms);
+      }
+    });
+  }, [inlineLyricsOpen, lyrics]);
 
   useEffect(() => {
     if (!moreOpen) return;

@@ -351,7 +351,7 @@ export const HomeView: React.FC = () => {
               >
                 <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-white/10">
                   {art ? (
-                    <img src={art} alt="" className="h-full w-full object-cover" />
+                    <img src={art} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-white/40">
                       <ListMusic className="h-5 w-5" />

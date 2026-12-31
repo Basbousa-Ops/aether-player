@@ -522,7 +522,7 @@ const LS_PRESERVES_PITCH = 'aether_preserves_pitch_v1';
 const LS_TRACK_ANALYSIS = 'aether_track_analysis_v1';
 const LS_AUTOMIX = 'aether_automix_v1';
 const LS_PLAYLIST_FOLDERS = 'aether_playlist_folders_v1';
-const MAX_TRACK_ANALYSIS_ENTRIES = 500;
+const MAX_TRACK_ANALYSIS_ENTRIES = 100;
 
 function loadInitialTrackAnalysis(): Record<string, TrackAnalysis> {
   try {

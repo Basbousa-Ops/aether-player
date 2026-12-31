@@ -87,6 +87,7 @@ function stripHtmlTags(raw: string): string {
   return raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+const MAX_ARTIST_INFO_CACHE = 50;
 const artistInfoCache = new Map<string, SpotifyArtistDetail>();
 
 interface RightPanelProps {
@@ -115,7 +116,6 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
-  const positionMs = usePlayerStore((s) => s.positionMs);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
   const aiSyncLoading = usePlayerStore((s) => s.aiSyncLoading);
@@ -147,20 +147,43 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
   const navigateToSearch = usePlayerStore((s) => s.navigateToSearch);
 
-  const [livePosMs, setLivePosMs] = useState(positionMs);
+  const [livePosMs, setLivePosMs] = useState(() => audioEngine.getCurrentTimeMs());
   const [artistDetail, setArtistDetail] = useState<SpotifyArtistDetail | null>(null);
   const [artistLoading, setArtistLoading] = useState(false);
 
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    setLivePosMs(positionMs);
-  }, [positionMs]);
+  const lastTrackedLineIdxRef = useRef<number>(-1);
 
   useEffect(() => {
     if (!open || tab !== 'lyrics') return;
-    return audioEngine.subscribeTime((ms) => setLivePosMs(ms));
-  }, [open, tab]);
+    const initialMs = audioEngine.getCurrentTimeMs();
+    setLivePosMs(initialMs);
+    const lines = lyrics?.lines ?? [];
+    const offset = lyrics?.offset_ms ?? 0;
+    const synced = lyrics?.sync_type === 'word' || lyrics?.sync_type === 'line';
+    const needsSmooth =
+      lyricsSettings.highlightMode === 'word' || lyricsSettings.highlightMode === 'fill';
+    lastTrackedLineIdxRef.current =
+      synced && lines.length > 0 ? findActiveLineIndex(lines, initialMs + offset) : -1;
+
+    let lastEmitAt = 0;
+    return audioEngine.subscribeTime((ms) => {
+      if (document.hidden) return;
+      if (needsSmooth) {
+        const now = performance.now();
+        if (now - lastEmitAt < 66) return;
+        lastEmitAt = now;
+        setLivePosMs(ms);
+        return;
+      }
+      if (!synced || lines.length === 0) return;
+      const nextIdx = findActiveLineIndex(lines, ms + offset);
+      if (nextIdx !== lastTrackedLineIdxRef.current) {
+        lastTrackedLineIdxRef.current = nextIdx;
+        setLivePosMs(ms);
+      }
+    });
+  }, [open, tab, lyrics, lyricsSettings.highlightMode]);
 
   const primaryArtist = useMemo(() => {
     if (!currentTrack?.artist) return '';
@@ -205,6 +228,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         }
         const detail = await api.spotifyGetArtist(uri);
         if (detail) {
+          if (artistInfoCache.size >= MAX_ARTIST_INFO_CACHE && !artistInfoCache.has(key)) {
+            const oldestKey = artistInfoCache.keys().next().value;
+            if (oldestKey !== undefined) artistInfoCache.delete(oldestKey);
+          }
           artistInfoCache.set(key, detail);
         }
         if (!cancelled) {
@@ -337,7 +364,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 <div className="flex items-center gap-2.5 rounded-xl bg-white/[0.08] border border-white/[0.09] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] p-2">
                   <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white/10">
                     {cardArtUrl ? (
-                      <img src={cardArtUrl} alt="" className="h-full w-full object-cover" />
+                      <img src={cardArtUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-white/40">
                         <Music2 className="h-4 w-4" />
@@ -381,7 +408,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         >
                           <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-white/10">
                             {tArt ? (
-                              <img src={tArt} alt="" className="h-full w-full object-cover" />
+                              <img src={tArt} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                             ) : (
                               <div className="flex h-full w-full items-center justify-center text-white/40">
                                 <Play className="h-3.5 w-3.5" />

@@ -292,7 +292,10 @@ export function analyzeFromAnalyser(
         return;
       }
 
-      if (options?.isPlaying && !options.isPlaying()) {
+      if (
+        (typeof document !== 'undefined' && document.hidden) ||
+        (options?.isPlaying && !options.isPlaying())
+      ) {
         hasPrev = false;
         return;
       }

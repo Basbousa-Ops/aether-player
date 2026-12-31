@@ -76,10 +76,12 @@ export const MiniplayerApp: React.FC = () => {
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [freeScrolling, setFreeScrolling] = useState(false);
-  const [livePosMs, setLivePosMs] = useState(0);
+  const [displayedSec, setDisplayedSec] = useState(0);
+  const [lyricsTickMs, setLyricsTickMs] = useState(0);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
   const [localVolume, setLocalVolume] = useState(0.85);
 
+  const livePosMsRef = useRef(0);
   const syncAnchorRef = useRef<{ posMs: number; at: number; playing: boolean; durMs: number }>({
     posMs: 0,
     at: performance.now(),
@@ -91,15 +93,32 @@ export const MiniplayerApp: React.FC = () => {
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const programmaticScrollRef = useRef(false);
   const lastActiveIdxRef = useRef(-1);
+  const lastLyricsLineIdxRef = useRef(-2);
 
   const seekTrackRef = useRef<HTMLDivElement | null>(null);
+  const seekFillRef = useRef<HTMLDivElement | null>(null);
+  const seekThumbRef = useRef<HTMLSpanElement | null>(null);
   const isScrubbingRef = useRef(false);
   const isDraggingVolRef = useRef(false);
   const volSyncHoldUntilRef = useRef(0);
 
+  const applySeekDom = (posMs: number, durMs: number) => {
+    const frac = durMs > 0 ? Math.max(0, Math.min(1, posMs / durMs)) : 0;
+    if (seekFillRef.current) {
+      seekFillRef.current.style.transform = `scaleX(${frac})`;
+    }
+    if (seekThumbRef.current) {
+      seekThumbRef.current.style.left = `${frac * 100}%`;
+    }
+  };
+
   useEffect(() => {
+    document.documentElement.classList.add('aether-miniplayer');
     document.body.style.background = 'transparent';
     document.documentElement.style.background = 'transparent';
+    return () => {
+      document.documentElement.classList.remove('aether-miniplayer');
+    };
   }, []);
 
   // Resize miniplayer window cleanly on mount (320x320), Lyrics-only mode (340x360), or Lyrics drawer (320x440)
@@ -127,7 +146,11 @@ export const MiniplayerApp: React.FC = () => {
         durMs: st.duration_ms,
       };
       if (!isScrubbingRef.current) {
-        setLivePosMs(st.position_ms);
+        livePosMsRef.current = st.position_ms;
+        applySeekDom(st.position_ms, st.duration_ms);
+        const nextSec = Math.floor(st.position_ms / 1000);
+        setDisplayedSec((prev) => (prev === nextSec ? prev : nextSec));
+        setLyricsTickMs(st.position_ms);
       }
       if (!isDraggingVolRef.current && performance.now() >= volSyncHoldUntilRef.current) {
         setLocalVolume(st.volume);
@@ -166,13 +189,46 @@ export const MiniplayerApp: React.FC = () => {
     };
   }, []);
 
-  // ONLY run RAF while actively playing and window is visible, throttled to ~50ms (20fps)
+  const lyrics = syncState?.lyrics ?? null;
+  const isSynced = isRealSyncedLyrics(lyrics);
+  const isWordSynced = Boolean(
+    isSynced && lyrics?.lines.some((l) => l.words && l.words.length > 0)
+  );
+  const offsetMs = lyrics?.offset_ms ?? 0;
+  const lyricsVisible = skin === 'lyrics' || lyricsOpen;
+
+  const lyricsStateRef = useRef({
+    lyricsVisible,
+    isSynced,
+    isWordSynced,
+    lyrics,
+    offsetMs,
+  });
+  lyricsStateRef.current = {
+    lyricsVisible,
+    isSynced,
+    isWordSynced,
+    lyrics,
+    offsetMs,
+  };
+
+  useEffect(() => {
+    if (lyricsVisible) {
+      lastLyricsLineIdxRef.current = -2;
+      setLyricsTickMs(livePosMsRef.current);
+    }
+  }, [lyricsVisible]);
+
+  // ONLY run RAF while actively playing and window is visible.
+  // Ref-driven seekbar (0 React re-renders when lyrics closed); 1x/sec time text;
+  // activeIdx-only for line-synced lyrics, ~15fps (66ms) for word-synced lyrics.
   const isPlaying = syncState?.is_playing === true;
   useEffect(() => {
     if (!isPlaying) return;
 
     let rafId: number | null = null;
-    let lastEmit = 0;
+    let lastDomEmit = 0;
+    let lastLyricsEmit = 0;
 
     const stop = () => {
       if (rafId !== null) {
@@ -187,11 +243,37 @@ export const MiniplayerApp: React.FC = () => {
       const a = syncAnchorRef.current;
       if (!a.playing) return;
 
-      if (now - lastEmit >= 50 && !isScrubbingRef.current) {
-        lastEmit = now;
+      if (now - lastDomEmit >= 50 && !isScrubbingRef.current) {
+        lastDomEmit = now;
         const extrapolated = a.posMs + (now - a.at);
         const clamped = a.durMs > 0 ? Math.min(a.durMs, extrapolated) : extrapolated;
-        setLivePosMs(clamped);
+        livePosMsRef.current = clamped;
+        applySeekDom(clamped, a.durMs);
+
+        const nextSec = Math.floor(clamped / 1000);
+        setDisplayedSec((prev) => (prev === nextSec ? prev : nextSec));
+
+        const ls = lyricsStateRef.current;
+        if (ls.lyricsVisible && ls.isSynced && ls.lyrics) {
+          if (ls.isWordSynced) {
+            if (now - lastLyricsEmit >= 66) {
+              lastLyricsEmit = now;
+              setLyricsTickMs(clamped);
+            }
+          } else {
+            const eff = clamped + ls.offsetMs;
+            const idx = findActiveLineIndex(ls.lyrics.lines, eff);
+            const gap = getInstrumentalGapProgress(ls.lyrics.lines, eff);
+            if (idx !== lastLyricsLineIdxRef.current) {
+              lastLyricsLineIdxRef.current = idx;
+              lastLyricsEmit = now;
+              setLyricsTickMs(clamped);
+            } else if (gap && now - lastLyricsEmit >= 66) {
+              lastLyricsEmit = now;
+              setLyricsTickMs(clamped);
+            }
+          }
+        }
       }
 
       rafId = window.requestAnimationFrame(tick);
@@ -241,15 +323,10 @@ export const MiniplayerApp: React.FC = () => {
     };
   }, []);
 
-  const lyrics = syncState?.lyrics ?? null;
-  const isSynced = isRealSyncedLyrics(lyrics);
-  const offsetMs = lyrics?.offset_ms ?? 0;
-  const effectiveMs = livePosMs + offsetMs;
+  const effectiveMs = (scrubMs !== null ? scrubMs : lyricsTickMs) + offsetMs;
   const activeIdx = isSynced && lyrics ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
   const instrumentalGap =
     isSynced && lyrics ? getInstrumentalGapProgress(lyrics.lines, effectiveMs) : null;
-
-  const lyricsVisible = skin === 'lyrics' || lyricsOpen;
 
   useEffect(() => {
     if (!lyricsVisible || !isSynced || freeScrolling || activeIdx < 0) return;
@@ -332,9 +409,10 @@ export const MiniplayerApp: React.FC = () => {
   const track = syncState?.track ?? null;
   const artUrl = getProxiedArtworkUrl(track?.artwork_url, proxyPort);
   const durationMs = syncState?.duration_ms || track?.duration_ms || 0;
-  const displayPosMs = scrubMs !== null ? scrubMs : livePosMs;
-  const progressPct =
-    durationMs > 0 ? Math.max(0, Math.min(100, (displayPosMs / durationMs) * 100)) : 0;
+  const displayPosMs = scrubMs !== null ? scrubMs : displayedSec * 1000;
+  const activePosForRender = scrubMs !== null ? scrubMs : livePosMsRef.current;
+  const progressFrac =
+    durationMs > 0 ? Math.max(0, Math.min(1, activePosForRender / durationMs)) : 0;
 
   const loopy = syncState?.loopy ?? null;
   const durationSec = durationMs / 1000;
@@ -377,7 +455,10 @@ export const MiniplayerApp: React.FC = () => {
       const finalMs = calcTargetMs(ev.clientX);
       isScrubbingRef.current = false;
       setScrubMs(null);
-      setLivePosMs(finalMs);
+      livePosMsRef.current = finalMs;
+      applySeekDom(finalMs, durationMs);
+      setDisplayedSec(Math.floor(finalMs / 1000));
+      setLyricsTickMs(finalMs);
       syncAnchorRef.current.posMs = finalMs;
       syncAnchorRef.current.at = performance.now();
       sendCmd('seek', { position_ms: finalMs });
@@ -390,13 +471,13 @@ export const MiniplayerApp: React.FC = () => {
 
   const handleSetLoopA = () => {
     if (!track) return;
-    const sec = Number((livePosMs / 1000).toFixed(2));
+    const sec = Number((livePosMsRef.current / 1000).toFixed(2));
     sendCmd('set-loop-a', { sec });
   };
 
   const handleSetLoopB = () => {
     if (!track) return;
-    const sec = Number((livePosMs / 1000).toFixed(2));
+    const sec = Number((livePosMsRef.current / 1000).toFixed(2));
     sendCmd('set-loop-b', { sec });
   };
 
@@ -747,9 +828,12 @@ export const MiniplayerApp: React.FC = () => {
           >
             <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/18">
               <div
-                className="absolute inset-y-0 left-0 rounded-full"
+                ref={seekFillRef}
+                className="absolute inset-y-0 left-0 right-0 rounded-full"
                 style={{
-                  width: `${progressPct}%`,
+                  transform: `scaleX(${progressFrac})`,
+                  transformOrigin: 'left center',
+                  willChange: 'transform',
                   background: `linear-gradient(90deg, ${accent}, ${secondary})`,
                 }}
               />
@@ -1373,9 +1457,12 @@ export const MiniplayerApp: React.FC = () => {
                   />
                 )}
                 <div
-                  className="absolute inset-y-0 left-0 rounded-full"
+                  ref={seekFillRef}
+                  className="absolute inset-y-0 left-0 right-0 rounded-full"
                   style={{
-                    width: `${progressPct}%`,
+                    transform: `scaleX(${progressFrac})`,
+                    transformOrigin: 'left center',
+                    willChange: 'transform',
                     background: `linear-gradient(90deg, ${accent}, ${secondary})`,
                   }}
                 />
@@ -1394,8 +1481,9 @@ export const MiniplayerApp: React.FC = () => {
                 />
               )}
               <span
+                ref={seekThumbRef}
                 className="pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow opacity-0 group-hover/seek:opacity-100 transition-opacity"
-                style={{ left: `${progressPct}%` }}
+                style={{ left: `${progressFrac * 100}%` }}
               />
             </div>
 

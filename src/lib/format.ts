@@ -283,7 +283,18 @@ function boostForObsidianGlass(r: number, g: number, b: number): string {
 }
 
 const DEFAULT_COLORS = { accent: '#7c6cff', secondary: '#38bdf8' };
+const MAX_COLOR_CACHE = 80;
 const colorCache = new Map<string, { accent: string; secondary: string }>();
+
+function setColorCache(key: string, value: { accent: string; secondary: string }): void {
+  if (!colorCache.has(key) && colorCache.size >= MAX_COLOR_CACHE) {
+    const oldestKey = colorCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      colorCache.delete(oldestKey);
+    }
+  }
+  colorCache.set(key, value);
+}
 
 export function clearFormatColorCache(): void {
   colorCache.clear();
@@ -384,7 +395,7 @@ export async function extractColorsFromImage(
               accent: boostForObsidianGlass(avgR, avgG, avgB),
               secondary: rgbToHex(sr, sg, sb),
             };
-            colorCache.set(artworkUrl, res);
+            setColorCache(artworkUrl, res);
             resolve(res);
             return;
           }
@@ -423,7 +434,7 @@ export async function extractColorsFromImage(
         }
 
         const result = { accent, secondary };
-        colorCache.set(artworkUrl, result);
+        setColorCache(artworkUrl, result);
         resolve(result);
       } catch {
         resolve(DEFAULT_COLORS);
