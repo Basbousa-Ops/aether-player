@@ -1172,12 +1172,25 @@ impl ProxyState {
         video_id: &str,
         prefer_itag: Option<u32>,
     ) -> Result<CachedStream, String> {
+        self.resolve_via_yt_dlp_with_client(video_id, prefer_itag, None)
+            .await
+    }
+
+    async fn resolve_via_yt_dlp_with_client(
+        &self,
+        video_id: &str,
+        prefer_itag: Option<u32>,
+        player_client: Option<&str>,
+    ) -> Result<CachedStream, String> {
         let started = Instant::now();
         let yt_dlp = self.get_yt_dlp().await?;
+        let node_runtime = find_node_runtime();
         tracing::info!(
-            "[AudioProxy] Resolving full stream via yt-dlp for video_id={} (prefer_itag={:?})",
+            "[AudioProxy] Resolving full stream via yt-dlp for video_id={} (prefer_itag={:?}, client={:?}, js={})",
             video_id,
-            prefer_itag
+            prefer_itag,
+            player_client,
+            node_runtime
         );
 
         let fmt_selector = match prefer_itag {
@@ -1191,8 +1204,9 @@ impl ProxyState {
         cmd.args([
             "--no-warnings",
             "--no-playlist",
+            "--force-ipv4",
             "--js-runtimes",
-            "node",
+            &node_runtime,
             "--remote-components",
             "ejs:github",
             "-f",
@@ -1200,6 +1214,10 @@ impl ProxyState {
             "--print",
             "%(ext)s|%(duration)s|%(http_headers.User-Agent)s|%(url)s",
         ]);
+        if let Some(client) = player_client {
+            cmd.arg("--extractor-args")
+                .arg(format!("youtube:player_client={client}"));
+        }
         if let Some(ref ck_path) = cookies_file {
             cmd.arg("--cookies").arg(ck_path);
         }
@@ -1391,6 +1409,12 @@ pub fn find_yt_dlp() -> Option<PathBuf> {
             candidates.push(dir.join("yt-dlp-x86_64-pc-windows-msvc.exe"));
             candidates.push(dir.join("binaries").join("yt-dlp-x86_64-pc-windows-msvc.exe"));
             candidates.push(dir.join("binaries").join("yt-dlp.exe"));
+            candidates.push(
+                dir.join("src-tauri")
+                    .join("binaries")
+                    .join("yt-dlp-x86_64-pc-windows-msvc.exe"),
+            );
+            candidates.push(dir.join("src-tauri").join("binaries").join("yt-dlp.exe"));
             candidates.push(dir.join("yt-dlp"));
         }
     }
@@ -1426,6 +1450,35 @@ pub fn find_yt_dlp() -> Option<PathBuf> {
     }
 
     None
+}
+
+fn find_node_runtime() -> String {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["node.exe", "node"] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return format!("node:{}", p.display());
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut candidates = vec![
+            PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\nodejs\node.exe"),
+        ];
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("Programs").join("nodejs").join("node.exe"));
+        }
+        for p in candidates {
+            if p.is_file() {
+                return format!("node:{}", p.display());
+            }
+        }
+    }
+    "node".to_string()
 }
 
 // ─── Smart Spotify -> YTM Studio Matcher ──────────────────────────────────────
@@ -2226,6 +2279,12 @@ async fn fetch_upstream_stream(
         .header("Accept", "*/*")
         .header("Accept-Encoding", "identity");
 
+    if !cached.is_ios {
+        req = req
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/");
+    }
+
     if cached.is_ios {
         // YouTube IOS CDN strictly requires a bounded Range (bytes=start-end), rejecting open-ended bytes=0- with 403!
         let bounded = bound_ios_range(range_header, cached.content_length);
@@ -2345,6 +2404,25 @@ async fn stream_handler(
             Ok(fresh) => {
                 cached = fresh;
                 upstream_res = fetch_upstream_stream(&http, &cached, range).await;
+                if matches!(&upstream_res, Ok(r) if r.status() == reqwest::StatusCode::FORBIDDEN) {
+                    tracing::warn!(
+                        "[AudioProxy] yt-dlp default client still got 403 for {}; retrying with tv,mweb,web",
+                        video_id
+                    );
+                    state.invalidate(&video_id).await;
+                    if let Ok(alt) = state
+                        .resolve_via_yt_dlp_with_client(&video_id, prefer_itag, Some("tv,mweb,web"))
+                        .await
+                    {
+                        state
+                            .cache
+                            .write()
+                            .await
+                            .insert(video_id.clone(), alt.clone());
+                        cached = alt;
+                        upstream_res = fetch_upstream_stream(&http, &cached, range).await;
+                    }
+                }
             }
             Err(e) => {
                 tracing::warn!(
