@@ -325,3 +325,258 @@ export function romanizeCjk(text: string): string {
 
   return out;
 }
+
+export interface InstrumentalGapInfo {
+  progress: number; // 0..1 across the instrumental gap
+  remainingMs: number;
+  afterIndex: number; // -1 if before first line, else index of preceding line
+}
+
+/**
+ * Detects whether `effectiveMs` falls inside an instrumental break longer than `minGapMs` (default 5000ms),
+ * either before the first line or between two consecutive lines.
+ */
+export function getInstrumentalGapProgress(
+  lines: LyricLine[],
+  effectiveMs: number,
+  minGapMs = 5000
+): InstrumentalGapInfo | null {
+  if (!lines || lines.length === 0) return null;
+
+  // Intro gap before first lyric line
+  const firstStart = lines[0].start_ms;
+  if (firstStart > minGapMs && effectiveMs >= 0 && effectiveMs < firstStart) {
+    return {
+      progress: Math.max(0, Math.min(1, effectiveMs / firstStart)),
+      remainingMs: Math.max(0, firstStart - effectiveMs),
+      afterIndex: -1,
+    };
+  }
+
+  // Interlude gap between line[i] and line[i + 1]
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i];
+    const next = lines[i + 1];
+    const lineEnd =
+      line.end_ms && line.end_ms > line.start_ms + 150
+        ? line.end_ms
+        : Math.min(line.start_ms + 4000, next.start_ms);
+    const gap = next.start_ms - lineEnd;
+    if (gap > minGapMs && effectiveMs >= lineEnd && effectiveMs < next.start_ms) {
+      return {
+        progress: Math.max(0, Math.min(1, (effectiveMs - lineEnd) / gap)),
+        remainingMs: Math.max(0, next.start_ms - effectiveMs),
+        afterIndex: i,
+      };
+    }
+  }
+
+  return null;
+}
+
+export interface LyricQuoteCardOptions {
+  lines: string[];
+  title: string;
+  artist: string;
+  artworkUrl?: string | null;
+  accentColor?: string;
+  secondaryColor?: string;
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const words = text.trim().split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const test = current ? `${current} ${word}` : word;
+    if (ctx.measureText(test).width > maxWidth && current) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = test;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+/**
+ * Renders a 1080x1350 Liquid Glass lyric quote card PNG onto an offscreen canvas.
+ */
+export async function renderLyricQuoteCard(
+  opts: LyricQuoteCardOptions
+): Promise<Blob> {
+  const W = 1080;
+  const H = 1350;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+  const accent = opts.accentColor || '#7c6cff';
+  const secondary = opts.secondaryColor || '#38bdf8';
+
+  // Base dark gradient
+  const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+  bgGrad.addColorStop(0, '#090b16');
+  bgGrad.addColorStop(0.5, '#111428');
+  bgGrad.addColorStop(1, '#070812');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Ambient glow orbs
+  const orb1 = ctx.createRadialGradient(W * 0.2, H * 0.18, 40, W * 0.2, H * 0.18, 560);
+  orb1.addColorStop(0, `${accent}88`);
+  orb1.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = orb1;
+  ctx.fillRect(0, 0, W, H);
+
+  const orb2 = ctx.createRadialGradient(W * 0.85, H * 0.82, 40, W * 0.85, H * 0.82, 540);
+  orb2.addColorStop(0, `${secondary}66`);
+  orb2.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = orb2;
+  ctx.fillRect(0, 0, W, H);
+
+  // Optional album art load
+  let artImg: HTMLImageElement | null = null;
+  if (opts.artworkUrl) {
+    try {
+      artImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = opts.artworkUrl!;
+      });
+    } catch {
+      artImg = null;
+    }
+  }
+
+  // Subtle blurred artwork wash behind glass card
+  if (artImg) {
+    ctx.save();
+    ctx.globalAlpha = 0.22;
+    ctx.filter = 'blur(48px)';
+    ctx.drawImage(artImg, -80, -80, W + 160, H + 160);
+    ctx.restore();
+  }
+
+  // Liquid Glass card container
+  const pad = 76;
+  const cardX = pad;
+  const cardY = 96;
+  const cardW = W - pad * 2;
+  const cardH = H - 192;
+
+  ctx.save();
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 48);
+  ctx.fillStyle = 'rgba(15, 18, 32, 0.58)';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.stroke();
+  ctx.restore();
+
+  // Header: Album Art + Track Title & Artist
+  const headerY = cardY + 64;
+  const artSize = 112;
+  const artX = cardX + 64;
+  if (artImg) {
+    ctx.save();
+    drawRoundedRect(ctx, artX, headerY, artSize, artSize, 22);
+    ctx.clip();
+    ctx.drawImage(artImg, artX, headerY, artSize, artSize);
+    ctx.restore();
+  } else {
+    ctx.save();
+    drawRoundedRect(ctx, artX, headerY, artSize, artSize, 22);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const metaX = artX + artSize + 28;
+  const metaMaxW = cardW - 64 * 2 - artSize - 28;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 34px "Inter", "Segoe UI", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  const titleLines = wrapCanvasText(ctx, opts.title, metaMaxW).slice(0, 2);
+  titleLines.forEach((tl, i) => {
+    ctx.fillText(tl, metaX, headerY + 14 + i * 40, metaMaxW);
+  });
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+  ctx.font = '500 26px "Inter", "Segoe UI", sans-serif';
+  ctx.fillText(opts.artist, metaX, headerY + 14 + titleLines.length * 40 + 8, metaMaxW);
+
+  // Lyric Lines
+  const lyricsTop = headerY + artSize + 72;
+  const lyricsBottom = cardY + cardH - 110;
+  const lyricsMaxW = cardW - 128;
+  const selected = opts.lines.filter((l) => l.trim().length > 0).slice(0, 4);
+  const isRtl = selected.some((l) => /[\u0600-\u06FF\u0750-\u077F\u0590-\u05FF]/.test(l));
+
+  ctx.font = '800 50px "Inter", "Segoe UI", "Cairo", sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = isRtl ? 'right' : 'left';
+  ctx.direction = isRtl ? 'rtl' : 'ltr';
+
+  const renderedBlocks: string[][] = selected.map((line) =>
+    wrapCanvasText(ctx, line, lyricsMaxW)
+  );
+  const totalLineCount = renderedBlocks.reduce((acc, b) => acc + b.length, 0);
+  const lineHeight = totalLineCount > 7 ? 60 : 68;
+  const blockGap = 28;
+  const totalH =
+    totalLineCount * lineHeight + Math.max(0, renderedBlocks.length - 1) * blockGap;
+  let cursorY = lyricsTop + Math.max(0, (lyricsBottom - lyricsTop - totalH) / 2);
+  const textX = isRtl ? cardX + cardW - 64 : cardX + 64;
+
+  for (const block of renderedBlocks) {
+    for (const sub of block) {
+      if (cursorY + lineHeight <= lyricsBottom + 20) {
+        ctx.fillText(sub, textX, cursorY, lyricsMaxW);
+      }
+      cursorY += lineHeight;
+    }
+    cursorY += blockGap;
+  }
+
+  // Footer Watermark
+  ctx.direction = 'ltr';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '600 22px "Inter", "Segoe UI", sans-serif';
+  ctx.fillText('Aether Player', cardX + 64, cardY + cardH - 64);
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Failed to export PNG'));
+    }, 'image/png');
+  });
+}

@@ -56,6 +56,7 @@ import {
 import {
   computeLineWords,
   findActiveLineIndex,
+  getInstrumentalGapProgress,
   getWordFillStyle,
   isRealSyncedLyrics,
   parseFurigana,
@@ -846,6 +847,7 @@ export const CinemaMode: React.FC = () => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const lyricsSettings = usePlayerStore((s) => s.lyricsSettings);
+  const lyricsTranslation = usePlayerStore((s) => s.lyricsTranslation);
   const artworkQuality = usePlayerStore((s) => s.appearanceSettings.artworkQuality);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const repeatMode = usePlayerStore((s) => s.repeatMode);
@@ -995,6 +997,8 @@ export const CinemaMode: React.FC = () => {
   const effectiveMs = livePosMs + (lyrics?.offset_ms ?? 0);
   const activeIdx = isSynced && lyrics ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
   const activeLine = activeIdx >= 0 && lyrics ? lyrics.lines[activeIdx] : null;
+  const instrumentalGap =
+    isSynced && lyrics ? getInstrumentalGapProgress(lyrics.lines, effectiveMs) : null;
   const prevLine = activeIdx > 0 && lyrics ? lyrics.lines[activeIdx - 1] : null;
   const nextLine =
     activeIdx >= 0 && lyrics && activeIdx + 1 < lyrics.lines.length
@@ -1025,6 +1029,27 @@ export const CinemaMode: React.FC = () => {
     });
   };
 
+  const renderInstrumentalDots = (progress: number) => (
+    <div className="inline-flex items-center justify-center gap-2.5 py-2" aria-label="Instrumental break">
+      {[0, 1, 2].map((dotIdx) => {
+        const dotThreshold = dotIdx / 3;
+        const dotProgress = Math.max(0, Math.min(1, (progress - dotThreshold) * 3));
+        return (
+          <span
+            key={dotIdx}
+            className="h-2.5 w-2.5 rounded-full transition-all duration-300"
+            style={{
+              backgroundColor: activePalette.hexA,
+              opacity: 0.25 + dotProgress * 0.75,
+              transform: `scale(${0.8 + dotProgress * 0.45})`,
+              boxShadow: dotProgress > 0.2 ? `0 0 12px ${activePalette.hexA}` : undefined,
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+
   const renderKaraokeLine = (
     line: typeof activeLine,
     next: typeof nextLine,
@@ -1033,6 +1058,8 @@ export const CinemaMode: React.FC = () => {
   ) => {
     if (!line || !showLyricsInCinema) return null;
     const rtl = isRtlText(line.text);
+    const isBg = Boolean(line.is_background);
+    const isDuetRight = !rtl && line.agent === 'v2';
     const lineEndMs =
       line.end_ms && line.end_ms > line.start_ms + 150
         ? line.end_ms
@@ -1053,6 +1080,16 @@ export const CinemaMode: React.FC = () => {
         ? computeLineWords(line, next ?? undefined, effectiveMs, isCurrent, false)
         : null;
 
+    const transText =
+      isCurrent && lyricsSettings.showTranslation
+        ? (lyricsTranslation?.translations?.[activeIdx] ?? line.translation ?? null)
+        : null;
+    const romText =
+      isCurrent && lyricsSettings.showRomanization
+        ? (lyricsTranslation?.romanizations?.[activeIdx] ?? line.romanization ?? null)
+        : null;
+    const transRtl = transText ? isRtlText(transText) : false;
+
     return (
       <div
         dir={rtl ? 'rtl' : 'ltr'}
@@ -1063,9 +1100,9 @@ export const CinemaMode: React.FC = () => {
             '--cw-secondary': activePalette.hexB,
           } as React.CSSProperties
         }
-        className={`lyrics-font-surface font-extrabold tracking-tight leading-tight text-center ${
-          rtl ? 'lyric-rtl' : ''
-        } ${sizeClass}`}
+        className={`lyrics-font-surface font-extrabold tracking-tight leading-tight ${
+          isDuetRight ? 'text-right' : 'text-center'
+        } ${rtl ? 'lyric-rtl' : ''} ${isBg ? 'italic opacity-75 scale-90' : ''} ${sizeClass}`}
       >
         <span
           className="lyrics-scaled-line inline-block rounded-2xl px-4 py-1.5 transition-colors"
@@ -1122,12 +1159,35 @@ export const CinemaMode: React.FC = () => {
             </span>
           )}
         </span>
+        {romText && (
+          <div className="mt-1 text-sm sm:text-base font-medium tracking-normal text-white/60">
+            {romText}
+          </div>
+        )}
+        {transText && (
+          <div
+            dir={transRtl ? 'rtl' : 'ltr'}
+            className={`mt-1 text-sm sm:text-base font-medium tracking-normal text-white/70 ${
+              transRtl ? 'lyric-rtl' : ''
+            }`}
+          >
+            {transText}
+          </div>
+        )}
+        {isCurrent && instrumentalGap && instrumentalGap.afterIndex === activeIdx && (
+          <div className="mt-2 flex justify-center">
+            {renderInstrumentalDots(instrumentalGap.progress)}
+          </div>
+        )}
       </div>
     );
   };
 
   const renderFallbackLyric = (sizeClass = 'text-xl sm:text-2xl') => {
     if (!showLyricsInCinema) return null;
+    if (instrumentalGap && instrumentalGap.afterIndex === -1) {
+      return <div className="flex justify-center">{renderInstrumentalDots(instrumentalGap.progress)}</div>;
+    }
     if (activeLine) return renderKaraokeLine(activeLine, nextLine, true, sizeClass);
     if (lyrics?.plain_text) {
       const firstLine = lyrics.plain_text.split('\n').find((l) => l.trim().length > 0);

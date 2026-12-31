@@ -34,6 +34,14 @@ pub struct LyricLine {
     pub end_ms: i64,
     #[serde(default)]
     pub words: Vec<LyricWord>,
+    #[serde(default)]
+    pub is_background: bool,
+    #[serde(default)]
+    pub agent: Option<String>, // e.g. "v1" | "v2" | "v1000" (duet/backing alignment)
+    #[serde(default)]
+    pub translation: Option<String>,
+    #[serde(default)]
+    pub romanization: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +52,32 @@ pub struct LyricsData {
     pub lines: Vec<LyricLine>,
     pub plain_text: String,
     pub offset_ms: i64,
+    #[serde(default)]
+    pub is_custom: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LyricsCandidate {
+    pub id: String,            // unique key e.g. "lrclib-word:12345", "lyricsplus:0", "netease-yrc:999"
+    pub provider: String,      // "spotify-color-lyrics" | "lrclib-word" | "lrclib-line" | "lyricsplus" | "netease-yrc" | "kugou" | "local-lrc" | "local-id3" | "ytm-plain" | "lrclib-plain"
+    pub sync_type: String,     // "word" | "line" | "plain"
+    pub title: String,
+    pub artist: String,
+    pub duration_ms: Option<i64>,
+    pub duration_diff_ms: Option<i64>,
+    pub preview: String,       // first 2-3 non-empty lines joined by " / "
+    pub lines: Vec<LyricLine>,
+    pub plain_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LyricsTranslationResult {
+    pub track_id: String,
+    pub target_lang: String,
+    pub mode: String,          // "translate" | "romanize" | "both"
+    pub translations: Vec<Option<String>>,
+    pub romanizations: Vec<Option<String>>,
+    pub cached: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

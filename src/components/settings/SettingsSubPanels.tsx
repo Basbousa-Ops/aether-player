@@ -922,6 +922,60 @@ const LyricsStyleAndTimingCard: React.FC = () => {
       </SettingRow>
 
       <SettingRow
+        title="Auto AI Sync / Transcribe fallback"
+        description="Automatically sync plain lyrics or transcribe audio with AI when synced lyrics are unavailable."
+      >
+        <ToggleSwitch
+          checked={Boolean(lyricsSettings.autoAiSync)}
+          onChange={(v) => updateLyricsSettings({ autoAiSync: v })}
+          ariaLabel="Auto AI Sync / Transcribe fallback"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Show Translation"
+        description="Display AI line-by-line translations underneath lyrics."
+      >
+        <ToggleSwitch
+          checked={Boolean(lyricsSettings.showTranslation)}
+          onChange={(v) => updateLyricsSettings({ showTranslation: v })}
+          ariaLabel="Show Translation"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Show Romanization"
+        description="Display phonetic Latin pronunciation underneath non-Latin lyrics (Arabic, Korean, Russian, etc.)."
+      >
+        <ToggleSwitch
+          checked={Boolean(lyricsSettings.showRomanization)}
+          onChange={(v) => updateLyricsSettings({ showRomanization: v })}
+          ariaLabel="Show Romanization"
+        />
+      </SettingRow>
+
+      <SettingRow
+        title="Translation target language"
+        description="Language used for live AI lyrics translation."
+      >
+        <select
+          value={lyricsSettings.translationLang || 'en'}
+          onChange={(e) => updateLyricsSettings({ translationLang: e.target.value })}
+          aria-label="Translation target language"
+          className="rounded-xl border border-white/15 bg-black/40 px-3 py-1.5 text-xs font-semibold text-white outline-none focus:border-white/35"
+        >
+          <option value="en">English (en)</option>
+          <option value="ar">Arabic (ar)</option>
+          <option value="es">Spanish (es)</option>
+          <option value="fr">French (fr)</option>
+          <option value="de">German (de)</option>
+          <option value="ja">Japanese (ja)</option>
+          <option value="ko">Korean (ko)</option>
+          <option value="tr">Turkish (tr)</option>
+        </select>
+      </SettingRow>
+
+      <SettingRow
         title="Timing adjustment"
         description={
           lyrics

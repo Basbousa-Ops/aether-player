@@ -21,7 +21,8 @@ pub struct CustomEqPreset {
 }
 
 use crate::models::{
-    ListeningStats, LoopyConfig, LyricLine, LyricsData, Playlist, SkipZone, TopItem, Track,
+    ListeningStats, LoopyConfig, LyricLine, LyricsData, LyricsTranslationResult, Playlist,
+    SkipZone, TopItem, Track,
 };
 
 #[derive(Debug, Clone)]
@@ -181,9 +182,25 @@ impl Database {
                 query TEXT PRIMARY KEY,
                 searched_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS lyrics_translations (
+                track_id TEXT NOT NULL,
+                target_lang TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                translations_json TEXT NOT NULL DEFAULT '[]',
+                romanizations_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (track_id, target_lang, mode)
+            );
             ",
         )
         .map_err(|e| format!("Failed to initialize database schema: {e}"))?;
+
+        // Safe idempotent migration: add is_custom flag to lyrics_cache
+        let _ = conn.execute(
+            "ALTER TABLE lyrics_cache ADD COLUMN is_custom INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
 
         // One-time v2.0.0 migration: clear stale non-override audio_matches cache
         let cleared: Option<String> = conn
@@ -734,12 +751,15 @@ impl Database {
 
     // ─── Lyrics Cache ─────────────────────────────────────────────────────────
 
-    pub fn get_lyrics(&self, track_id: &str) -> Result<Option<LyricsData>, String> {
+    pub fn get_lyrics_with_custom(
+        &self,
+        track_id: &str,
+    ) -> Result<Option<(LyricsData, bool)>, String> {
         let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
         let row = conn
             .query_row(
                 "
-                SELECT provider, sync_type, lines_json, plain_text, offset_ms
+                SELECT provider, sync_type, lines_json, plain_text, offset_ms, COALESCE(is_custom, 0)
                 FROM lyrics_cache
                 WHERE track_id = ?1
                 ",
@@ -751,28 +771,37 @@ impl Database {
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)? != 0,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("Failed to query lyrics_cache: {e}"))?;
 
-        if let Some((provider, sync_type, lines_json, plain_text, offset_ms)) = row {
+        if let Some((provider, sync_type, lines_json, plain_text, offset_ms, is_custom)) = row {
             if provider == "__offset_only__" {
                 return Ok(None);
             }
             let lines: Vec<LyricLine> = serde_json::from_str(&lines_json).unwrap_or_default();
-            Ok(Some(LyricsData {
-                track_id: track_id.to_string(),
-                provider,
-                sync_type,
-                lines,
-                plain_text,
-                offset_ms,
-            }))
+            Ok(Some((
+                LyricsData {
+                    track_id: track_id.to_string(),
+                    provider,
+                    sync_type,
+                    lines,
+                    plain_text,
+                    offset_ms,
+                    is_custom,
+                },
+                is_custom,
+            )))
         } else {
             Ok(None)
         }
+    }
+
+    pub fn get_lyrics(&self, track_id: &str) -> Result<Option<LyricsData>, String> {
+        Ok(self.get_lyrics_with_custom(track_id)?.map(|(data, _)| data))
     }
 
     pub fn get_lyrics_offset(&self, track_id: &str) -> Result<i64, String> {
@@ -788,21 +817,23 @@ impl Database {
         Ok(offset.unwrap_or(0))
     }
 
-    pub fn save_lyrics(&self, data: &LyricsData) -> Result<(), String> {
+    pub fn save_lyrics_with_custom(&self, data: &LyricsData, is_custom: bool) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
         let lines_json =
             serde_json::to_string(&data.lines).map_err(|e| format!("Serialize lyrics err: {e}"))?;
         let now = Utc::now().to_rfc3339();
+        let custom_flag: i64 = if is_custom { 1 } else { 0 };
         conn.execute(
             "
-            INSERT INTO lyrics_cache (track_id, provider, sync_type, lines_json, plain_text, offset_ms, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO lyrics_cache (track_id, provider, sync_type, lines_json, plain_text, offset_ms, is_custom, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT(track_id) DO UPDATE SET
                 provider = excluded.provider,
                 sync_type = excluded.sync_type,
                 lines_json = excluded.lines_json,
                 plain_text = excluded.plain_text,
                 offset_ms = lyrics_cache.offset_ms,
+                is_custom = excluded.is_custom,
                 updated_at = excluded.updated_at
             ",
             params![
@@ -812,10 +843,92 @@ impl Database {
                 lines_json,
                 data.plain_text,
                 data.offset_ms,
+                custom_flag,
                 now,
             ],
         )
         .map_err(|e| format!("Failed to save lyrics_cache: {e}"))?;
+        Ok(())
+    }
+
+    pub fn save_lyrics(&self, data: &LyricsData) -> Result<(), String> {
+        self.save_lyrics_with_custom(data, false)
+    }
+
+    pub fn get_lyrics_translation(
+        &self,
+        track_id: &str,
+        target_lang: &str,
+        mode: &str,
+    ) -> Result<Option<LyricsTranslationResult>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let row = conn
+            .query_row(
+                "
+                SELECT translations_json, romanizations_json
+                FROM lyrics_translations
+                WHERE track_id = ?1 AND target_lang = ?2 AND mode = ?3
+                ",
+                params![track_id, target_lang, mode],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query lyrics_translations: {e}"))?;
+
+        if let Some((translations_json, romanizations_json)) = row {
+            let translations: Vec<Option<String>> =
+                serde_json::from_str(&translations_json).unwrap_or_default();
+            let romanizations: Vec<Option<String>> =
+                serde_json::from_str(&romanizations_json).unwrap_or_default();
+            Ok(Some(LyricsTranslationResult {
+                track_id: track_id.to_string(),
+                target_lang: target_lang.to_string(),
+                mode: mode.to_string(),
+                translations,
+                romanizations,
+                cached: true,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn save_lyrics_translation(&self, res: &LyricsTranslationResult) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let translations_json = serde_json::to_string(&res.translations)
+            .map_err(|e| format!("Serialize translations err: {e}"))?;
+        let romanizations_json = serde_json::to_string(&res.romanizations)
+            .map_err(|e| format!("Serialize romanizations err: {e}"))?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "
+            INSERT INTO lyrics_translations (track_id, target_lang, mode, translations_json, romanizations_json, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(track_id, target_lang, mode) DO UPDATE SET
+                translations_json = excluded.translations_json,
+                romanizations_json = excluded.romanizations_json,
+                updated_at = excluded.updated_at
+            ",
+            params![
+                res.track_id,
+                res.target_lang,
+                res.mode,
+                translations_json,
+                romanizations_json,
+                now,
+            ],
+        )
+        .map_err(|e| format!("Failed to save lyrics_translations: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_lyrics_translations(&self, track_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "DELETE FROM lyrics_translations WHERE track_id = ?1",
+            params![track_id],
+        )
+        .map_err(|e| format!("Failed to delete lyrics_translations: {e}"))?;
         Ok(())
     }
 

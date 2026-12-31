@@ -28,6 +28,10 @@ export interface LyricLine {
   start_ms: number;
   end_ms: number;
   words: LyricWord[];
+  is_background?: boolean;
+  agent?: string | null;
+  translation?: string | null;
+  romanization?: string | null;
 }
 
 export type LyricsSyncType = 'word' | 'line' | 'plain' | 'instrumental' | 'none';
@@ -39,6 +43,30 @@ export interface LyricsData {
   lines: LyricLine[];
   plain_text: string;
   offset_ms: number;
+}
+
+export interface LyricsCandidate {
+  id: string;
+  provider: string;
+  sync_type: LyricsSyncType;
+  title: string;
+  artist: string;
+  duration_ms?: number | null;
+  duration_diff_ms?: number | null;
+  preview: string;
+  lines: LyricLine[];
+  plain_text: string;
+}
+
+export type LyricsTranslationMode = 'translate' | 'romanize' | 'both';
+
+export interface LyricsTranslationResult {
+  track_id: string;
+  target_lang: string;
+  mode: LyricsTranslationMode;
+  translations: (string | null)[];
+  romanizations: (string | null)[];
+  cached: boolean;
 }
 
 export interface SkipZone {
@@ -332,6 +360,10 @@ export interface LyricsSettings {
   highlightMode: LyricsHighlightMode;
   furigana: boolean;
   romanizeCjk: boolean;
+  autoAiSync?: boolean;
+  showTranslation?: boolean;
+  showRomanization?: boolean;
+  translationLang?: string;
 }
 
 export type GlassPresetId = 'clear' | 'default' | 'tinted';

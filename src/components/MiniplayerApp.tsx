@@ -36,6 +36,7 @@ import {
 import {
   computeLineWords,
   findActiveLineIndex,
+  getInstrumentalGapProgress,
   getWordFillStyle,
   isRealSyncedLyrics,
 } from '../lib/lyricsHelper';
@@ -245,6 +246,8 @@ export const MiniplayerApp: React.FC = () => {
   const offsetMs = lyrics?.offset_ms ?? 0;
   const effectiveMs = livePosMs + offsetMs;
   const activeIdx = isSynced && lyrics ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
+  const instrumentalGap =
+    isSynced && lyrics ? getInstrumentalGapProgress(lyrics.lines, effectiveMs) : null;
 
   const lyricsVisible = skin === 'lyrics' || lyricsOpen;
 
@@ -522,8 +525,24 @@ export const MiniplayerApp: React.FC = () => {
               }}
               className="aether-scroll h-full overflow-y-auto px-5 py-12 space-y-4"
             >
+              {instrumentalGap && instrumentalGap.afterIndex === -1 && (
+                <div className="flex items-center gap-1.5 px-2 py-1">
+                  {[0, 1, 2].map((dotIdx) => {
+                    const p = Math.max(0, Math.min(1, (instrumentalGap.progress - dotIdx / 3) * 3));
+                    return (
+                      <span
+                        key={dotIdx}
+                        className="h-1.5 w-1.5 rounded-full bg-white transition-all duration-300"
+                        style={{ opacity: 0.25 + p * 0.75, transform: `scale(${0.8 + p * 0.4})` }}
+                      />
+                    );
+                  })}
+                </div>
+              )}
               {lyrics.lines.map((line, idx) => {
                 const rtl = isRtlText(line.text);
+                const isBg = Boolean(line.is_background);
+                const isDuetRight = !rtl && line.agent === 'v2';
                 const isCurrent = idx === activeIdx;
                 const isPast = activeIdx >= 0 && idx < activeIdx;
                 const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : idx;
@@ -536,55 +555,83 @@ export const MiniplayerApp: React.FC = () => {
                 );
 
                 return (
-                  <button
-                    key={`${idx}-${line.start_ms}`}
-                    ref={(el) => {
-                      lineRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    dir={rtl ? 'rtl' : 'ltr'}
-                    onClick={() => {
-                      setFreeScrolling(false);
-                      sendCmd('seek', { position_ms: Math.max(0, line.start_ms - offsetMs) });
-                    }}
-                    className={`block w-full rounded-xl px-2 py-1.5 transition-all duration-200 cursor-pointer hover:bg-white/[0.06] ${
-                      rtl ? 'text-right lyric-rtl' : 'text-left'
-                    } ${
-                      isCurrent
-                        ? 'opacity-100 scale-[1.03]'
-                        : dist === 1
-                          ? 'opacity-55 hover:opacity-90'
-                          : 'opacity-25 hover:opacity-80'
-                    }`}
-                  >
-                    <div
-                      className={`font-extrabold leading-snug tracking-tight ${
-                        isCurrent ? 'text-[22px]' : 'text-[15px]'
+                  <React.Fragment key={`${idx}-${line.start_ms}`}>
+                    <button
+                      ref={(el) => {
+                        lineRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      dir={rtl ? 'rtl' : 'ltr'}
+                      onClick={() => {
+                        setFreeScrolling(false);
+                        sendCmd('seek', { position_ms: Math.max(0, line.start_ms - offsetMs) });
+                      }}
+                      className={`block w-full rounded-xl px-2 py-1.5 transition-all duration-200 cursor-pointer hover:bg-white/[0.06] ${
+                        rtl ? 'text-right lyric-rtl' : isDuetRight ? 'text-right' : 'text-left'
+                      } ${isBg ? 'italic opacity-75' : ''} ${
+                        isCurrent
+                          ? 'opacity-100 scale-[1.03]'
+                          : dist === 1
+                            ? 'opacity-55 hover:opacity-90'
+                            : 'opacity-25 hover:opacity-80'
                       }`}
                     >
-                      {words.map((w, wIdx) => (
-                        <React.Fragment key={wIdx}>
-                          <span
-                            className={
-                              w.isActive
-                                ? 'lyric-word lyric-word-active'
-                                : w.isSung
-                                  ? 'lyric-word lyric-word-sung'
-                                  : 'lyric-word'
-                            }
-                            style={
-                              w.isActive
-                                ? getWordFillStyle(w.progress, rtl)
-                                : undefined
-                            }
-                          >
-                            {w.text}
-                          </span>
-                          {wIdx < words.length - 1 ? ' ' : ''}
-                        </React.Fragment>
-                      ))}
-                    </div>
-                  </button>
+                      <div
+                        className={`font-extrabold leading-snug tracking-tight ${
+                          isBg ? 'text-[13px]' : isCurrent ? 'text-[22px]' : 'text-[15px]'
+                        }`}
+                      >
+                        {words.map((w, wIdx) => (
+                          <React.Fragment key={wIdx}>
+                            <span
+                              className={
+                                w.isActive
+                                  ? 'lyric-word lyric-word-active'
+                                  : w.isSung
+                                    ? 'lyric-word lyric-word-sung'
+                                    : 'lyric-word'
+                              }
+                              style={
+                                w.isActive
+                                  ? getWordFillStyle(w.progress, rtl)
+                                  : undefined
+                              }
+                            >
+                              {w.text}
+                            </span>
+                            {wIdx < words.length - 1 ? ' ' : ''}
+                          </React.Fragment>
+                        ))}
+                      </div>
+                      {isCurrent && line.romanization && (
+                        <div className="mt-0.5 text-[11px] font-medium text-white/60">
+                          {line.romanization}
+                        </div>
+                      )}
+                      {isCurrent && line.translation && (
+                        <div
+                          dir={isRtlText(line.translation) ? 'rtl' : 'ltr'}
+                          className="mt-0.5 text-[11px] font-medium text-white/70"
+                        >
+                          {line.translation}
+                        </div>
+                      )}
+                    </button>
+                    {instrumentalGap && instrumentalGap.afterIndex === idx && (
+                      <div className="flex items-center gap-1.5 px-2 py-1">
+                        {[0, 1, 2].map((dotIdx) => {
+                          const p = Math.max(0, Math.min(1, (instrumentalGap.progress - dotIdx / 3) * 3));
+                          return (
+                            <span
+                              key={dotIdx}
+                              className="h-1.5 w-1.5 rounded-full bg-white transition-all duration-300"
+                              style={{ opacity: 0.25 + p * 0.75, transform: `scale(${0.8 + p * 0.4})` }}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                  </React.Fragment>
                 );
               })}
             </div>
@@ -1414,7 +1461,11 @@ export const MiniplayerApp: React.FC = () => {
                   >
                     <div
                       className={`font-bold leading-snug ${
-                        isCurrent ? 'text-[16px]' : 'text-[13px]'
+                        line.is_background
+                          ? 'text-[11px] italic opacity-75'
+                          : isCurrent
+                            ? 'text-[16px]'
+                            : 'text-[13px]'
                       }`}
                     >
                       {words.map((w, wIdx) => (
@@ -1439,6 +1490,19 @@ export const MiniplayerApp: React.FC = () => {
                         </React.Fragment>
                       ))}
                     </div>
+                    {isCurrent && line.romanization && (
+                      <div className="mt-0.5 text-[10px] font-medium text-white/60">
+                        {line.romanization}
+                      </div>
+                    )}
+                    {isCurrent && line.translation && (
+                      <div
+                        dir={isRtlText(line.translation) ? 'rtl' : 'ltr'}
+                        className="mt-0.5 text-[10px] font-medium text-white/70"
+                      >
+                        {line.translation}
+                      </div>
+                    )}
                   </button>
                 );
               })}

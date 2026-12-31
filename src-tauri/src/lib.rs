@@ -26,9 +26,9 @@ use crate::db::{AudioMatchRecord, BlockedArtist, CustomEqPreset, Database};
 static SYNC_ALL_INFLIGHT: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
 use crate::discord_rpc::DiscordRpcManager;
 use crate::models::{
-    AppInfo, HomeSection, ListeningStats, LoopyConfig, LyricsData, PlayerSyncState, Playlist,
-    SpotifyArtistDetail, SpotifyAuthStatus, SpotifySearchResults, StreamResolution, Track,
-    YtmAuthStatus,
+    AppInfo, HomeSection, ListeningStats, LoopyConfig, LyricLine, LyricsCandidate, LyricsData,
+    LyricsTranslationResult, PlayerSyncState, Playlist, SpotifyArtistDetail, SpotifyAuthStatus,
+    SpotifySearchResults, StreamResolution, Track, YtmAuthStatus,
 };
 
 pub struct AppState {
@@ -336,6 +336,65 @@ async fn enrich_release_date(
 ) -> Result<Option<String>, String> {
     let http = app_state.http_client().await;
     lyrics::enrich_release_date(&app_state.db, &http, &track).await
+}
+
+#[tauri::command]
+async fn transcribe_or_sync_lyrics(
+    app_state: State<'_, AppState>,
+    track: Track,
+    existing_plain_lyrics: Option<String>,
+) -> Result<LyricsData, String> {
+    let http = app_state.http_client().await;
+    lyrics::transcribe_or_sync_lyrics(
+        &app_state.db,
+        &http,
+        &app_state.proxy_state,
+        &track,
+        existing_plain_lyrics,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn translate_lyrics(
+    app_state: State<'_, AppState>,
+    track_id: String,
+    lines: Vec<String>,
+    target_lang: String,
+    mode: String,
+) -> Result<LyricsTranslationResult, String> {
+    let http = app_state.http_client().await;
+    lyrics::translate_lyrics(&app_state.db, &http, &track_id, lines, &target_lang, &mode).await
+}
+
+#[tauri::command]
+async fn search_lyrics_candidates(
+    app_state: State<'_, AppState>,
+    track: Track,
+) -> Result<Vec<LyricsCandidate>, String> {
+    let http = app_state.http_client().await;
+    lyrics::search_lyrics_candidates(&app_state.db, &http, &track).await
+}
+
+#[tauri::command]
+async fn save_custom_lyrics(
+    app_state: State<'_, AppState>,
+    track_id: String,
+    provider: String,
+    sync_type: String,
+    lines: Vec<LyricLine>,
+    plain_text: String,
+    raw_lrc: Option<String>,
+) -> Result<LyricsData, String> {
+    lyrics::save_custom_lyrics(
+        &app_state.db,
+        track_id,
+        provider,
+        sync_type,
+        lines,
+        plain_text,
+        raw_lrc,
+    )
 }
 
 // ─── Spotify Commands ─────────────────────────────────────────────────────────
@@ -1448,6 +1507,10 @@ pub fn run() {
             get_lyrics,
             set_lyrics_offset,
             enrich_release_date,
+            transcribe_or_sync_lyrics,
+            translate_lyrics,
+            search_lyrics_candidates,
+            save_custom_lyrics,
             spotify_login_window,
             spotify_home,
             spotify_search,

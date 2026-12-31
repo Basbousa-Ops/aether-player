@@ -9,7 +9,11 @@ import type {
   HomeSection,
   ListeningStats,
   LoopyConfig,
+  LyricLine,
+  LyricsCandidate,
   LyricsData,
+  LyricsTranslationMode,
+  LyricsTranslationResult,
   PlayerSyncState,
   Playlist,
   ProxyType,
@@ -86,6 +90,41 @@ export const api = {
     invoke<LyricsData>('get_lyrics', { track, forceRefresh: forceRefresh ?? false }),
   setLyricsOffset: (trackId: string, offsetMs: number) =>
     invoke<void>('set_lyrics_offset', { trackId, offsetMs }),
+  transcribeOrSyncLyrics: (track: Track, existingPlainLyrics?: string | null) =>
+    invoke<LyricsData>('transcribe_or_sync_lyrics', {
+      track,
+      existingPlainLyrics: existingPlainLyrics ?? null,
+    }),
+  translateLyrics: (
+    trackId: string,
+    lines: string[],
+    targetLang: string,
+    mode: LyricsTranslationMode
+  ) =>
+    invoke<LyricsTranslationResult>('translate_lyrics', {
+      trackId,
+      lines,
+      targetLang,
+      mode,
+    }),
+  searchLyricsCandidates: (track: Track) =>
+    invoke<LyricsCandidate[]>('search_lyrics_candidates', { track }),
+  saveCustomLyrics: (
+    trackId: string,
+    provider: string,
+    syncType: string,
+    lines: LyricLine[],
+    plainText: string,
+    rawLrc?: string | null
+  ) =>
+    invoke<LyricsData>('save_custom_lyrics', {
+      trackId,
+      provider,
+      syncType,
+      lines,
+      plainText,
+      rawLrc: rawLrc ?? null,
+    }),
   enrichReleaseDate: (track: Track) =>
     invoke<string | null>('enrich_release_date', { track }),
 

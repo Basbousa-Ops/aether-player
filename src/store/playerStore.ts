@@ -56,8 +56,11 @@ import type {
   KeyboardSettings,
   ListeningStats,
   LoopyConfig,
+  LyricLine,
   LyricsData,
   LyricsSettings,
+  LyricsTranslationMode,
+  LyricsTranslationResult,
   MusicVibePresetId,
   PerformanceSettings,
   PlayerSyncState,
@@ -127,6 +130,9 @@ interface PlayerStoreState {
   shuffle: boolean;
   lyrics: LyricsData | null;
   lyricsLoading: boolean;
+  aiSyncLoading: boolean;
+  translationLoading: boolean;
+  lyricsTranslation: LyricsTranslationResult | null;
   loopy: LoopyConfig | null;
   accentColor: string;
   secondaryColor: string;
@@ -265,6 +271,15 @@ interface PlayerStoreState {
   adjustLyricsOffset: (deltaMs: number) => Promise<void>;
   resetLyricsOffset: () => Promise<void>;
   refreshLyrics: () => Promise<void>;
+  runAiSyncLyrics: () => Promise<void>;
+  fetchLyricsTranslation: (modeOverride?: LyricsTranslationMode) => Promise<void>;
+  applyCustomLyrics: (
+    provider: string,
+    syncType: string,
+    lines: LyricLine[],
+    plainText: string,
+    rawLrc?: string | null
+  ) => Promise<void>;
   swapAudioSource: (track: Track, newYtmTrack: Track) => Promise<void>;
 
   importSpotifyUrl: (url: string) => Promise<Playlist | null>;
@@ -369,6 +384,7 @@ let inFlightHomePromise: Promise<void> | null = null;
 const inFlightPreviewPromises = new Map<string, Promise<Playlist | null>>();
 let inFlightSyncPromise: Promise<void> | null = null;
 let lastBroadcastAt = 0;
+const autoAiSyncedTracks = new Set<string>();
 
 function normalizeArtistKey(artistName: string): string {
   return artistName.split(',')[0].trim().toLowerCase();
@@ -653,6 +669,10 @@ const DEFAULT_LYRICS_SETTINGS: LyricsSettings = {
   highlightMode: 'word',
   furigana: true,
   romanizeCjk: false,
+  autoAiSync: false,
+  showTranslation: false,
+  showRomanization: false,
+  translationLang: 'en',
 };
 
 function getDefaultAppearanceSettings(): AppearanceSettings {
@@ -799,6 +819,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   shuffle: false,
   lyrics: null,
   lyricsLoading: false,
+  aiSyncLoading: false,
+  translationLoading: false,
+  lyricsTranslation: null,
   loopy: null,
   accentColor: '#7c6cff',
   secondaryColor: '#38bdf8',
@@ -2104,6 +2127,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       durationMs: track.duration_ms || 0,
       lyrics: null,
       lyricsLoading: true,
+      aiSyncLoading: false,
+      translationLoading: false,
+      lyricsTranslation: null,
       loopy: null,
     });
 
@@ -2153,6 +2179,20 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         if (reqId !== playRequestId) return;
         set({ lyrics: lyricsData, lyricsLoading: false });
         broadcastState(get(), true);
+        const ls = get().lyricsSettings;
+        if (
+          ls.autoAiSync &&
+          (lyricsData.sync_type === 'plain' || lyricsData.sync_type === 'none') &&
+          !autoAiSyncedTracks.has(track.id)
+        ) {
+          autoAiSyncedTracks.add(track.id);
+          void get().runAiSyncLyrics();
+        } else if (
+          (ls.showTranslation || ls.showRomanization) &&
+          (lyricsData.lines.length > 0 || lyricsData.plain_text.trim().length > 0)
+        ) {
+          void get().fetchLyricsTranslation();
+        }
       })
       .catch(() => {
         if (reqId !== playRequestId) return;
@@ -2606,17 +2646,124 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   refreshLyrics: async () => {
     const track = get().currentTrack;
     if (!track || !isTauriEnv()) return;
-    set({ lyricsLoading: true });
+    set({ lyricsLoading: true, lyricsTranslation: null });
     try {
       const data = await api.getLyrics(track, true);
       if (get().currentTrack?.id === track.id) {
         set({ lyrics: data, lyricsLoading: false });
         broadcastState(get(), true);
         get().showToast(`Lyrics refreshed (${data.provider || 'synced'})`, 'success');
+        const ls = get().lyricsSettings;
+        if (ls.showTranslation || ls.showRomanization) {
+          void get().fetchLyricsTranslation();
+        }
       }
     } catch {
       set({ lyricsLoading: false });
       get().showToast('Could not refresh lyrics', 'error');
+    }
+  },
+
+  runAiSyncLyrics: async () => {
+    const track = get().currentTrack;
+    if (!track || !isTauriEnv() || get().aiSyncLoading) return;
+    const existingPlain = get().lyrics?.plain_text?.trim() || null;
+    set({ aiSyncLoading: true });
+    try {
+      const data = await api.transcribeOrSyncLyrics(track, existingPlain);
+      if (get().currentTrack?.id === track.id) {
+        set({ lyrics: data, aiSyncLoading: false, lyricsTranslation: null });
+        broadcastState(get(), true);
+        get().showToast(
+          existingPlain ? 'AI synced lyrics to audio' : 'AI transcribed lyrics from audio',
+          'success'
+        );
+        const ls = get().lyricsSettings;
+        if (ls.showTranslation || ls.showRomanization) {
+          void get().fetchLyricsTranslation();
+        }
+      }
+    } catch (err) {
+      set({ aiSyncLoading: false });
+      get().showToast(
+        `AI lyrics failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  },
+
+  fetchLyricsTranslation: async (modeOverride) => {
+    const track = get().currentTrack;
+    const lyrics = get().lyrics;
+    if (!track || !lyrics || !isTauriEnv()) return;
+    const ls = get().lyricsSettings;
+    const showT = Boolean(ls.showTranslation);
+    const showR = Boolean(ls.showRomanization);
+    const mode: LyricsTranslationMode =
+      modeOverride ?? (showT && showR ? 'both' : showR ? 'romanize' : 'translate');
+    const targetLang = ls.translationLang || 'en';
+    const rawLines =
+      lyrics.lines.length > 0
+        ? lyrics.lines.map((l) => l.text)
+        : lyrics.plain_text
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean);
+    if (rawLines.length === 0) return;
+
+    const existing = get().lyricsTranslation;
+    if (
+      existing &&
+      existing.track_id === track.id &&
+      existing.target_lang === targetLang &&
+      (existing.mode === mode || existing.mode === 'both')
+    ) {
+      return;
+    }
+
+    set({ translationLoading: true });
+    try {
+      const res = await api.translateLyrics(track.id, rawLines, targetLang, mode);
+      if (get().currentTrack?.id === track.id) {
+        set({ lyricsTranslation: res, translationLoading: false });
+      }
+    } catch (err) {
+      set({ translationLoading: false });
+      get().showToast(
+        `Translation failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  },
+
+  applyCustomLyrics: async (provider, syncType, lines, plainText, rawLrc) => {
+    const track = get().currentTrack;
+    if (!track || !isTauriEnv()) return;
+    set({ lyricsLoading: true, lyricsTranslation: null });
+    try {
+      const saved = await api.saveCustomLyrics(
+        track.id,
+        provider,
+        syncType,
+        lines,
+        plainText,
+        rawLrc ?? null
+      );
+      if (get().currentTrack?.id === track.id) {
+        set({ lyrics: saved, lyricsLoading: false });
+        broadcastState(get(), true);
+        get().showToast(`Lyrics updated (${saved.provider})`, 'success');
+        const ls = get().lyricsSettings;
+        if (ls.showTranslation || ls.showRomanization) {
+          void get().fetchLyricsTranslation();
+        }
+      }
+    } catch (err) {
+      set({ lyricsLoading: false });
+      get().showToast(
+        `Could not save lyrics: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
     }
   },
 
@@ -3261,6 +3408,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({ lyricsSettings: next });
     applyLyricsToDom(next);
     persistLocalAndTauri(LS_LYRICS, 'lyrics_settings', JSON.stringify(next));
+    if (
+      (patch.showTranslation !== undefined ||
+        patch.showRomanization !== undefined ||
+        patch.translationLang !== undefined) &&
+      (next.showTranslation || next.showRomanization)
+    ) {
+      void get().fetchLyricsTranslation();
+    }
   },
 
   updateAppearanceSettings: (patch) => {
