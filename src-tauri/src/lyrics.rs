@@ -1949,6 +1949,127 @@ fn audio_format_from_path(path: &Path) -> &'static str {
     }
 }
 
+fn audio_mime_from_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp3") => "audio/mpeg",
+        Some("webm") => "audio/webm",
+        Some("ogg") | Some("opus") => "audio/ogg",
+        Some("wav") => "audio/wav",
+        Some("flac") => "audio/flac",
+        _ => "audio/mp4",
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TranscribeVerboseResponse {
+    #[serde(default)]
+    words: Vec<TranscribeWord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TranscribeWord {
+    #[serde(default)]
+    word: String,
+    #[serde(default)]
+    start: f64,
+    #[serde(default)]
+    end: f64,
+}
+
+struct NormalizedWord {
+    text: String,
+    start_ms: i64,
+    end_ms: i64,
+}
+
+fn flush_word_line(buf: &mut Vec<NormalizedWord>, out: &mut Vec<LyricLine>) {
+    if buf.is_empty() {
+        return;
+    }
+    let start_ms = buf.first().map(|w| w.start_ms).unwrap_or(0);
+    let end_ms = buf.last().map(|w| w.end_ms).unwrap_or(start_ms + 50);
+    let text = buf
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let last_idx = buf.len() - 1;
+    let words: Vec<LyricWord> = buf
+        .drain(..)
+        .enumerate()
+        .map(|(i, w)| LyricWord {
+            text: if i < last_idx {
+                format!("{} ", w.text)
+            } else {
+                w.text
+            },
+            start_ms: w.start_ms,
+            end_ms: w.end_ms,
+        })
+        .collect();
+    out.push(LyricLine {
+        text,
+        start_ms,
+        end_ms,
+        words,
+        is_background: false,
+        agent: None,
+        translation: None,
+        romanization: None,
+    });
+}
+
+fn group_transcribed_words_into_lines(words: Vec<TranscribeWord>) -> Vec<LyricLine> {
+    let mut out = Vec::new();
+    let mut current: Vec<NormalizedWord> = Vec::new();
+
+    for raw in words {
+        let trimmed = raw.word.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let start_ms = (raw.start.max(0.0) * 1000.0).round() as i64;
+        let end_ms = ((raw.end.max(0.0) * 1000.0).round() as i64).max(start_ms + 50);
+
+        if let Some(prev) = current.last() {
+            let pause_ms = start_ms - prev.end_ms;
+            let prev_has_clause_punct = prev.text.ends_with(',')
+                || prev.text.ends_with('，')
+                || prev.text.ends_with(';')
+                || prev.text.ends_with('；');
+            if pause_ms > 600 || current.len() >= 10 || (current.len() >= 5 && prev_has_clause_punct)
+            {
+                flush_word_line(&mut current, &mut out);
+            }
+        }
+
+        let ends_sentence = trimmed.ends_with('.')
+            || trimmed.ends_with('!')
+            || trimmed.ends_with('?')
+            || trimmed.ends_with('。')
+            || trimmed.ends_with('！')
+            || trimmed.ends_with('？');
+
+        current.push(NormalizedWord {
+            text: trimmed.to_string(),
+            start_ms,
+            end_ms,
+        });
+
+        if ends_sentence {
+            flush_word_line(&mut current, &mut out);
+        }
+    }
+
+    flush_word_line(&mut current, &mut out);
+    out
+}
+
 pub async fn transcribe_or_sync_lyrics(
     db: &Database,
     http: &Client,
@@ -2020,6 +2141,114 @@ pub async fn transcribe_or_sync_lyrics(
         ));
     }
 
+    // Primary path: gemini-transcribe-1 via /audio/transcriptions (true word-level timestamps)
+    let transcribe_endpoint = format!("{base_url}/audio/transcriptions");
+    let mime_str = audio_mime_from_path(&audio_path);
+    let file_name = audio_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("audio.m4a")
+        .to_string();
+
+    match reqwest::multipart::Part::bytes(audio_bytes.clone())
+        .file_name(file_name)
+        .mime_str(mime_str)
+    {
+        Ok(file_part) => {
+            let form = reqwest::multipart::Form::new()
+                .part("file", file_part)
+                .text("model", "gemini-transcribe-1")
+                .text("response_format", "verbose_json")
+                .text("timestamp_granularities[]", "word")
+                .text("timestamp_granularities[]", "segment")
+                .text("word_timestamps", "true");
+
+            tracing::info!(
+                "[LyricsAI] Calling {} (model=gemini-transcribe-1) for '{}' ({:.2} MB, mime={})",
+                transcribe_endpoint,
+                track.title,
+                audio_bytes.len() as f64 / (1024.0 * 1024.0),
+                mime_str
+            );
+
+            match http
+                .post(&transcribe_endpoint)
+                .bearer_auth(&api_key)
+                .header("User-Agent", AETHER_AI_UA)
+                .timeout(Duration::from_secs(120))
+                .multipart(form)
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    match resp.json::<TranscribeVerboseResponse>().await {
+                        Ok(parsed) => {
+                            let lines = group_transcribed_words_into_lines(parsed.words);
+                            if !lines.is_empty() && lines.iter().any(|l| !l.words.is_empty()) {
+                                let plain_text = lines
+                                    .iter()
+                                    .map(|l| l.text.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                let offset_ms = db.get_lyrics_offset(&track.id).unwrap_or(0);
+                                let word_count: usize = lines.iter().map(|l| l.words.len()).sum();
+                                let data = LyricsData {
+                                    track_id: track.id.clone(),
+                                    provider: "gemini-transcribe-1".to_string(),
+                                    sync_type: "word".to_string(),
+                                    lines,
+                                    plain_text,
+                                    offset_ms,
+                                    is_custom: true,
+                                };
+                                db.save_lyrics_with_custom(&data, true)?;
+                                let _ = db.delete_lyrics_translations(&track.id);
+                                tracing::info!(
+                                    "[LyricsAI] Saved gemini-transcribe-1 word-synced lyrics for '{}' ({} lines, {} words)",
+                                    track.title,
+                                    data.lines.len(),
+                                    word_count
+                                );
+                                return Ok(data);
+                            } else {
+                                tracing::warn!(
+                                    "[LyricsAI] gemini-transcribe-1 returned no word timestamps for '{}'; falling back to chat/completions",
+                                    track.title
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "[LyricsAI] Failed to parse gemini-transcribe-1 response: {e}; falling back to chat/completions"
+                            );
+                        }
+                    }
+                }
+                Ok(resp) => {
+                    let status = resp.status();
+                    let err_body = resp.text().await.unwrap_or_default();
+                    tracing::warn!(
+                        "[LyricsAI] gemini-transcribe-1 returned HTTP {}: {}; falling back to chat/completions",
+                        status,
+                        err_body.chars().take(240).collect::<String>()
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "[LyricsAI] gemini-transcribe-1 request failed: {e}; falling back to chat/completions"
+                    );
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                "[LyricsAI] Failed to build multipart audio payload ({mime_str}): {e}; falling back to chat/completions"
+            );
+        }
+    }
+
+    // Automatic fallback: gemini-helium / gemini-3.8-flash via /chat/completions
     let format_str = audio_format_from_path(&audio_path);
     let b64_audio = base64::engine::general_purpose::STANDARD.encode(&audio_bytes);
 
