@@ -20,7 +20,39 @@ import {
 import { api, isTauriEnv } from '../lib/tauri';
 import { formatReleaseDate, getThumbnailUrl } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
-import type { SpotifySearchEntity, Track, TrackSource } from '../types/aether';
+import type {
+  SearchSourceFilter,
+  SpotifySearchEntity,
+  Track,
+  TrackSource,
+} from '../types/aether';
+
+const QUICK_SOURCE_TABS: { id: SearchSourceFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'spotify', label: 'Spotify' },
+  { id: 'ytm', label: 'YouTube' },
+  { id: 'soundcloud', label: 'SoundCloud' },
+  { id: 'local', label: 'Local' },
+];
+
+const QUICK_SOURCE_BADGE: Record<TrackSource, { label: string; className: string }> = {
+  spotify: {
+    label: 'Spotify',
+    className: 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300',
+  },
+  ytm: {
+    label: 'YouTube',
+    className: 'border-rose-400/30 bg-rose-500/15 text-rose-300',
+  },
+  soundcloud: {
+    label: 'SoundCloud',
+    className: 'border-orange-400/30 bg-orange-500/15 text-orange-300',
+  },
+  local: {
+    label: 'Local',
+    className: 'border-sky-400/30 bg-sky-500/15 text-sky-300',
+  },
+};
 
 interface PaletteItem {
   id: string;
@@ -54,6 +86,7 @@ export const QuickSearchModal: React.FC = () => {
   const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
 
   const [query, setQuery] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<SearchSourceFilter>('all');
   const [liveTracks, setLiveTracks] = useState<Track[]>([]);
   const [livePlaylists, setLivePlaylists] = useState<SpotifySearchEntity[]>([]);
   const [liveAlbums, setLiveAlbums] = useState<SpotifySearchEntity[]>([]);
@@ -73,7 +106,7 @@ export const QuickSearchModal: React.FC = () => {
     }
   }, [open]);
 
-  // Debounced Spotify Pathfinder search (300ms + monotonic request-ID guard)
+  // Debounced Multi-Platform Search (300ms + monotonic request-ID guard)
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
@@ -92,12 +125,41 @@ export const QuickSearchModal: React.FC = () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
-        const res = await api.spotifySearchAll(trimmed, 'all');
-        if (reqId === reqIdRef.current) {
-          setLiveTracks(res.tracks.slice(0, 5));
-          setLivePlaylists(res.playlists.slice(0, 3));
-          setLiveAlbums(res.albums.slice(0, 2));
-          setLiveArtists(res.artists.slice(0, 2));
+        if (sourceFilter === 'spotify') {
+          const res = await api.spotifySearchAll(trimmed, 'all');
+          if (reqId === reqIdRef.current) {
+            setLiveTracks(res.tracks.slice(0, 6));
+            setLivePlaylists(res.playlists.slice(0, 3));
+            setLiveAlbums(res.albums.slice(0, 2));
+            setLiveArtists(res.artists.slice(0, 2));
+          }
+        } else if (sourceFilter === 'all') {
+          const [spRes, unifiedTracks] = await Promise.all([
+            api.spotifySearchAll(trimmed, 'all').catch(() => null),
+            api.unifiedSearch(trimmed, 'all', 'songs').catch(() => [] as Track[]),
+          ]);
+          if (reqId === reqIdRef.current) {
+            const seen = new Set<string>();
+            const merged: Track[] = [];
+            for (const tr of [...unifiedTracks, ...(spRes?.tracks ?? [])]) {
+              if (!seen.has(tr.id)) {
+                seen.add(tr.id);
+                merged.push(tr);
+              }
+            }
+            setLiveTracks(merged.slice(0, 8));
+            setLivePlaylists(spRes?.playlists.slice(0, 3) ?? []);
+            setLiveAlbums(spRes?.albums.slice(0, 2) ?? []);
+            setLiveArtists(spRes?.artists.slice(0, 2) ?? []);
+          }
+        } else {
+          const tracks = await api.unifiedSearch(trimmed, sourceFilter, 'songs');
+          if (reqId === reqIdRef.current) {
+            setLiveTracks(tracks.slice(0, 8));
+            setLivePlaylists([]);
+            setLiveAlbums([]);
+            setLiveArtists([]);
+          }
         }
       } catch {
         if (reqId === reqIdRef.current) {
@@ -114,7 +176,7 @@ export const QuickSearchModal: React.FC = () => {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [query, open]);
+  }, [query, sourceFilter, open]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -406,11 +468,29 @@ export const QuickSearchModal: React.FC = () => {
           </button>
         </div>
 
+        {/* Source Filter Pills */}
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-white/[0.07] px-4 py-2">
+          {QUICK_SOURCE_TABS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setSourceFilter(s.id)}
+              className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-all ${
+                sourceFilter === s.id
+                  ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow-sm'
+                  : 'bg-white/[0.06] text-white/65 hover:bg-white/[0.12] hover:text-white'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+
         {/* Results */}
         <div className="aether-scroll min-h-0 flex-1 max-h-[min(430px,78%)] overflow-y-auto p-2 space-y-1">
           {items.length === 0 ? (
             <div className="py-12 text-center text-xs text-white/45">
-              {loading ? 'Searching Spotify…' : 'No matches found.'}
+              {loading ? 'Searching platforms…' : 'No matches found.'}
             </div>
           ) : (
             items.map((item, idx) => {
@@ -454,6 +534,13 @@ export const QuickSearchModal: React.FC = () => {
                         <span className="truncate text-sm font-semibold text-white">
                           {item.title}
                         </span>
+                        {item.source && QUICK_SOURCE_BADGE[item.source] && (
+                          <span
+                            className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold leading-none ${QUICK_SOURCE_BADGE[item.source].className}`}
+                          >
+                            {QUICK_SOURCE_BADGE[item.source].label}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 mt-0.5 min-w-0">
                         <span className="truncate text-xs text-white/55">

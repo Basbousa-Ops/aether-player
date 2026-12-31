@@ -21,6 +21,21 @@ import {
 import { getThumbnailUrl } from '../lib/format';
 import { t } from '../lib/i18n';
 import { usePlayerStore, type ActiveView } from '../store/playerStore';
+import type { LibrarySourceFilter } from '../types/aether';
+
+const SIDEBAR_SOURCE_TABS: { id: LibrarySourceFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'spotify', label: 'Spotify' },
+  { id: 'ytm', label: 'YouTube' },
+  { id: 'soundcloud', label: 'SoundCloud' },
+];
+
+const PLAYLIST_SOURCE_LABEL: Record<string, string> = {
+  spotify: 'Spotify',
+  ytm: 'YouTube',
+  soundcloud: 'SoundCloud',
+  local: 'Playlist',
+};
 
 interface SidebarProps {
   width?: number;
@@ -59,6 +74,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const artworkQuality = appearanceSettings.artworkQuality;
 
   const [libTab, setLibTab] = useState<'playlists' | 'albums' | 'artists'>('playlists');
+  const [sourceFilter, setSourceFilter] = useState<LibrarySourceFilter>('all');
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterText, setFilterText] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
@@ -70,11 +86,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const filteredPlaylists = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     return playlists.filter((p) => {
-      if (p.source !== 'spotify' && p.source !== 'local') return false;
+      if (sourceFilter !== 'all' && p.source !== sourceFilter) return false;
       if (q && !p.name.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [playlists, filterText]);
+  }, [playlists, filterText, sourceFilter]);
 
   const derivedAlbums = useMemo(() => {
     const map = new Map<
@@ -392,6 +408,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ))}
       </div>
 
+      {/* Source Filter Pills: All / Spotify / YouTube / SoundCloud */}
+      {libTab === 'playlists' && (
+        <div className="mt-1.5 px-3 flex flex-wrap items-center gap-1">
+          {SIDEBAR_SOURCE_TABS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setSourceFilter(s.id)}
+              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+                sourceFilter === s.id
+                  ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow-sm'
+                  : 'bg-white/[0.05] text-white/55 hover:bg-white/[0.11] hover:text-white'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {filterOpen && (
         <div className="mt-2 px-3">
           <input
@@ -533,7 +569,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                       {pl.name}
                                     </div>
                                     <div className="truncate text-[11px] text-white/45">
-                                      Playlist
+                                      {PLAYLIST_SOURCE_LABEL[pl.source] ?? 'Playlist'}
                                     </div>
                                   </div>
                                 </button>
@@ -618,7 +654,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {pl.name}
                         </div>
                         <div className="truncate text-[11.5px] text-white/45">
-                          Playlist
+                          {PLAYLIST_SOURCE_LABEL[pl.source] ?? 'Playlist'}
                         </div>
                       </div>
                     </button>

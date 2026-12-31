@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Track {
     pub id: String,
-    pub source: String, // "ytm" | "spotify" | "local"
+    pub source: String, // "ytm" | "spotify" | "soundcloud" | "local"
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -103,7 +103,7 @@ pub struct Playlist {
     pub id: String,
     pub name: String,
     pub description: String,
-    pub source: String, // "local" | "spotify" | "ytm"
+    pub source: String, // "local" | "spotify" | "ytm" | "soundcloud"
     pub source_url: Option<String>,
     pub artwork_url: String,
     pub track_count: usize,
@@ -209,6 +209,14 @@ pub struct YtmAuthStatus {
     pub connected: bool,
     pub account_name: Option<String>,
     pub handle: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoundCloudAuthStatus {
+    pub connected: bool,
+    pub username: Option<String>,
+    pub permalink_url: Option<String>,
     pub avatar_url: Option<String>,
 }
 

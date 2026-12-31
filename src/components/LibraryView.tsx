@@ -28,7 +28,29 @@ import {
   getThumbnailUrl,
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
-import type { Track } from '../types/aether';
+import type { LibrarySourceFilter, Track } from '../types/aether';
+
+const LIBRARY_SOURCE_TABS: { id: LibrarySourceFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'spotify', label: 'Spotify' },
+  { id: 'ytm', label: 'YouTube' },
+  { id: 'soundcloud', label: 'SoundCloud' },
+];
+
+const PLAYLIST_SOURCE_BADGE: Record<string, { label: string; className: string }> = {
+  spotify: {
+    label: 'Spotify',
+    className: 'border-emerald-400/35 bg-emerald-500/20 text-emerald-200',
+  },
+  ytm: {
+    label: 'YouTube',
+    className: 'border-rose-400/35 bg-rose-500/20 text-rose-200',
+  },
+  soundcloud: {
+    label: 'SoundCloud',
+    className: 'border-orange-400/35 bg-orange-500/20 text-orange-200',
+  },
+};
 
 export interface LibraryViewProps {
   mode?: 'library' | 'liked';
@@ -55,6 +77,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
+  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
+  const soundcloudStatus = usePlayerStore((s) => s.soundcloudStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
   const isImporting = usePlayerStore((s) => s.isImporting);
 
@@ -73,6 +97,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const showToast = usePlayerStore((s) => s.showToast);
 
+  const [sourceFilter, setSourceFilter] = useState<LibrarySourceFilter>('all');
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -115,15 +140,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
     return () => ro.disconnect();
   }, [selectedPlaylistId, activeView, mode]);
 
-  const filteredFavorites = useMemo(() => {
-    return favorites.filter((t) => t.source === 'spotify' || t.source === 'local');
-  }, [favorites]);
-
   const filteredPlaylists = useMemo(() => {
-    return playlists.filter((p) => p.source === 'spotify' || p.source === 'local');
-  }, [playlists]);
+    if (sourceFilter === 'all') return playlists;
+    return playlists.filter((p) => p.source === sourceFilter);
+  }, [playlists, sourceFilter]);
 
-  const anyConnected = Boolean(spotifyStatus?.connected);
+  const anyConnected = Boolean(
+    spotifyStatus?.connected || ytmStatus?.connected || soundcloudStatus?.connected
+  );
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -619,6 +643,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
               {filteredPlaylists.length} {filteredPlaylists.length === 1 ? 'playlist' : 'playlists'}
             </p>
           </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {LIBRARY_SOURCE_TABS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setSourceFilter(s.id)}
+                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                  sourceFilter === s.id
+                    ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow-md'
+                    : 'glass-pill text-white/70 hover:text-white'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Action Toolbar */}
@@ -646,7 +686,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                   isSyncingAccounts ? 'animate-spin' : ''
                 }`}
               />
-              <span>{isSyncingAccounts ? 'Syncing…' : 'Sync Spotify'}</span>
+              <span>{isSyncingAccounts ? 'Syncing…' : 'Sync Accounts'}</span>
             </button>
           )}
 
@@ -751,6 +791,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                   <div className="flex h-full w-full items-center justify-center">
                     <ListMusic className="h-10 w-10 text-white/25" />
                   </div>
+                )}
+                {PLAYLIST_SOURCE_BADGE[pl.source] && (
+                  <span
+                    className={`absolute left-2 top-2 inline-flex items-center rounded-full border px-2 py-0.5 text-[9.5px] font-bold backdrop-blur-md ${PLAYLIST_SOURCE_BADGE[pl.source].className}`}
+                  >
+                    {PLAYLIST_SOURCE_BADGE[pl.source].label}
+                  </span>
                 )}
               </div>
               <div className="truncate text-sm font-bold text-white">{pl.name}</div>

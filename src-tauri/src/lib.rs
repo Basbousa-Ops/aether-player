@@ -3,6 +3,7 @@ pub mod db;
 pub mod discord_rpc;
 pub mod lyrics;
 pub mod models;
+pub mod soundcloud;
 pub mod spotify;
 pub mod system_integration;
 pub mod taskbar;
@@ -27,8 +28,8 @@ static SYNC_ALL_INFLIGHT: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::syn
 use crate::discord_rpc::DiscordRpcManager;
 use crate::models::{
     AppInfo, HomeSection, ListeningStats, LoopyConfig, LyricLine, LyricsCandidate, LyricsData,
-    LyricsTranslationResult, PlayerSyncState, Playlist, SpotifyArtistDetail, SpotifyAuthStatus,
-    SpotifySearchResults, StreamResolution, Track, YtmAuthStatus,
+    LyricsTranslationResult, PlayerSyncState, Playlist, SoundCloudAuthStatus, SpotifyArtistDetail,
+    SpotifyAuthStatus, SpotifySearchResults, StreamResolution, Track, YtmAuthStatus,
 };
 
 pub struct AppState {
@@ -88,27 +89,27 @@ async fn get_app_info(app_state: State<'_, AppState>) -> Result<AppInfo, String>
 
 // ─── Unified Multi-Source Feed & Search ───────────────────────────────────────
 
-fn interleave_vecs<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
+fn interleave_three<T>(a: Vec<T>, b: Vec<T>, c: Vec<T>) -> Vec<T> {
+    let mut out = Vec::with_capacity(a.len() + b.len() + c.len());
     let mut ia = a.into_iter();
     let mut ib = b.into_iter();
+    let mut ic = c.into_iter();
     loop {
-        match (ia.next(), ib.next()) {
-            (Some(x), Some(y)) => {
-                out.push(x);
-                out.push(y);
-            }
-            (Some(x), None) => {
-                out.push(x);
-                out.extend(ia);
-                break;
-            }
-            (None, Some(y)) => {
-                out.push(y);
-                out.extend(ib);
-                break;
-            }
-            (None, None) => break,
+        let mut progressed = false;
+        if let Some(x) = ia.next() {
+            out.push(x);
+            progressed = true;
+        }
+        if let Some(y) = ib.next() {
+            out.push(y);
+            progressed = true;
+        }
+        if let Some(z) = ic.next() {
+            out.push(z);
+            progressed = true;
+        }
+        if !progressed {
+            break;
         }
     }
     out
@@ -127,15 +128,104 @@ async fn unified_home(
 async fn unified_search(
     app_state: State<'_, AppState>,
     query: String,
-    _source: Option<String>,
-    _filter: Option<String>,
+    source: Option<String>,
+    filter: Option<String>,
 ) -> Result<Vec<Track>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
+    let src = source
+        .as_deref()
+        .unwrap_or("all")
+        .trim()
+        .to_ascii_lowercase();
+    let ytm_filter = filter.as_deref().unwrap_or("songs");
     let http = app_state.http_client().await;
-    spotify::spotify_search(&app_state.db, &http, trimmed).await
+
+    match src.as_str() {
+        "spotify" => spotify::spotify_search(&app_state.db, &http, trimmed).await,
+        "ytm" => ytm::ytm_search(&app_state.db, &http, trimmed, ytm_filter).await,
+        "soundcloud" => soundcloud::soundcloud_search(&http, trimmed, 25).await,
+        "local" => {
+            let q_lower = trimmed.to_ascii_lowercase();
+            let tracks = scan_local_folders(&app_state.db)
+                .into_iter()
+                .filter(|t| {
+                    t.title.to_ascii_lowercase().contains(&q_lower)
+                        || t.artist.to_ascii_lowercase().contains(&q_lower)
+                        || t.album.to_ascii_lowercase().contains(&q_lower)
+                })
+                .collect();
+            Ok(tracks)
+        }
+        _ => {
+            let (sp_res, ytm_res, sc_res) = tokio::join!(
+                spotify::spotify_search(&app_state.db, &http, trimmed),
+                ytm::ytm_search(&app_state.db, &http, trimmed, ytm_filter),
+                soundcloud::soundcloud_search(&http, trimmed, 20),
+            );
+            let sp = sp_res.unwrap_or_default();
+            let yt = ytm_res.unwrap_or_default();
+            let sc = sc_res.unwrap_or_default();
+            Ok(interleave_three(sp, yt, sc))
+        }
+    }
+}
+
+// ─── SoundCloud Commands ──────────────────────────────────────────────────────
+
+#[tauri::command]
+async fn soundcloud_search(
+    app_state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<Track>, String> {
+    let http = app_state.http_client().await;
+    soundcloud::soundcloud_search(&http, &query, limit.unwrap_or(25)).await
+}
+
+#[tauri::command]
+async fn soundcloud_get_status(
+    app_state: State<'_, AppState>,
+) -> Result<SoundCloudAuthStatus, String> {
+    soundcloud::soundcloud_get_status(&app_state.db)
+}
+
+#[tauri::command]
+async fn soundcloud_connect(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+    token_or_cookie: String,
+) -> Result<SoundCloudAuthStatus, String> {
+    let http = app_state.http_client().await;
+    let status = soundcloud::soundcloud_connect(&app_state.db, &http, &token_or_cookie).await?;
+    let _ = app.emit(
+        "aether://auth-updated",
+        json!({ "provider": "soundcloud", "connected": true }),
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+async fn soundcloud_disconnect(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+) -> Result<(), String> {
+    soundcloud::soundcloud_disconnect(&app_state.db)?;
+    let _ = app.emit(
+        "aether://auth-updated",
+        json!({ "provider": "soundcloud", "connected": false }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+async fn soundcloud_sync_library(
+    app_state: State<'_, AppState>,
+) -> Result<Vec<Playlist>, String> {
+    let http = app_state.http_client().await;
+    soundcloud::soundcloud_sync_library(&app_state.db, &http).await
 }
 
 // ─── YouTube Music Commands ───────────────────────────────────────────────────
@@ -217,11 +307,40 @@ async fn resolve_stream(
 
 #[tauri::command]
 async fn prefetch_stream(app_state: State<'_, AppState>, track: Track) -> Result<(), String> {
+    if track.source == "local" || track.id.starts_with("local:") {
+        return Ok(());
+    }
+
     let db = app_state.db.clone();
     let proxy = app_state.proxy_state.clone();
     let title = track.title.clone();
 
     tauri::async_runtime::spawn(async move {
+        if track.source == "soundcloud" || track.id.starts_with("soundcloud:") {
+            let numeric_id = track
+                .id
+                .strip_prefix("soundcloud:")
+                .unwrap_or(&track.id)
+                .trim();
+            if !numeric_id.is_empty() {
+                tracing::info!("[Prefetch] Warming SoundCloud disk cache for '{}'", title);
+                match proxy.warm_soundcloud_disk_cache(numeric_id).await {
+                    Ok(path) => tracing::info!(
+                        "[Prefetch] SoundCloud disk cache ready for '{}' (id={}, path={})",
+                        title,
+                        numeric_id,
+                        path.display()
+                    ),
+                    Err(e) => tracing::warn!(
+                        "[Prefetch] SoundCloud disk cache warm failed for '{}': {}",
+                        title,
+                        e
+                    ),
+                }
+            }
+            return;
+        }
+
         tracing::info!("[Prefetch] Warming stream & disk cache for '{}'", title);
         let http = proxy.client().await;
         match audio_proxy::match_track_to_ytm(&db, &http, &track).await {
@@ -575,19 +694,25 @@ async fn sync_all_accounts(app: AppHandle, app_state: State<'_, AppState>) -> Re
     let ytm_connected = ytm::ytm_get_status(&app_state.db)
         .map(|s| s.connected)
         .unwrap_or(false);
+    let sc_connected = soundcloud::soundcloud_get_status(&app_state.db)
+        .map(|s| s.connected)
+        .unwrap_or(false);
 
     tracing::info!(
-        "[Sync] sync_all_accounts started (spotify={}, ytm={})",
+        "[Sync] sync_all_accounts started (spotify={}, ytm={}, soundcloud={})",
         sp_connected,
-        ytm_connected
+        ytm_connected,
+        sc_connected
     );
 
     let db_sp = app_state.db.clone();
     let http_sp = app_state.http_client().await;
     let db_ytm = app_state.db.clone();
     let http_ytm = http_sp.clone();
+    let db_sc = app_state.db.clone();
+    let http_sc = http_sp.clone();
 
-    let (sp_res, ytm_res) = tokio::join!(
+    let (sp_res, ytm_res, sc_res) = tokio::join!(
         async move {
             if sp_connected {
                 Some(spotify::spotify_sync_library(&db_sp, &http_sp).await)
@@ -601,6 +726,13 @@ async fn sync_all_accounts(app: AppHandle, app_state: State<'_, AppState>) -> Re
             } else {
                 None
             }
+        },
+        async move {
+            if sc_connected {
+                Some(soundcloud::soundcloud_sync_library(&db_sc, &http_sc).await)
+            } else {
+                None
+            }
         }
     );
 
@@ -609,6 +741,9 @@ async fn sync_all_accounts(app: AppHandle, app_state: State<'_, AppState>) -> Re
     }
     if let Some(Err(e)) = ytm_res {
         tracing::warn!("[Sync] YTM sync error: {e}");
+    }
+    if let Some(Err(e)) = sc_res {
+        tracing::warn!("[Sync] SoundCloud sync error: {e}");
     }
 
     let _ = app.emit(
@@ -682,6 +817,15 @@ async fn toggle_favorite(app_state: State<'_, AppState>, track: Track) -> Result
             .flatten()
             .map(|m| m.ytm_video_id)
     });
+    let sc_id = if track.source == "soundcloud" || track.id.starts_with("soundcloud:") {
+        track
+            .id
+            .strip_prefix("soundcloud:")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
 
     tauri::async_runtime::spawn(async move {
         if let Some(sid) = sp_id {
@@ -696,6 +840,11 @@ async fn toggle_favorite(app_state: State<'_, AppState>, track: Track) -> Result
                 if let Err(e) = ytm::ytm_toggle_like(&db, &http, &vid, is_now_liked).await {
                     tracing::warn!("[LikeSync] YTM 2-way like sync skipped: {e}");
                 }
+            }
+        }
+        if let Some(sc) = sc_id {
+            if let Err(e) = soundcloud::soundcloud_toggle_like(&db, &http, &sc, is_now_liked).await {
+                tracing::warn!("[LikeSync] SoundCloud 2-way like sync skipped: {e}");
             }
         }
     });
@@ -1492,6 +1641,11 @@ pub fn run() {
             get_app_info,
             unified_home,
             unified_search,
+            soundcloud_search,
+            soundcloud_get_status,
+            soundcloud_connect,
+            soundcloud_disconnect,
+            soundcloud_sync_library,
             ytm_get_status,
             ytm_login_window,
             ytm_disconnect,

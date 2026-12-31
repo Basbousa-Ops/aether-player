@@ -71,6 +71,7 @@ import type {
   SettingsTab,
   ShortcutActionId,
   SleepTimerMode,
+  SoundCloudAuthStatus,
   SpotifyArtistDetail,
   SpotifyAuthStatus,
   StorageSettings,
@@ -199,6 +200,7 @@ interface PlayerStoreState {
   searchQuery: string;
   spotifyStatus: SpotifyAuthStatus | null;
   ytmStatus: YtmAuthStatus | null;
+  soundcloudStatus: SoundCloudAuthStatus | null;
   isSyncingAccounts: boolean;
   discordRpcEnabled: boolean;
   toastMessage: string | null;
@@ -221,14 +223,19 @@ interface PlayerStoreState {
   refreshStats: () => Promise<void>;
   refreshSpotifyStatus: () => Promise<void>;
   refreshYtmStatus: () => Promise<void>;
+  refreshSoundcloudStatus: () => Promise<void>;
 
   setFeedSource: (source: FeedSourceFilter) => Promise<void>;
   setSearchQuery: (q: string) => void;
   navigateToSearch: (q: string) => void;
   loginYtm: () => Promise<void>;
   disconnectYtm: () => Promise<void>;
+  syncYtmLibrary: () => Promise<void>;
   loginSpotify: () => Promise<void>;
   disconnectSpotify: () => Promise<void>;
+  connectSoundcloud: (tokenOrCookie: string) => Promise<SoundCloudAuthStatus | null>;
+  disconnectSoundcloud: () => Promise<void>;
+  syncSoundcloudLibrary: () => Promise<void>;
   syncAllAccounts: (silent?: boolean) => Promise<void>;
   openSpotifyEntity: (uri: string) => Promise<Playlist | null>;
   previewSpotifyEntity: (uri: string) => Promise<Playlist | null>;
@@ -900,6 +907,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   searchQuery: '',
   spotifyStatus: null,
   ytmStatus: null,
+  soundcloudStatus: null,
   isSyncingAccounts: false,
   discordRpcEnabled: true,
   toastMessage: null,
@@ -1373,7 +1381,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // Listen to Google / Spotify Auth Completion events
     try {
       if (unlistenAuth) unlistenAuth();
-      unlistenAuth = await listen<{ provider?: 'ytm' | 'spotify'; connected?: boolean }>(
+      unlistenAuth = await listen<{
+        provider?: 'ytm' | 'spotify' | 'soundcloud';
+        connected?: boolean;
+      }>(
         'aether://auth-updated',
         (event) => {
           const { provider, connected } = event.payload ?? {};
@@ -1381,6 +1392,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             await Promise.allSettled([
               get().refreshYtmStatus(),
               get().refreshSpotifyStatus(),
+              get().refreshSoundcloudStatus(),
             ]);
 
             if (connected) {
@@ -1389,7 +1401,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
                   ? 'Spotify'
                   : provider === 'ytm'
                     ? 'YouTube Music'
-                    : 'your account';
+                    : provider === 'soundcloud'
+                      ? 'SoundCloud'
+                      : 'your account';
               get().showToast(`Signed in to ${label} — syncing your library…`, 'info');
               await get().syncAllAccounts(false);
             } else {
@@ -1442,6 +1456,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       api.getFavorites().then((favorites) => set({ favorites })),
       api.spotifyGetStatus().then((spotifyStatus) => set({ spotifyStatus })),
       api.ytmGetStatus().then((ytmStatus) => set({ ytmStatus })),
+      api.soundcloudGetStatus().then((soundcloudStatus) => set({ soundcloudStatus })),
       api.getStats().then((stats) => set({ stats })),
       api
         .unifiedHome(savedFeed)
@@ -1776,6 +1791,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
   },
 
+  refreshSoundcloudStatus: async () => {
+    if (!isTauriEnv()) return;
+    try {
+      const soundcloudStatus = await api.soundcloudGetStatus();
+      set({ soundcloudStatus });
+    } catch {
+      // ignore
+    }
+  },
+
   setFeedSource: async (source) => {
     set({ feedSource: source });
     if (isTauriEnv()) {
@@ -1818,6 +1843,26 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
   },
 
+  syncYtmLibrary: async () => {
+    if (!isTauriEnv()) return;
+    set({ isSyncingAccounts: true });
+    try {
+      await api.ytmSyncLibrary();
+      await Promise.allSettled([
+        get().refreshYtmStatus(),
+        get().refreshLibrary(),
+      ]);
+      get().showToast('Synced your YouTube Music library!', 'success');
+    } catch (err) {
+      get().showToast(
+        `YouTube Music sync failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      set({ isSyncingAccounts: false });
+    }
+  },
+
   loginSpotify: async () => {
     if (!isTauriEnv()) return;
     try {
@@ -1849,6 +1894,81 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
   },
 
+  connectSoundcloud: async (tokenOrCookie) => {
+    if (!isTauriEnv()) return null;
+    const trimmed = tokenOrCookie.trim();
+    if (!trimmed) {
+      get().showToast('Paste a SoundCloud OAuth token or cookie string first', 'error');
+      return null;
+    }
+    set({ isSyncingAccounts: true });
+    try {
+      const status = await api.soundcloudConnect(trimmed);
+      set({ soundcloudStatus: status });
+      get().showToast(
+        status.username
+          ? `Connected SoundCloud as ${status.username} — syncing library…`
+          : 'Connected SoundCloud — syncing library…',
+        'success'
+      );
+      try {
+        await api.soundcloudSyncLibrary();
+      } catch {
+        // sync error is non-fatal for connect
+      }
+      await Promise.allSettled([
+        get().refreshSoundcloudStatus(),
+        get().refreshLibrary(),
+      ]);
+      return status;
+    } catch (err) {
+      get().showToast(
+        `Could not connect SoundCloud: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+      return null;
+    } finally {
+      set({ isSyncingAccounts: false });
+    }
+  },
+
+  disconnectSoundcloud: async () => {
+    if (!isTauriEnv()) return;
+    try {
+      await api.soundcloudDisconnect();
+      await Promise.allSettled([
+        get().refreshSoundcloudStatus(),
+        get().refreshLibrary(),
+      ]);
+      get().showToast('Signed out of SoundCloud', 'info');
+    } catch (err) {
+      get().showToast(
+        `Could not sign out of SoundCloud: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  },
+
+  syncSoundcloudLibrary: async () => {
+    if (!isTauriEnv()) return;
+    set({ isSyncingAccounts: true });
+    try {
+      await api.soundcloudSyncLibrary();
+      await Promise.allSettled([
+        get().refreshSoundcloudStatus(),
+        get().refreshLibrary(),
+      ]);
+      get().showToast('Synced your SoundCloud Likes & Playlists!', 'success');
+    } catch (err) {
+      get().showToast(
+        `SoundCloud sync failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      set({ isSyncingAccounts: false });
+    }
+  },
+
   syncAllAccounts: async (silent = false) => {
     if (!isTauriEnv()) return;
     if (inFlightSyncPromise) return inFlightSyncPromise;
@@ -1859,6 +1979,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         await Promise.allSettled([
           get().refreshSpotifyStatus(),
           get().refreshYtmStatus(),
+          get().refreshSoundcloudStatus(),
           get().refreshLibrary(),
           get().refreshHome(),
         ]);

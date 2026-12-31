@@ -1764,6 +1764,7 @@ const StorageLocalFoldersCard: React.FC = () => {
 const ConnectionsAccountsCard: React.FC = () => {
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
   const ytmStatus = usePlayerStore((s) => s.ytmStatus);
+  const soundcloudStatus = usePlayerStore((s) => s.soundcloudStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
 
@@ -1771,10 +1772,52 @@ const ConnectionsAccountsCard: React.FC = () => {
   const disconnectSpotify = usePlayerStore((s) => s.disconnectSpotify);
   const loginYtm = usePlayerStore((s) => s.loginYtm);
   const disconnectYtm = usePlayerStore((s) => s.disconnectYtm);
+  const syncYtmLibrary = usePlayerStore((s) => s.syncYtmLibrary);
+  const connectSoundcloud = usePlayerStore((s) => s.connectSoundcloud);
+  const disconnectSoundcloud = usePlayerStore((s) => s.disconnectSoundcloud);
+  const syncSoundcloudLibrary = usePlayerStore((s) => s.syncSoundcloudLibrary);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
   const openExtensionFolder = usePlayerStore((s) => s.openExtensionFolder);
   const showToast = usePlayerStore((s) => s.showToast);
+
+  const [scTokenInput, setScTokenInput] = useState('');
+  const [scConnecting, setScConnecting] = useState(false);
+  const [ytmSyncing, setYtmSyncing] = useState(false);
+  const [scSyncing, setScSyncing] = useState(false);
+
+  const handleYtmSyncNow = async () => {
+    setYtmSyncing(true);
+    try {
+      await syncYtmLibrary();
+    } finally {
+      setYtmSyncing(false);
+    }
+  };
+
+  const handleSoundcloudConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = scTokenInput.trim();
+    if (!trimmed) return;
+    setScConnecting(true);
+    try {
+      const res = await connectSoundcloud(trimmed);
+      if (res?.connected) {
+        setScTokenInput('');
+      }
+    } finally {
+      setScConnecting(false);
+    }
+  };
+
+  const handleSoundcloudSyncNow = async () => {
+    setScSyncing(true);
+    try {
+      await syncSoundcloudLibrary();
+    } finally {
+      setScSyncing(false);
+    }
+  };
 
   const handleGoogleSystemBrowserLogin = async () => {
     try {
@@ -1789,6 +1832,7 @@ const ConnectionsAccountsCard: React.FC = () => {
   };
 
   const spAvatar = getThumbnailUrl(spotifyStatus?.avatar_url, proxyPort, 'card');
+  const scAvatar = getThumbnailUrl(soundcloudStatus?.avatar_url, proxyPort, 'card');
 
   return (
     <div className="space-y-4">
@@ -1876,6 +1920,17 @@ const ConnectionsAccountsCard: React.FC = () => {
                 </span>
                 <button
                   type="button"
+                  disabled={ytmSyncing || isSyncingAccounts}
+                  onClick={() => void handleYtmSyncNow()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${ytmSyncing || isSyncingAccounts ? 'animate-spin' : ''}`}
+                  />
+                  {ytmSyncing ? 'Syncing...' : 'Sync Now'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void disconnectYtm()}
                   className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:text-rose-200"
                 >
@@ -1905,6 +1960,82 @@ const ConnectionsAccountsCard: React.FC = () => {
             )}
           </div>
         </div>
+      </section>
+
+      {/* SoundCloud Account (Optional) */}
+      <section className="glass-panel rounded-3xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            {scAvatar ? (
+              <img
+                src={scAvatar}
+                alt=""
+                className="h-11 w-11 rounded-full object-cover border border-white/15"
+              />
+            ) : (
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-orange-500/20 text-orange-400 border border-orange-400/25">
+                <Disc3 className="h-5 w-5" />
+              </div>
+            )}
+            <div>
+              <h3 className="text-base font-bold text-white">SoundCloud Account</h3>
+              <p className="text-xs text-white/55">
+                {soundcloudStatus?.connected
+                  ? `Connected as ${soundcloudStatus.username || 'SoundCloud User'} — Likes & Playlists sync active.`
+                  : 'Public SoundCloud search & streaming work without an account. Optionally paste your oauth_token or cookie to sync Likes & Playlists.'}
+              </p>
+            </div>
+          </div>
+          {soundcloudStatus?.connected && (
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-orange-500/15 border border-orange-400/30 px-3 py-1 text-xs font-semibold text-orange-300">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {soundcloudStatus.username || 'Connected'}
+              </span>
+              <button
+                type="button"
+                disabled={scSyncing || isSyncingAccounts}
+                onClick={() => void handleSoundcloudSyncNow()}
+                className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${scSyncing || isSyncingAccounts ? 'animate-spin' : ''}`}
+                />
+                {scSyncing ? 'Syncing...' : 'Sync Now'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void disconnectSoundcloud()}
+                className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:text-rose-200"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Disconnect
+              </button>
+            </div>
+          )}
+        </div>
+        {!soundcloudStatus?.connected && (
+          <form
+            onSubmit={(e) => void handleSoundcloudConnect(e)}
+            className="flex flex-wrap items-center gap-2 pt-1"
+          >
+            <input
+              type="password"
+              value={scTokenInput}
+              onChange={(e) => setScTokenInput(e.target.value)}
+              placeholder="Paste SoundCloud oauth_token or cookie string…"
+              className="glass-input flex-1 min-w-[220px] rounded-full px-4 py-2 text-xs text-white placeholder:text-white/40"
+            />
+            <button
+              type="submit"
+              disabled={scConnecting || !scTokenInput.trim()}
+              className="flex items-center gap-1.5 rounded-full bg-orange-500 px-4 py-2 text-xs font-bold text-black hover:bg-orange-400 transition-colors disabled:opacity-45"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              {scConnecting ? 'Connecting…' : 'Connect SoundCloud'}
+            </button>
+          </form>
+        )}
       </section>
 
       {/* Browser Extension Connect */}

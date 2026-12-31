@@ -1823,12 +1823,24 @@ pub fn resolve_ai_api_key(db: &Database) -> Result<(String, String), String> {
         .get_setting("ai_base_url")
         .ok()
         .flatten()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .map(|s| {
+            s.trim()
+                .trim_end_matches('/')
+                .trim_end_matches("/chat/completions")
+                .trim_end_matches('/')
+                .to_string()
+        })
         .filter(|s| !s.is_empty())
         .or_else(|| {
             std::env::var("AETHER_AI_BASE_URL")
                 .ok()
-                .map(|s| s.trim().trim_end_matches('/').to_string())
+                .map(|s| {
+                    s.trim()
+                        .trim_end_matches('/')
+                        .trim_end_matches("/chat/completions")
+                        .trim_end_matches('/')
+                        .to_string()
+                })
                 .filter(|s| !s.is_empty())
         })
         .unwrap_or_else(|| DEFAULT_AI_BASE_URL.to_string());
@@ -1904,7 +1916,7 @@ pub fn resolve_ai_api_key(db: &Database) -> Result<(String, String), String> {
     Err("AI API key not configured (checked custom_models.json, Settings, and env).".to_string())
 }
 
-// ─── AI Transcription & Auto-Sync (gemini-transcribe-1) ───────────────────────
+// ─── AI Transcription & Auto-Sync (gemini-helium / gemini-3.8-flash) ──────────
 
 fn strip_code_fences(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -2010,72 +2022,114 @@ pub async fn transcribe_or_sync_lyrics(
         )
     };
 
-    let body = json!({
-        "model": "gemini-transcribe-1",
-        "temperature": 0.1,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {
-                    "type": "input_audio",
-                    "input_audio": {
-                        "data": b64_audio,
-                        "format": format_str
-                    }
-                },
-                {
-                    "type": "text",
-                    "text": prompt
-                }
-            ]
-        }]
-    });
-
     let endpoint = format!("{base_url}/chat/completions");
-    tracing::info!(
-        "[LyricsAI] Calling {} ({}) for '{}' ({:.2} MB, format={})",
-        endpoint,
-        provider_name,
-        track.title,
-        audio_bytes.len() as f64 / (1024.0 * 1024.0),
-        format_str
-    );
+    let models_to_try = ["gemini-helium", "gemini-3.8-flash"];
+    let mut last_err = String::new();
+    let mut parsed_lines: Vec<LyricLine> = Vec::new();
 
-    let resp = http
-        .post(&endpoint)
-        .bearer_auth(&api_key)
-        .header("User-Agent", AETHER_AI_UA)
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(120))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("AI transcription request failed: {e}"))?;
+    for model_id in models_to_try {
+        let body = json!({
+            "model": model_id,
+            "temperature": 0.1,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_audio",
+                        "input_audio": {
+                            "data": b64_audio,
+                            "format": format_str
+                        }
+                    },
+                    {
+                        "type": "text",
+                        "text": prompt
+                    }
+                ]
+            }]
+        });
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let err_body = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "AI transcription API returned HTTP {}: {}",
-            status,
-            err_body.chars().take(240).collect::<String>()
-        ));
+        tracing::info!(
+            "[LyricsAI] Calling {} (model={}, {}) for '{}' ({:.2} MB, format={})",
+            endpoint,
+            model_id,
+            provider_name,
+            track.title,
+            audio_bytes.len() as f64 / (1024.0 * 1024.0),
+            format_str
+        );
+
+        let resp = match http
+            .post(&endpoint)
+            .bearer_auth(&api_key)
+            .header("User-Agent", AETHER_AI_UA)
+            .header("Content-Type", "application/json")
+            .timeout(Duration::from_secs(120))
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("AI transcription request failed ({model_id}): {e}");
+                tracing::warn!("[LyricsAI] {last_err}");
+                continue;
+            }
+        };
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            last_err = format!(
+                "AI transcription API ({model_id}) returned HTTP {}: {}",
+                status,
+                err_body.chars().take(240).collect::<String>()
+            );
+            tracing::warn!("[LyricsAI] {last_err}");
+            continue;
+        }
+
+        let resp_json: Value = match resp.json().await {
+            Ok(j) => j,
+            Err(e) => {
+                last_err = format!("Failed to parse AI transcription response ({model_id}): {e}");
+                tracing::warn!("[LyricsAI] {last_err}");
+                continue;
+            }
+        };
+
+        let Some(content) = resp_json
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+        else {
+            last_err = format!("AI transcription ({model_id}) returned empty content");
+            tracing::warn!("[LyricsAI] {last_err}");
+            continue;
+        };
+
+        let cleaned_lrc = strip_code_fences(content);
+        let lines = parse_lrc_lines(&cleaned_lrc);
+        if lines.is_empty() {
+            let preview: String = cleaned_lrc.chars().take(120).collect();
+            last_err = format!(
+                "AI ({model_id}) did not return valid timestamped LRC lines (preview: {preview})"
+            );
+            tracing::warn!("[LyricsAI] {last_err}");
+            continue;
+        }
+
+        parsed_lines = lines;
+        break;
     }
 
-    let resp_json: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse AI transcription response: {e}"))?;
-    let content = resp_json
-        .pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "AI transcription returned empty content".to_string())?;
-
-    let cleaned_lrc = strip_code_fences(content);
-    let lines = parse_lrc_lines(&cleaned_lrc);
-    if lines.is_empty() {
-        return Err("AI did not return valid timestamped LRC lines".to_string());
+    if parsed_lines.is_empty() {
+        return Err(if last_err.is_empty() {
+            "AI did not return valid timestamped LRC lines".to_string()
+        } else {
+            last_err
+        });
     }
+    let lines = parsed_lines;
 
     let plain_text = lines
         .iter()

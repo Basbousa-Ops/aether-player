@@ -9,8 +9,10 @@ import {
   Disc3,
   Gauge,
   Heart,
+  Languages,
   ListMusic,
   Loader2,
+  Maximize2,
   Mic2,
   Music2,
   Play,
@@ -19,9 +21,11 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  Type,
   User,
   Users,
   Volume2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { audioEngine } from '../lib/audioEngine';
@@ -114,7 +118,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const positionMs = usePlayerStore((s) => s.positionMs);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
+  const aiSyncLoading = usePlayerStore((s) => s.aiSyncLoading);
+  const translationLoading = usePlayerStore((s) => s.translationLoading);
+  const lyricsTranslation = usePlayerStore((s) => s.lyricsTranslation);
   const lyricsSettings = usePlayerStore((s) => s.lyricsSettings);
+  const runAiSyncLyrics = usePlayerStore((s) => s.runAiSyncLyrics);
+  const updateLyricsSettings = usePlayerStore((s) => s.updateLyricsSettings);
+  const setActiveView = usePlayerStore((s) => s.setActiveView);
   const artworkQuality = usePlayerStore((s) => s.appearanceSettings.artworkQuality);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const eqEnabled = usePlayerStore((s) => s.eqEnabled);
@@ -440,14 +450,101 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               </div>
             </div>
 
+            {/* Quick AI Sync, Translate, Romanize & Full View controls */}
+            {currentTrack && (
+              <div className="flex flex-wrap items-center gap-1.5 px-0.5">
+                <button
+                  type="button"
+                  onClick={() => void runAiSyncLyrics()}
+                  disabled={aiSyncLoading}
+                  title="Transcribe or align lyrics using gemini-transcribe-1"
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.07] px-2 py-1 text-[11px] font-semibold text-white/85 hover:bg-white/[0.14] disabled:opacity-50 transition-all active:scale-[0.97]"
+                >
+                  {aiSyncLoading ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-3 w-3 text-[var(--aether-accent)]" />
+                  )}
+                  <span>{aiSyncLoading ? 'AI Syncing...' : 'AI Transcribe / Sync'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateLyricsSettings({
+                      showTranslation: !lyricsSettings.showTranslation,
+                    })
+                  }
+                  disabled={translationLoading}
+                  title="Toggle live AI translation (gemini-helium)"
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-all active:scale-[0.97] ${
+                    lyricsSettings.showTranslation
+                      ? 'border-[var(--aether-accent)]/50 bg-[var(--aether-accent)]/20 text-white'
+                      : 'border-white/10 bg-white/[0.05] text-white/70 hover:bg-white/[0.12] hover:text-white'
+                  }`}
+                >
+                  <Languages className="h-3 w-3" />
+                  <span>Translate</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateLyricsSettings({
+                      showRomanization: !lyricsSettings.showRomanization,
+                    })
+                  }
+                  disabled={translationLoading}
+                  title="Toggle universal romanization (gemini-helium)"
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-all active:scale-[0.97] ${
+                    lyricsSettings.showRomanization
+                      ? 'border-[var(--aether-accent)]/50 bg-[var(--aether-accent)]/20 text-white'
+                      : 'border-white/10 bg-white/[0.05] text-white/70 hover:bg-white/[0.12] hover:text-white'
+                  }`}
+                >
+                  <Type className="h-3 w-3" />
+                  <span>Romanize</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('lyrics')}
+                  title="Open Full Lyrics View (Switch Lyrics, .lrc Import, Quote Cards)"
+                  className="ml-auto inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-white/70 hover:bg-white/[0.12] hover:text-white transition-all active:scale-[0.97]"
+                >
+                  <Maximize2 className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
             {lyricsLoading ? (
               <div className="py-12 text-center text-xs text-white/50">
                 Loading lyrics...
               </div>
             ) : syncedLines.length === 0 ? (
-              <div className="py-12 text-center text-xs text-white/45 space-y-2">
+              <div className="py-10 text-center text-xs text-white/50 space-y-3">
                 <Mic2 className="h-6 w-6 mx-auto text-white/30" />
-                <div>Play a song to see live synced lyrics here.</div>
+                <div>
+                  {currentTrack
+                    ? 'No synced lyrics found for this track.'
+                    : 'Play a song to see live synced lyrics here.'}
+                </div>
+                {currentTrack && (
+                  <button
+                    type="button"
+                    onClick={() => void runAiSyncLyrics()}
+                    disabled={aiSyncLoading}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-accent)] px-3.5 py-2 text-xs font-semibold text-white shadow-lg hover:brightness-110 disabled:opacity-60 transition-all active:scale-[0.97]"
+                  >
+                    {aiSyncLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Wand2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {aiSyncLoading
+                        ? 'Transcribing & syncing...'
+                        : 'AI Transcribe & Sync Lyrics'}
+                    </span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="space-y-2.5 py-2">
@@ -533,6 +630,21 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           </span>
                         )}
                       </span>
+                      {lyricsSettings.showRomanization &&
+                        lyricsTranslation?.romanizations?.[i] && (
+                          <div className="mt-0.5 text-[11px] font-normal italic text-white/55">
+                            {lyricsTranslation.romanizations[i]}
+                          </div>
+                        )}
+                      {lyricsSettings.showTranslation &&
+                        lyricsTranslation?.translations?.[i] && (
+                          <div
+                            dir={isRtlText(lyricsTranslation.translations[i] || '') ? 'rtl' : 'ltr'}
+                            className="mt-0.5 text-[11.5px] font-medium text-white/70"
+                          >
+                            {lyricsTranslation.translations[i]}
+                          </div>
+                        )}
                     </button>
                   );
                 })}

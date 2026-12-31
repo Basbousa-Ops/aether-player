@@ -1,4 +1,6 @@
-export type TrackSource = 'ytm' | 'spotify' | 'local';
+export type TrackSource = 'ytm' | 'spotify' | 'soundcloud' | 'local';
+export type SearchSourceFilter = 'all' | 'spotify' | 'ytm' | 'soundcloud' | 'local';
+export type LibrarySourceFilter = 'all' | 'spotify' | 'ytm' | 'soundcloud';
 
 export interface Track {
   id: string;
@@ -88,7 +90,7 @@ export interface Playlist {
   id: string;
   name: string;
   description: string;
-  source: 'local' | 'spotify' | 'ytm';
+  source: 'local' | 'spotify' | 'ytm' | 'soundcloud';
   source_url?: string | null;
   artwork_url: string;
   track_count: number;
@@ -180,6 +182,13 @@ export interface YtmAuthStatus {
   connected: boolean;
   account_name: string | null;
   handle: string | null;
+  avatar_url: string | null;
+}
+
+export interface SoundCloudAuthStatus {
+  connected: boolean;
+  username: string | null;
+  permalink_url: string | null;
   avatar_url: string | null;
 }
 

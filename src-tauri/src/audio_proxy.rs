@@ -22,6 +22,7 @@ use tower_http::cors::CorsLayer;
 
 use crate::db::{AudioMatchRecord, Database};
 use crate::models::{StreamResolution, Track};
+use crate::soundcloud;
 use crate::spotify::{self, SpotifyCapturePayload};
 use crate::ytm;
 
@@ -325,6 +326,80 @@ impl ProxyState {
         tokio::fs::rename(&tmp_path, &final_path)
             .await
             .map_err(|e| format!("Cache file rename error: {e}"))?;
+        self.evict_disk_cache().await;
+        Ok(final_path)
+    }
+
+    pub async fn warm_soundcloud_disk_cache(&self, numeric_id: &str) -> Result<PathBuf, String> {
+        let clean_id = sanitize_video_id(numeric_id);
+        if clean_id.is_empty() {
+            return Err("Invalid SoundCloud track ID for disk cache".to_string());
+        }
+        let cache_key = format!("sc_{clean_id}");
+        if let Some((path, _)) = self.find_cached_file(&cache_key) {
+            let touch_path = path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&touch_path) {
+                    let _ = f.set_modified(SystemTime::now());
+                }
+            })
+            .await;
+            return Ok(path);
+        }
+
+        let db = self
+            .db
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| "Database not attached to ProxyState".to_string())?;
+        let http = self.client().await;
+        let resolved = soundcloud::resolve_stream_url(&db, &http, &clean_id).await?;
+        let ext = cache_ext_for_mime(&resolved.mime_type);
+        let tmp_path = self.disk_cache_dir.join(format!("{cache_key}.{ext}.tmp"));
+        let final_path = self.disk_cache_dir.join(format!("{cache_key}.{ext}"));
+
+        if resolved.is_hls {
+            download_hls_to_cache_file(&http, &resolved.url, &tmp_path, &final_path).await?;
+        } else {
+            let resp = http
+                .get(&resolved.url)
+                .header("User-Agent", BROWSER_UA)
+                .header("Accept", "*/*")
+                .send()
+                .await
+                .map_err(|e| format!("SoundCloud progressive fetch failed: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("SoundCloud upstream returned HTTP {}", resp.status()));
+            }
+            let mut file = tokio::fs::File::create(&tmp_path)
+                .await
+                .map_err(|e| format!("Failed to create SC cache tmp file: {e}"))?;
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk_res) = stream.next().await {
+                let chunk = match chunk_res {
+                    Ok(c) => c,
+                    Err(e) => {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&tmp_path).await;
+                        return Err(format!("SC cache download stream error: {e}"));
+                    }
+                };
+                if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(format!("SC cache file write error: {e}"));
+                }
+            }
+            tokio::io::AsyncWriteExt::flush(&mut file)
+                .await
+                .map_err(|e| format!("SC cache file flush error: {e}"))?;
+            drop(file);
+            tokio::fs::rename(&tmp_path, &final_path)
+                .await
+                .map_err(|e| format!("SC cache file rename error: {e}"))?;
+        }
+
         self.evict_disk_cache().await;
         Ok(final_path)
     }
@@ -1838,6 +1913,36 @@ pub async fn resolve_track_stream(
         }
     }
 
+    // Native SoundCloud streaming via /stream/soundcloud/{numeric_id}
+    if track.source == "soundcloud" || track.id.starts_with("soundcloud:") {
+        let numeric_id = track
+            .id
+            .strip_prefix("soundcloud:")
+            .unwrap_or(&track.id)
+            .trim();
+        if numeric_id.is_empty() {
+            return Err("Invalid SoundCloud track ID".to_string());
+        }
+        let http = proxy.client().await;
+        let resolved = soundcloud::resolve_stream_url(db, &http, numeric_id).await?;
+        let duration_ms = if resolved.duration_ms > 0 {
+            resolved.duration_ms
+        } else {
+            track.duration_ms
+        };
+        return Ok(StreamResolution {
+            proxy_url: format!(
+                "http://127.0.0.1:{}/stream/soundcloud/{}",
+                proxy_port, numeric_id
+            ),
+            ytm_video_id: String::new(),
+            duration_ms,
+            mime_type: resolved.mime_type,
+            matched_title: resolved.title.or_else(|| Some(track.title.clone())),
+            matched_artist: resolved.artist.or_else(|| Some(track.artist.clone())),
+        });
+    }
+
     let http = proxy.client().await;
     let matched = match_track_to_ytm(db, &http, track).await?;
     let cached = proxy.resolve_video_stream(&matched.ytm_video_id).await?;
@@ -2281,16 +2386,20 @@ async fn auth_status_handler(State(state): State<Arc<ProxyState>>) -> Response {
     if let Some(db) = db {
         let ytm_status = ytm::ytm_get_status(&db).ok();
         let sp_status = spotify::spotify_get_status(&db).ok();
+        let sc_status = soundcloud::soundcloud_get_status(&db).ok();
         let ytm_connected = ytm_status.as_ref().map(|s| s.connected).unwrap_or(false);
         let spotify_connected = sp_status.as_ref().map(|s| s.connected).unwrap_or(false);
+        let soundcloud_connected = sc_status.as_ref().map(|s| s.connected).unwrap_or(false);
         (
             StatusCode::OK,
             Json(json!({
                 "ok": true,
                 "ytm_connected": ytm_connected,
                 "spotify_connected": spotify_connected,
+                "soundcloud_connected": soundcloud_connected,
                 "ytm": ytm_status,
                 "spotify": sp_status,
+                "soundcloud": sc_status,
             })),
         )
             .into_response()
@@ -2521,6 +2630,277 @@ async fn local_stream_handler(
     serve_file_with_range(&path, mime, &headers).await
 }
 
+fn resolve_hls_segment_url(playlist_url: &str, segment_ref: &str) -> String {
+    let trimmed = segment_ref.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    if let Some(idx) = playlist_url.rfind('/') {
+        format!("{}{}", &playlist_url[..=idx], trimmed)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn download_hls_to_cache_file(
+    http: &Client,
+    m3u8_url: &str,
+    tmp_path: &std::path::Path,
+    final_path: &std::path::Path,
+) -> Result<(), String> {
+    let m3u8_resp = http
+        .get(m3u8_url)
+        .header("User-Agent", BROWSER_UA)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch SoundCloud HLS playlist: {e}"))?;
+    if !m3u8_resp.status().is_success() {
+        return Err(format!(
+            "SoundCloud HLS playlist returned HTTP {}",
+            m3u8_resp.status()
+        ));
+    }
+    let m3u8_text = m3u8_resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read SoundCloud HLS playlist: {e}"))?;
+
+    let mut segment_urls: Vec<String> = Vec::new();
+    for line in m3u8_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("#EXT-X-MAP:") {
+            if let Some(uri_start) = rest.find("URI=\"") {
+                let after = &rest[uri_start + 5..];
+                if let Some(uri_end) = after.find('"') {
+                    let map_uri = &after[..uri_end];
+                    segment_urls.push(resolve_hls_segment_url(m3u8_url, map_uri));
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        segment_urls.push(resolve_hls_segment_url(m3u8_url, trimmed));
+    }
+
+    if segment_urls.is_empty() {
+        return Err("SoundCloud HLS playlist contained no media segments".to_string());
+    }
+
+    let mut file = tokio::fs::File::create(tmp_path)
+        .await
+        .map_err(|e| format!("Failed to create HLS cache tmp file: {e}"))?;
+
+    for seg_url in segment_urls {
+        let seg_resp = http
+            .get(&seg_url)
+            .header("User-Agent", BROWSER_UA)
+            .send()
+            .await
+            .map_err(|e| format!("SoundCloud HLS segment fetch failed: {e}"))?;
+        if !seg_resp.status().is_success() {
+            drop(file);
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            return Err(format!(
+                "SoundCloud HLS segment returned HTTP {}",
+                seg_resp.status()
+            ));
+        }
+        let bytes = seg_resp
+            .bytes()
+            .await
+            .map_err(|e| format!("SoundCloud HLS segment read failed: {e}"))?;
+        if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            return Err(format!("SoundCloud HLS cache write failed: {e}"));
+        }
+    }
+
+    tokio::io::AsyncWriteExt::flush(&mut file)
+        .await
+        .map_err(|e| format!("SoundCloud HLS cache flush failed: {e}"))?;
+    drop(file);
+    tokio::fs::rename(tmp_path, final_path)
+        .await
+        .map_err(|e| format!("SoundCloud HLS cache rename failed: {e}"))?;
+    Ok(())
+}
+
+async fn soundcloud_stream_handler(
+    State(state): State<Arc<ProxyState>>,
+    Path(track_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let clean_id = sanitize_video_id(&track_id);
+    if clean_id.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Invalid SoundCloud track ID").into_response();
+    }
+    let cache_key = format!("sc_{clean_id}");
+
+    // Fast path: serve from local LRU disk cache with Range / 206 support
+    if let Some((cached_path, mime)) = state.find_cached_file(&cache_key) {
+        let touch_path = cached_path.clone();
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&touch_path) {
+                    let _ = f.set_modified(SystemTime::now());
+                }
+            })
+            .await;
+        });
+        return serve_file_with_range(&cached_path, mime, &headers).await;
+    }
+
+    let Some(db) = state.db.read().await.clone() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "Database not attached").into_response();
+    };
+    let http = state.client().await;
+    let resolved = match soundcloud::resolve_stream_url(&db, &http, &clean_id).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("[AudioProxy] /stream/soundcloud/{} resolve failed: {}", clean_id, e);
+            return (StatusCode::BAD_GATEWAY, e).into_response();
+        }
+    };
+
+    // HLS-only fallback: assemble actual audio bytes into disk cache (never proxy raw .m3u8 text to WebView2 <audio>)
+    if resolved.is_hls {
+        let ext = cache_ext_for_mime(&resolved.mime_type);
+        let tmp_path = state.disk_cache_dir.join(format!("{cache_key}.{ext}.tmp"));
+        let final_path = state.disk_cache_dir.join(format!("{cache_key}.{ext}"));
+        if let Err(e) = download_hls_to_cache_file(&http, &resolved.url, &tmp_path, &final_path).await {
+            tracing::warn!("[AudioProxy] /stream/soundcloud/{} HLS assemble failed: {}", clean_id, e);
+            return (StatusCode::BAD_GATEWAY, e).into_response();
+        }
+        let st_evict = Arc::clone(&state);
+        tokio::spawn(async move {
+            st_evict.evict_disk_cache().await;
+        });
+        return serve_file_with_range(&final_path, &resolved.mime_type, &headers).await;
+    }
+
+    // Progressive MP3/AAC path: proxy upstream with Range/206 + CORS and tee full requests to disk cache
+    let range = headers.get(header::RANGE);
+    let mut req = http
+        .get(&resolved.url)
+        .header("User-Agent", BROWSER_UA)
+        .header("Accept", "*/*");
+    if let Some(r) = range.and_then(|v| v.to_str().ok()) {
+        req = req.header(reqwest::header::RANGE, r);
+    }
+    let upstream = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("[AudioProxy] /stream/soundcloud/{} upstream error: {}", clean_id, e);
+            return (StatusCode::BAD_GATEWAY, format!("SoundCloud upstream error: {e}")).into_response();
+        }
+    };
+
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Content-Length, Content-Range, Accept-Ranges",
+        );
+
+    let content_type = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty() && !s.starts_with("application/octet-stream"))
+        .unwrap_or(&resolved.mime_type);
+    builder = builder.header(header::CONTENT_TYPE, content_type);
+
+    if let Some(cl) = upstream.headers().get(reqwest::header::CONTENT_LENGTH) {
+        if let Ok(v) = cl.to_str() {
+            if v.parse::<u64>().map(|n| n > 0).unwrap_or(false) {
+                builder = builder.header(header::CONTENT_LENGTH, v);
+            }
+        }
+    }
+    if let Some(cr) = upstream.headers().get(reqwest::header::CONTENT_RANGE) {
+        if let Ok(v) = cr.to_str() {
+            if v.starts_with("bytes ") {
+                builder = builder.header(header::CONTENT_RANGE, v);
+            }
+        }
+    }
+
+    let is_full_request = match range.and_then(|v| v.to_str().ok()) {
+        None => true,
+        Some(r) => r.trim().eq_ignore_ascii_case("bytes=0-"),
+    };
+    let should_tee = status.is_success() && is_full_request;
+
+    let body = if should_tee {
+        let ext = cache_ext_for_mime(content_type);
+        let tmp_path = state.disk_cache_dir.join(format!("{cache_key}.{ext}.tmp"));
+        let final_path = state.disk_cache_dir.join(format!("{cache_key}.{ext}"));
+        let tmp_file = tokio::fs::File::create(&tmp_path).await.ok();
+        let st_evict = Arc::clone(&state);
+        let upstream_stream = upstream.bytes_stream();
+        let tee_stream = futures_util::stream::unfold(
+            (upstream_stream, tmp_file, tmp_path, final_path, st_evict, false),
+            |(mut stream, mut file_opt, tmp_p, final_p, st, mut had_err)| async move {
+                match stream.next().await {
+                    Some(Ok(chunk)) => {
+                        if let Some(ref mut f) = file_opt {
+                            if tokio::io::AsyncWriteExt::write_all(f, &chunk).await.is_err() {
+                                had_err = true;
+                                file_opt = None;
+                                let _ = tokio::fs::remove_file(&tmp_p).await;
+                            }
+                        }
+                        Some((
+                            Ok::<_, reqwest::Error>(chunk),
+                            (stream, file_opt, tmp_p, final_p, st, had_err),
+                        ))
+                    }
+                    Some(Err(e)) => {
+                        if file_opt.take().is_some() {
+                            let _ = tokio::fs::remove_file(&tmp_p).await;
+                        }
+                        Some((Err(e), (stream, None, tmp_p, final_p, st, true)))
+                    }
+                    None => {
+                        if let Some(mut f) = file_opt.take() {
+                            if !had_err && tokio::io::AsyncWriteExt::flush(&mut f).await.is_ok() {
+                                drop(f);
+                                if tokio::fs::rename(&tmp_p, &final_p).await.is_ok() {
+                                    tokio::spawn(async move {
+                                        st.evict_disk_cache().await;
+                                    });
+                                } else {
+                                    let _ = tokio::fs::remove_file(&tmp_p).await;
+                                }
+                            } else {
+                                drop(f);
+                                let _ = tokio::fs::remove_file(&tmp_p).await;
+                            }
+                        }
+                        None
+                    }
+                }
+            },
+        );
+        Body::from_stream(tee_stream)
+    } else {
+        Body::from_stream(upstream.bytes_stream())
+    };
+
+    builder
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 pub const DEFAULT_PROXY_PORT: u16 = 43825;
 
 pub async fn start_proxy_server(state: Arc<ProxyState>) -> Result<u16, String> {
@@ -2528,6 +2908,7 @@ pub async fn start_proxy_server(state: Arc<ProxyState>) -> Result<u16, String> {
         .route("/health", get(health_handler))
         .route("/connect", get(connect_page_handler))
         .route("/stream/local/{encoded_path}", get(local_stream_handler))
+        .route("/stream/soundcloud/{track_id}", get(soundcloud_stream_handler))
         .route("/stream/{video_id}", get(stream_handler))
         .route("/artwork", get(artwork_handler))
         .route("/auth/status", get(auth_status_handler))

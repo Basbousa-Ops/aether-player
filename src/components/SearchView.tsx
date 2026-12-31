@@ -26,12 +26,41 @@ import {
 } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
 import type {
+  SearchSourceFilter,
   SpotifySearchEntity,
   SpotifySearchResults,
   Track,
+  TrackSource,
 } from '../types/aether';
 
 type SearchTab = 'all' | 'songs' | 'playlists' | 'albums' | 'artists';
+
+const SOURCE_TABS: { id: SearchSourceFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'spotify', label: 'Spotify' },
+  { id: 'ytm', label: 'YouTube' },
+  { id: 'soundcloud', label: 'SoundCloud' },
+  { id: 'local', label: 'Local' },
+];
+
+const SOURCE_BADGE_META: Record<TrackSource, { label: string; className: string }> = {
+  spotify: {
+    label: 'Spotify',
+    className: 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300',
+  },
+  ytm: {
+    label: 'YouTube',
+    className: 'border-rose-400/30 bg-rose-500/15 text-rose-300',
+  },
+  soundcloud: {
+    label: 'SoundCloud',
+    className: 'border-orange-400/30 bg-orange-500/15 text-orange-300',
+  },
+  local: {
+    label: 'Local',
+    className: 'border-sky-400/30 bg-sky-500/15 text-sky-300',
+  },
+};
 
 const BROWSE_CATEGORIES = [
   { label: 'Pop', query: 'Pop', gradient: 'from-pink-500 via-rose-500 to-fuchsia-600' },
@@ -77,6 +106,7 @@ export const SearchView: React.FC = () => {
   const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
 
   const [query, setQuery] = useState(storeSearchQuery);
+  const [sourceFilter, setSourceFilter] = useState<SearchSourceFilter>('all');
   const [tab, setTab] = useState<SearchTab>('all');
   const [results, setResults] = useState<SpotifySearchResults>(EMPTY_RESULTS);
   const [loading, setLoading] = useState(false);
@@ -117,6 +147,39 @@ export const SearchView: React.FC = () => {
 
   const detectedUrl = detectImportUrl(query);
 
+  const runSearch = async (
+    trimmed: string,
+    activeSource: SearchSourceFilter,
+    activeTab: SearchTab
+  ): Promise<SpotifySearchResults> => {
+    if (activeSource === 'spotify') {
+      return await api.spotifySearchAll(trimmed, activeTab);
+    }
+    if (activeSource === 'all') {
+      const [spRes, unifiedTracks] = await Promise.all([
+        api.spotifySearchAll(trimmed, activeTab).catch(() => EMPTY_RESULTS),
+        api.unifiedSearch(trimmed, 'all', 'songs').catch(() => [] as Track[]),
+      ]);
+      const seen = new Set<string>();
+      const mergedTracks: Track[] = [];
+      for (const tr of [...unifiedTracks, ...spRes.tracks]) {
+        if (!seen.has(tr.id)) {
+          seen.add(tr.id);
+          mergedTracks.push(tr);
+        }
+      }
+      return {
+        ...spRes,
+        tracks: mergedTracks,
+      };
+    }
+    const tracks = await api.unifiedSearch(trimmed, activeSource, 'songs');
+    return {
+      ...EMPTY_RESULTS,
+      tracks,
+    };
+  };
+
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed || detectedUrl) {
@@ -134,7 +197,7 @@ export const SearchView: React.FC = () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
-        const res = await api.spotifySearchAll(trimmed, tab);
+        const res = await runSearch(trimmed, sourceFilter, tab);
         if (reqId === reqIdRef.current) {
           setResults(res);
           setSearched(true);
@@ -153,7 +216,7 @@ export const SearchView: React.FC = () => {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [query, tab, detectedUrl]);
+  }, [query, tab, sourceFilter, detectedUrl]);
 
   const handleInstantSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -172,7 +235,7 @@ export const SearchView: React.FC = () => {
     const reqId = ++reqIdRef.current;
     setLoading(true);
     try {
-      const res = await api.spotifySearchAll(trimmed, tab);
+      const res = await runSearch(trimmed, sourceFilter, tab);
       if (reqId === reqIdRef.current) {
         setResults(res);
         setSearched(true);
@@ -375,6 +438,16 @@ export const SearchView: React.FC = () => {
                         E
                       </span>
                     )}
+                    {(() => {
+                      const badge = SOURCE_BADGE_META[track.source];
+                      return badge ? (
+                        <span
+                          className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold leading-none ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
                   <div className="truncate text-xs text-white/55">
                     {track.artist}
@@ -508,7 +581,7 @@ export const SearchView: React.FC = () => {
                 setQuery(e.target.value);
                 setStoreSearchQuery(e.target.value);
               }}
-              placeholder="Search Spotify songs, playlists, albums, artists, or paste a Spotify URL…"
+              placeholder="Search Spotify, YouTube Music, SoundCloud, Local files, or paste a URL…"
               autoFocus
               className="glass-input w-full rounded-2xl py-3.5 pl-12 pr-12 text-[15px] text-white placeholder:text-white/40"
             />
@@ -575,38 +648,73 @@ export const SearchView: React.FC = () => {
           </div>
         )}
 
-        {/* Spotify Category Filter Pills */}
+        {/* Platform Source Filter Tabs */}
         <div className="flex flex-wrap items-center gap-2">
-          {(
-            [
-              { id: 'all', label: 'All' },
-              { id: 'songs', label: 'Songs' },
-              { id: 'playlists', label: 'Playlists' },
-              { id: 'albums', label: 'Albums' },
-              { id: 'artists', label: 'Artists' },
-            ] as { id: SearchTab; label: string }[]
-          ).map((t) => (
+          {SOURCE_TABS.map((s) => (
             <button
-              key={t.id}
+              key={s.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => {
+                setSourceFilter(s.id);
+                if (s.id !== 'all' && s.id !== 'spotify') {
+                  setTab('songs');
+                }
+              }}
               className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
-                tab === t.id
-                  ? 'bg-white text-black shadow-md'
+                sourceFilter === s.id
+                  ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow-md'
                   : 'glass-pill text-white/70 hover:text-white'
               }`}
             >
-              {t.label}
+              {s.label}
             </button>
           ))}
         </div>
+
+        {/* Spotify Category Filter Pills */}
+        {(sourceFilter === 'all' || sourceFilter === 'spotify') && (
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'songs', label: 'Songs' },
+                { id: 'playlists', label: 'Playlists' },
+                { id: 'albums', label: 'Albums' },
+                { id: 'artists', label: 'Artists' },
+              ] as { id: SearchTab; label: string }[]
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`rounded-full px-3.5 py-1 text-[11.5px] font-semibold transition-all ${
+                  tab === t.id
+                    ? 'bg-white text-black shadow-md'
+                    : 'glass-pill text-white/65 hover:text-white'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Results Content */}
       {loading ? (
         <div className="flex flex-col items-center justify-center gap-3 py-16 text-white/60">
           <Loader2 className="h-7 w-7 animate-spin text-[var(--aether-secondary)]" />
-          <span className="text-sm">Searching Spotify…</span>
+          <span className="text-sm">
+            {sourceFilter === 'all'
+              ? 'Searching Spotify, YouTube Music & SoundCloud…'
+              : sourceFilter === 'ytm'
+                ? 'Searching YouTube Music…'
+                : sourceFilter === 'soundcloud'
+                  ? 'Searching SoundCloud…'
+                  : sourceFilter === 'local'
+                    ? 'Searching Local Files…'
+                    : 'Searching Spotify…'}
+          </span>
         </div>
       ) : hasAnyResults ? (
         <div className="space-y-7">

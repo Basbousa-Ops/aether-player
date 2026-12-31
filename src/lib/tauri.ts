@@ -17,6 +17,8 @@ import type {
   PlayerSyncState,
   Playlist,
   ProxyType,
+  SearchSourceFilter,
+  SoundCloudAuthStatus,
   SpotifyArtistDetail,
   SpotifyAuthStatus,
   SpotifySearchResults,
@@ -59,12 +61,25 @@ export const api = {
   // Unified Multi-Source Feed & Search
   unifiedHome: (source?: FeedSourceFilter) =>
     invoke<HomeSection[]>('unified_home', { source: source ?? 'mixed' }),
-  unifiedSearch: (query: string, source?: FeedSourceFilter, filter?: string) =>
+  unifiedSearch: (
+    query: string,
+    source?: SearchSourceFilter | FeedSourceFilter,
+    filter?: string
+  ) =>
     invoke<Track[]>('unified_search', {
       query,
       source: source ?? 'mixed',
       filter: filter ?? 'songs',
     }),
+
+  // SoundCloud (Public API + Optional OAuth Token)
+  soundcloudSearch: (query: string, limit?: number) =>
+    invoke<Track[]>('soundcloud_search', { query, limit: limit ?? null }),
+  soundcloudGetStatus: () => invoke<SoundCloudAuthStatus>('soundcloud_get_status'),
+  soundcloudConnect: (tokenOrCookie: string) =>
+    invoke<SoundCloudAuthStatus>('soundcloud_connect', { tokenOrCookie }),
+  soundcloudDisconnect: () => invoke<void>('soundcloud_disconnect'),
+  soundcloudSyncLibrary: () => invoke<Playlist[]>('soundcloud_sync_library'),
 
   // YouTube Music (Google Account + InnerTube)
   ytmGetStatus: () => invoke<YtmAuthStatus>('ytm_get_status'),
