@@ -1191,6 +1191,10 @@ impl ProxyState {
         cmd.args([
             "--no-warnings",
             "--no-playlist",
+            "--js-runtimes",
+            "node",
+            "--remote-components",
+            "ejs:github",
             "-f",
             &fmt_selector,
             "--print",
