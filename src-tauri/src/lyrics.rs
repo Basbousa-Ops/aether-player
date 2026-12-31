@@ -1961,6 +1961,27 @@ pub async fn transcribe_or_sync_lyrics(
     let audio_path: PathBuf = if track.source == "local" || track.id.starts_with("local:") {
         local_track_path(track)
             .ok_or_else(|| "Local audio file not found on disk".to_string())?
+    } else if track.source == "soundcloud"
+        || track.id.starts_with("soundcloud:")
+        || track.id.starts_with("sc:")
+    {
+        let numeric_id: String = track
+            .id
+            .strip_prefix("soundcloud:")
+            .or_else(|| track.id.strip_prefix("sc:"))
+            .unwrap_or(&track.id)
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        if numeric_id.is_empty() {
+            return Err(format!("Invalid SoundCloud track ID: {}", track.id));
+        }
+        let cache_key = format!("sc_{numeric_id}");
+        if let Some((cached_path, _)) = proxy_state.find_cached_file(&cache_key) {
+            cached_path
+        } else {
+            proxy_state.warm_soundcloud_disk_cache(&numeric_id).await?
+        }
     } else {
         let ytm_vid = track
             .ytm_video_id

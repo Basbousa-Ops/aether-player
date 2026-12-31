@@ -285,17 +285,13 @@ impl ProxyState {
             return Ok(path);
         }
 
-        let cached = self.resolve_video_stream(video_id).await?;
-        let http = self.client().await;
-        let resp = fetch_upstream_stream(&http, &cached, None).await?;
-        if !resp.status().is_success() {
-            return Err(format!("Upstream returned HTTP {}", resp.status()));
-        }
-
         let safe = sanitize_video_id(video_id);
         if safe.is_empty() {
             return Err("Invalid video_id for disk cache".to_string());
         }
+
+        let mut cached = self.resolve_video_stream(video_id).await?;
+        let http = self.client().await;
         let ext = cache_ext_for_mime(&cached.mime_type);
         let tmp_path = self.disk_cache_dir.join(format!("{safe}.{ext}.tmp"));
         let final_path = self.disk_cache_dir.join(format!("{safe}.{ext}"));
@@ -303,22 +299,189 @@ impl ProxyState {
         let mut file = tokio::fs::File::create(&tmp_path)
             .await
             .map_err(|e| format!("Failed to create cache tmp file: {e}"))?;
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk_res) = stream.next().await {
-            let chunk = match chunk_res {
-                Ok(c) => c,
-                Err(e) => {
-                    drop(file);
-                    let _ = tokio::fs::remove_file(&tmp_path).await;
-                    return Err(format!("Cache download stream error: {e}"));
+
+        const CHUNK_SIZE: u64 = 1024 * 1024; // 1 MiB ranged chunks like YouTube's own player
+        const MAX_CHUNK_RETRIES: u32 = 4;
+
+        let mut offset: u64 = 0;
+        let mut total_len: Option<u64> = cached.content_length;
+
+        loop {
+            if let Some(total) = total_len {
+                if offset >= total {
+                    break;
                 }
+            }
+
+            let end = match total_len {
+                Some(total) => (offset + CHUNK_SIZE - 1).min(total.saturating_sub(1)),
+                None => offset + CHUNK_SIZE - 1,
             };
-            if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await {
+            let expected_len = end.saturating_sub(offset) + 1;
+            let range_header = format!("bytes={offset}-{end}");
+
+            let mut chunk_data: Option<(Vec<u8>, bool)> = None;
+            let mut hit_eof = false;
+            let mut last_err = String::new();
+
+            for attempt in 1..=MAX_CHUNK_RETRIES {
+                let resp_res = http
+                    .get(&cached.url)
+                    .header("User-Agent", &cached.user_agent)
+                    .header("Accept", "*/*")
+                    .header("Accept-Encoding", "identity")
+                    .header(reqwest::header::RANGE, &range_header)
+                    .send()
+                    .await;
+
+                match resp_res {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+                            if offset > 0 {
+                                hit_eof = true;
+                                break;
+                            } else {
+                                last_err = "Upstream returned HTTP 416 at offset 0".to_string();
+                            }
+                        } else if status == reqwest::StatusCode::PARTIAL_CONTENT
+                            || status == reqwest::StatusCode::OK
+                        {
+                            let is_full_body = status == reqwest::StatusCode::OK;
+                            if total_len.is_none() {
+                                if let Some(cr) = resp
+                                    .headers()
+                                    .get(reqwest::header::CONTENT_RANGE)
+                                    .and_then(|v| v.to_str().ok())
+                                {
+                                    if let Some(slash_idx) = cr.rfind('/') {
+                                        if let Ok(parsed_total) = cr[slash_idx + 1..].trim().parse::<u64>() {
+                                            if parsed_total > 0 {
+                                                total_len = Some(parsed_total);
+                                            }
+                                        }
+                                    }
+                                } else if is_full_body {
+                                    if let Some(cl) = resp.content_length().filter(|&n| n > 0) {
+                                        total_len = Some(cl);
+                                    }
+                                }
+                            }
+
+                            match resp.bytes().await {
+                                Ok(bytes) => {
+                                    chunk_data = Some((bytes.to_vec(), is_full_body));
+                                    break;
+                                }
+                                Err(e) => {
+                                    last_err = format!("Cache download stream error: {e}");
+                                    tracing::warn!(
+                                        "[AudioProxy] warm_disk_cache {} chunk {} attempt {}/{} body error: {}",
+                                        video_id,
+                                        range_header,
+                                        attempt,
+                                        MAX_CHUNK_RETRIES,
+                                        e
+                                    );
+                                }
+                            }
+                        } else if status == reqwest::StatusCode::FORBIDDEN
+                            || status == reqwest::StatusCode::GONE
+                            || status == reqwest::StatusCode::UNAUTHORIZED
+                        {
+                            last_err = format!("Upstream returned HTTP {status}");
+                            tracing::warn!(
+                                "[AudioProxy] warm_disk_cache {} chunk {} got HTTP {}; re-resolving fresh URL (attempt {}/{})",
+                                video_id,
+                                range_header,
+                                status,
+                                attempt,
+                                MAX_CHUNK_RETRIES
+                            );
+                            self.invalidate(video_id).await;
+                            if let Ok(fresh) = self.resolve_video_stream(video_id).await {
+                                if total_len.is_none() {
+                                    total_len = fresh.content_length;
+                                }
+                                cached = fresh;
+                            }
+                        } else {
+                            last_err = format!("Upstream returned HTTP {status}");
+                            tracing::warn!(
+                                "[AudioProxy] warm_disk_cache {} chunk {} unexpected HTTP {} (attempt {}/{})",
+                                video_id,
+                                range_header,
+                                status,
+                                attempt,
+                                MAX_CHUNK_RETRIES
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        last_err = format!("Cache download request error: {e}");
+                        tracing::warn!(
+                            "[AudioProxy] warm_disk_cache {} chunk {} attempt {}/{} request error: {}",
+                            video_id,
+                            range_header,
+                            attempt,
+                            MAX_CHUNK_RETRIES,
+                            e
+                        );
+                    }
+                }
+
+                if attempt < MAX_CHUNK_RETRIES {
+                    if attempt >= 2 {
+                        self.invalidate(video_id).await;
+                        if let Ok(fresh) = self.resolve_video_stream(video_id).await {
+                            if total_len.is_none() {
+                                total_len = fresh.content_length;
+                            }
+                            cached = fresh;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt))).await;
+                }
+            }
+
+            if hit_eof {
+                break;
+            }
+
+            let Some((bytes, is_full_body)) = chunk_data else {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(if last_err.is_empty() {
+                    "Cache download failed after retries".to_string()
+                } else {
+                    last_err
+                });
+            };
+
+            if bytes.is_empty() {
+                break;
+            }
+
+            if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await {
                 drop(file);
                 let _ = tokio::fs::remove_file(&tmp_path).await;
                 return Err(format!("Cache file write error: {e}"));
             }
+
+            let written = bytes.len() as u64;
+            offset = offset.saturating_add(written);
+
+            if is_full_body || written < expected_len {
+                break;
+            }
         }
+
+        if offset == 0 {
+            drop(file);
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err("Cache download returned 0 bytes".to_string());
+        }
+
         tokio::io::AsyncWriteExt::flush(&mut file)
             .await
             .map_err(|e| format!("Cache file flush error: {e}"))?;
@@ -327,6 +490,11 @@ impl ProxyState {
             .await
             .map_err(|e| format!("Cache file rename error: {e}"))?;
         self.evict_disk_cache().await;
+        tracing::info!(
+            "[AudioProxy] Warmed disk cache for {} ({} bytes, ranged chunks)",
+            video_id,
+            offset
+        );
         Ok(final_path)
     }
 
@@ -366,6 +534,7 @@ impl ProxyState {
                 .get(&resolved.url)
                 .header("User-Agent", BROWSER_UA)
                 .header("Accept", "*/*")
+                .header("Accept-Encoding", "identity")
                 .send()
                 .await
                 .map_err(|e| format!("SoundCloud progressive fetch failed: {e}"))?;
@@ -2050,7 +2219,8 @@ async fn fetch_upstream_stream(
     let mut req = http
         .get(&cached.url)
         .header("User-Agent", &cached.user_agent)
-        .header("Accept", "*/*");
+        .header("Accept", "*/*")
+        .header("Accept-Encoding", "identity");
 
     if cached.is_ios {
         // YouTube IOS CDN strictly requires a bounded Range (bytes=start-end), rejecting open-ended bytes=0- with 403!
