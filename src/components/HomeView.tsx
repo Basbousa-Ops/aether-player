@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   APPLE_EASE,
   HOME_HERO_VARIANTS,
@@ -230,10 +230,20 @@ export const HomeView: React.FC = () => {
   } as const;
 
   const [activeChip, setActiveChip] = useState<'all' | 'music' | 'podcasts' | 'audiobooks'>('all');
+  const [greeting, setGreeting] = useState(() => getTimeGreeting());
+  const [artFallbackStage, setArtFallbackStage] = useState<0 | 1 | 2>(0);
   const [dailyBars, setDailyBars] = useState<DailyListeningBar[]>(() =>
     build7DayBars(readDailyListeningLedger())
   );
   const heroRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = getTimeGreeting();
+      setGreeting((prev) => (prev === next ? prev : next));
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     setDailyBars(reconcileDailyListening(stats));
@@ -253,8 +263,31 @@ export const HomeView: React.FC = () => {
   const anyConnected = Boolean(spotifyStatus?.connected);
 
   const heroTrack = currentTrack || favorites[0] || null;
-  const heroArt = heroTrack ? getThumbnailUrl(heroTrack.artwork_url, proxyPort, 'hero') : null;
+  const proxiedHeroArt = heroTrack ? getThumbnailUrl(heroTrack.artwork_url, proxyPort, 'hero') : null;
+  const rawHeroArt = heroTrack?.artwork_url || null;
+  const heroArtSrc =
+    artFallbackStage === 0
+      ? proxiedHeroArt
+      : artFallbackStage === 1
+        ? rawHeroArt
+        : null;
   const isHeroLiked = heroTrack ? favorites.some((f) => f.id === heroTrack.id) : false;
+
+  const fullGreeting = firstName ? `${greeting}, ${firstName}` : greeting;
+  const greetingWords = fullGreeting.split(' ');
+
+  useEffect(() => {
+    setArtFallbackStage(0);
+  }, [heroTrack?.id, heroTrack?.artwork_url, proxyPort]);
+
+  const handleHeroArtError = () => {
+    setArtFallbackStage((prev) => {
+      if (prev === 0 && rawHeroArt && rawHeroArt !== proxiedHeroArt) {
+        return 1;
+      }
+      return 2;
+    });
+  };
 
   const totalMins = Math.round((stats?.total_ms ?? 0) / 60000);
   const totalPlays = stats?.total_plays ?? 0;
@@ -359,9 +392,13 @@ export const HomeView: React.FC = () => {
         }}
       >
 
-        {/* Glowing Ribbon Wave SVG (Static + Gentle Hover Transition) */}
-        <svg
-          className="hero-wave pointer-events-none absolute inset-0 h-full w-full opacity-60 transition-opacity duration-500 group-hover:opacity-80"
+        {/* Glowing Ribbon Wave SVG (Sweeps out horizontally on Home return) */}
+        <motion.svg
+          initial={shouldReduceMotion ? false : { opacity: 0, scaleX: 0.72 }}
+          animate={{ opacity: 0.65, scaleX: 1 }}
+          transition={{ duration: 0.52, ease: APPLE_EASE }}
+          style={{ transformOrigin: 'left center' }}
+          className="hero-wave pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-500 group-hover:opacity-85"
           viewBox="0 0 900 220"
           preserveAspectRatio="none"
         >
@@ -393,14 +430,40 @@ export const HomeView: React.FC = () => {
             strokeWidth="1.2"
             opacity="0.5"
           />
-        </svg>
+        </motion.svg>
 
-        {/* Main Hero Row: Left Greeting + Right Breathing Album Art Halo */}
+        {/* Tier 1: Main Hero Header (Greeting, Title, Artist, Circular Album Art) */}
         <div className="relative z-10 flex items-center justify-between gap-5 min-w-0">
           <div className="min-w-0 flex-1 space-y-1.5">
             <h1 className="text-2xl sm:text-3xl xl:text-[34px] font-extrabold tracking-tight text-white leading-tight break-words">
-              {getTimeGreeting()}
-              {firstName ? `, ${firstName}` : ''}
+              <AnimatePresence mode="wait">
+                <motion.span key={fullGreeting} className="inline-block">
+                  {greetingWords.map((word, idx) => (
+                    <motion.span
+                      key={`${fullGreeting}-${idx}`}
+                      className="inline-block mr-[0.28em]"
+                      initial={
+                        shouldReduceMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, y: 12, filter: 'blur(4px)' }
+                      }
+                      animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                      exit={
+                        shouldReduceMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, y: -8, filter: 'blur(3px)' }
+                      }
+                      transition={
+                        shouldReduceMotion
+                          ? { duration: 0.12 }
+                          : { duration: 0.32, delay: idx * 0.045, ease: APPLE_EASE }
+                      }
+                    >
+                      {word}
+                    </motion.span>
+                  ))}
+                </motion.span>
+              </AnimatePresence>
             </h1>
             <div className="pt-1 min-w-0">
               <div className="truncate text-lg sm:text-xl font-bold text-white">
@@ -412,9 +475,14 @@ export const HomeView: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Glowing Circular Album Art (shrinks/hides gracefully on narrow center widths) */}
-          {heroArt && (
-            <div className="pointer-events-none relative shrink-0 hidden @[560px]:flex items-center justify-center">
+          {/* Right Glowing Circular Album Art (3-stage fallback: proxied -> raw -> gradient + Music icon) */}
+          {heroTrack && (
+            <motion.div
+              initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.92 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.28, delay: 0.04, ease: [0.22, 1, 0.36, 1] }}
+              className="pointer-events-none relative shrink-0 hidden @[560px]:flex items-center justify-center"
+            >
               <div
                 className="hero-halo absolute h-40 w-40 lg:h-44 lg:w-44 rounded-full opacity-75 transition-opacity duration-500 group-hover:opacity-100"
                 style={{
@@ -423,19 +491,35 @@ export const HomeView: React.FC = () => {
                 }}
               />
               <div className="relative h-28 w-28 lg:h-36 lg:w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl transition-transform duration-500 group-hover:scale-[1.03]">
-                <img
-                  src={heroArt}
-                  alt=""
-                  className="h-full w-full rounded-full object-cover"
-                  decoding="async"
-                />
+                {heroArtSrc && artFallbackStage < 2 ? (
+                  <img
+                    src={heroArtSrc}
+                    alt=""
+                    onError={handleHeroArtError}
+                    className="h-full w-full rounded-full object-cover"
+                    decoding="async"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br from-white/15 via-white/[0.07] to-black/40">
+                    <Music className="h-10 w-10 lg:h-12 lg:w-12 text-white/65" />
+                  </div>
+                )}
               </div>
-            </div>
+            </motion.div>
           )}
         </div>
 
-        {/* Bottom Action Pills: [ Play ] [ Surprise me ] [ ♥ ] [ ★ Afterglow ] */}
-        <div className="relative z-10 mt-5 flex flex-wrap items-center gap-2.5">
+        {/* Tier 2: Action Row ([ Play ] [ Surprise me ] [ ♥ ] [ ★ Afterglow ]) */}
+        <motion.div
+          initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={
+            shouldReduceMotion
+              ? { duration: 0.12, ease: APPLE_EASE }
+              : { duration: 0.28, delay: 0.055, ease: [0.22, 1, 0.36, 1] }
+          }
+          className="relative z-10 mt-5 flex flex-wrap items-center gap-2.5"
+        >
           <button
             type="button"
             onClick={() => {
@@ -479,7 +563,7 @@ export const HomeView: React.FC = () => {
             <Star className="h-4 w-4 fill-white/80 text-white/80" />
             <span>Afterglow</span>
           </button>
-        </div>
+        </motion.div>
       </motion.section>
 
       {/* 2. Full-Width Horizontal Stats Strip */}

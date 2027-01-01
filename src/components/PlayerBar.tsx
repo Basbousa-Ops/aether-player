@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { APPLE_EASE } from '../lib/motion';
+import { OVERGLOW_EASE } from '../lib/motion';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -159,6 +159,7 @@ export const PlayerBar: React.FC = () => {
   const [sleepRemaining, setSleepRemaining] = useState('');
   const [loopyExpanded, setLoopyExpanded] = useState(false);
   const [savingPicture, setSavingPicture] = useState(false);
+  const [artFallbackStage, setArtFallbackStage] = useState<0 | 1 | 2>(0);
 
   const speedWrapRef = useRef<HTMLDivElement | null>(null);
   const moreWrapRef = useRef<HTMLDivElement | null>(null);
@@ -356,8 +357,19 @@ export const PlayerBar: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    setArtFallbackStage(0);
+  }, [currentTrack?.id, currentTrack?.artwork_url, proxyPort]);
+
   const isFav = currentTrack ? favorites.some((f) => f.id === currentTrack.id) : false;
-  const artUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'thumb', artworkQuality);
+  const proxiedArtUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'thumb', artworkQuality);
+  const rawArtUrl = currentTrack?.artwork_url || null;
+  const artUrl =
+    artFallbackStage === 0
+      ? proxiedArtUrl
+      : artFallbackStage === 1
+        ? rawArtUrl
+        : null;
   const releaseLabel = formatReleaseDate(currentTrack?.release_date);
   const currentAnalysis = currentTrack ? trackAnalysis[currentTrack.id] ?? null : null;
   const bpmKeyLabel = currentAnalysis
@@ -431,6 +443,13 @@ export const PlayerBar: React.FC = () => {
                 <img
                   src={artUrl}
                   alt={currentTrack?.title || 'Artwork'}
+                  onError={() => {
+                    if (artFallbackStage === 0 && rawArtUrl && rawArtUrl !== proxiedArtUrl) {
+                      setArtFallbackStage(1);
+                    } else {
+                      setArtFallbackStage(2);
+                    }
+                  }}
                   className="h-full w-full object-cover"
                 />
               ) : (
@@ -903,11 +922,11 @@ export const PlayerBar: React.FC = () => {
                   <div
                     ref={moreMenuRef}
                     style={{
-                      backdropFilter: 'blur(20px) saturate(180%)',
-                      WebkitBackdropFilter: 'blur(20px) saturate(180%)',
+                      backdropFilter: 'blur(24px)',
+                      WebkitBackdropFilter: 'blur(24px)',
                       border: '1px solid rgba(255,255,255,0.08)',
                     }}
-                    className="glass-menu max-h-[min(460px,calc(100vh-120px))] overflow-y-auto aether-scroll rounded-[18px] p-1.5 text-xs text-white"
+                    className="glass-menu max-h-[min(460px,calc(100vh-120px))] overflow-y-auto aether-scroll rounded-[16px] p-1.5 text-xs text-white"
                   >
                     {/* Song options > */}
                     <button
@@ -1125,16 +1144,17 @@ export const PlayerBar: React.FC = () => {
                   <FluidPopover
                     open={Boolean(activeSubmenu)}
                     variant="submenu"
+                    duration={activeSubmenu === 'song' ? 0.32 : 0.22}
                     origin="right center"
                     onMouseEnter={clearSubmenuCloseTimer}
                     onMouseLeave={scheduleSubmenuClose}
                     style={{
                       top: submenuBox ? `${submenuBox.top}px` : `${Math.max(0, submenuAnchorY - 6)}px`,
-                      backdropFilter: 'blur(20px) saturate(180%)',
-                      WebkitBackdropFilter: 'blur(20px) saturate(180%)',
+                      backdropFilter: 'blur(28px) saturate(180%)',
+                      WebkitBackdropFilter: 'blur(28px) saturate(180%)',
                       border: '1px solid rgba(255,255,255,0.08)',
                     }}
-                    className="glass-menu absolute right-[calc(100%+10px)] z-50 w-[232px] max-h-[min(440px,calc(100vh-24px))] overflow-hidden rounded-[18px] p-1.5 text-xs text-white"
+                    className="glass-menu absolute right-[calc(100%+10px)] z-50 w-[232px] max-h-[min(440px,calc(100vh-24px))] overflow-hidden rounded-[16px] p-1.5 text-xs text-white"
                   >
                       <div className="max-h-[min(426px,calc(100vh-38px))] overflow-y-auto aether-scroll">
                         <AnimatePresence mode="wait" initial={false}>
@@ -1144,7 +1164,7 @@ export const PlayerBar: React.FC = () => {
                             initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 4 }}
                             animate={reduceMotion ? { opacity: 1 } : { opacity: 1, x: 0 }}
                             exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -4 }}
-                            transition={{ duration: 0.12, ease: APPLE_EASE }}
+                            transition={{ duration: 0.12, ease: OVERGLOW_EASE }}
                             className="space-y-0.5"
                           >
                           {activeSubmenu === 'song' && (

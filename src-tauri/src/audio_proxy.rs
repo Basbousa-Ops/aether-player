@@ -2572,25 +2572,38 @@ async fn artwork_handler(
         return (StatusCode::BAD_REQUEST, "Invalid artwork URL").into_response();
     }
 
+    const ARTWORK_ACCEPT: &str = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8";
+    const RETRY_DELAYS_MS: [u64; 2] = [150, 350];
+
     let http = state.client().await;
-    let mut resp_res = http
-        .get(&query.url)
-        .header("User-Agent", BROWSER_UA)
-        .send()
-        .await;
-    if resp_res.is_err() {
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        resp_res = http
+    let mut resp_res: Option<Result<reqwest::Response, reqwest::Error>> = None;
+
+    for attempt in 0..=RETRY_DELAYS_MS.len() {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt - 1])).await;
+        }
+        let res = http
             .get(&query.url)
             .header("User-Agent", BROWSER_UA)
+            .header("Accept", ARTWORK_ACCEPT)
             .send()
             .await;
+
+        let should_retry = match &res {
+            Ok(r) => matches!(r.status().as_u16(), 429 | 500 | 502 | 503 | 504),
+            Err(_) => true,
+        };
+
+        resp_res = Some(res);
+        if !should_retry || attempt == RETRY_DELAYS_MS.len() {
+            break;
+        }
     }
 
-    let resp = match resp_res {
+    let resp = match resp_res.expect("at least one artwork fetch attempt") {
         Ok(r) => r,
         Err(e) => {
-            tracing::debug!("[AudioProxy] /artwork fetch error (after retry): {e}");
+            tracing::debug!("[AudioProxy] /artwork fetch error (after retries): {e}");
             return (StatusCode::BAD_GATEWAY, "Artwork fetch failed").into_response();
         }
     };

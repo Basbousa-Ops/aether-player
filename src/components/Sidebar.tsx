@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { getThumbnailUrl } from '../lib/format';
 import { t } from '../lib/i18n';
-import { APPLE_EASE, SPRING_PANEL, SPRING_SNAPPY } from '../lib/motion';
+import { OVERGLOW_EASE, SIDEBAR_TRANSITION, SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore, type ActiveView } from '../store/playerStore';
 import type { LibrarySourceFilter } from '../types/aether';
 import { FluidPopover } from './ui/FluidPopover';
@@ -207,17 +207,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <motion.aside
       initial={false}
       animate={{ width: displayWidth }}
-      transition={isResizing ? { duration: 0 } : SPRING_PANEL}
+      transition={isResizing ? { duration: 0 } : SIDEBAR_TRANSITION}
       className="glass-panel relative flex h-full shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none"
     >
       <AnimatePresence mode="popLayout" initial={false}>
         {isCompact ? (
           <motion.div
             key="sidebar-compact"
-            initial={{ opacity: 0, x: -6 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -6 }}
-            transition={{ duration: 0.18, ease: APPLE_EASE }}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 6 }}
+            transition={{ duration: 0.2, ease: OVERGLOW_EASE }}
             className="flex h-full w-full flex-col items-center py-3"
           >
         <button
@@ -248,7 +248,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <motion.span
                     layoutId="sidebar-nav-pill"
                     transition={SPRING_SNAPPY}
-                    className="absolute inset-0 rounded-xl bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                    className="absolute inset-0 rounded-[12px] bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_0_12px_rgba(255,255,255,0.06)]"
                   />
                 )}
                 <span className="relative z-10">{item.icon}</span>
@@ -269,7 +269,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <motion.span
                 layoutId="sidebar-nav-pill"
                 transition={SPRING_SNAPPY}
-                className="absolute inset-0 rounded-xl bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                className="absolute inset-0 rounded-[12px] bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_0_12px_rgba(255,255,255,0.06)]"
               />
             )}
             <span className="relative z-10">
@@ -321,7 +321,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <motion.span
                 layoutId="sidebar-nav-pill"
                 transition={SPRING_SNAPPY}
-                className="absolute inset-0 rounded-xl bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                className="absolute inset-0 rounded-[12px] bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_0_12px_rgba(255,255,255,0.06)]"
               />
             )}
             <span className="relative z-10">
@@ -333,10 +333,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           <motion.div
             key="sidebar-expanded"
-            initial={{ opacity: 0, x: -6 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -6 }}
-            transition={{ duration: 0.18, ease: APPLE_EASE }}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 6 }}
+            transition={{ duration: 0.2, ease: OVERGLOW_EASE }}
             className="flex h-full w-full min-w-[200px] flex-col"
           >
       {/* Brand Title */}
@@ -369,7 +369,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <motion.span
                   layoutId="sidebar-nav-pill"
                   transition={SPRING_SNAPPY}
-                  className="absolute inset-0 rounded-xl bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+                  className="absolute inset-0 rounded-[12px] bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_0_12px_rgba(255,255,255,0.06)]"
                 />
               )}
               <span
@@ -405,7 +405,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <motion.span
               layoutId="sidebar-nav-pill"
               transition={SPRING_SNAPPY}
-              className="absolute inset-0 rounded-lg bg-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+              className="absolute inset-0 rounded-[12px] bg-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_0_12px_rgba(255,255,255,0.06)]"
             />
           )}
           <Library className="relative z-10 h-4 w-4 text-white/65" />
@@ -867,7 +867,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <motion.span
               layoutId="sidebar-nav-pill"
               transition={SPRING_SNAPPY}
-              className="absolute inset-0 rounded-xl bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+              className="absolute inset-0 rounded-[12px] bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_0_12px_rgba(255,255,255,0.06)]"
             />
           )}
           <Settings className="relative z-10 h-4 w-4 text-white/60" />

@@ -1,6 +1,7 @@
 import React from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
+  OVERGLOW_EASE,
   POPOVER_VARIANTS,
   REDUCED_MOTION_POPOVER_VARIANTS,
   SUBMENU_VARIANTS,
@@ -9,7 +10,8 @@ import { usePlayerStore } from '../../store/playerStore';
 
 export interface FluidPopoverProps {
   open: boolean;
-  variant?: 'default' | 'submenu';
+  variant?: 'default' | 'submenu' | 'iris';
+  duration?: number;
   origin?: string;
   offset?: { x?: number; y?: number };
   className?: string;
@@ -25,6 +27,7 @@ export interface FluidPopoverProps {
 export const FluidPopover: React.FC<FluidPopoverProps> = ({
   open,
   variant = 'default',
+  duration,
   origin,
   offset,
   className = '',
@@ -40,14 +43,32 @@ export const FluidPopover: React.FC<FluidPopoverProps> = ({
   const prefReduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
   const reduceMotion = Boolean(systemReduceMotion || prefReduceMotion);
 
+  const isSubmenuVariant = variant === 'submenu' || variant === 'iris';
   const resolvedOrigin =
-    origin ?? (variant === 'submenu' ? 'right center' : 'bottom right');
+    origin ?? (isSubmenuVariant ? 'right center' : 'bottom right');
 
-  const variants = reduceMotion
+  const resolvedDuration =
+    duration ?? (variant === 'iris' ? 0.32 : undefined);
+
+  const baseVariants = reduceMotion
     ? REDUCED_MOTION_POPOVER_VARIANTS
-    : variant === 'submenu'
+    : isSubmenuVariant
       ? SUBMENU_VARIANTS(resolvedOrigin, offset)
       : POPOVER_VARIANTS(resolvedOrigin, offset);
+
+  const variants =
+    !reduceMotion && resolvedDuration !== undefined
+      ? {
+          ...baseVariants,
+          animate: {
+            ...baseVariants.animate,
+            transition: {
+              duration: resolvedDuration,
+              ease: OVERGLOW_EASE,
+            },
+          },
+        }
+      : baseVariants;
 
   return (
     <AnimatePresence>

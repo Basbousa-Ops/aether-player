@@ -3,7 +3,7 @@ import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AlertCircle, CheckCircle2, FileCode2, Info, X } from 'lucide-react';
-import { APPLE_EASE, SPRING_PANEL } from './lib/motion';
+import { APPLE_EASE, RIGHT_PANEL_TRANSITION, SIDEBAR_TRANSITION } from './lib/motion';
 import { api, isTauriEnv } from './lib/tauri';
 import { applyDocumentLanguage } from './lib/i18n';
 import { audioEngine } from './lib/audioEngine';
@@ -253,7 +253,7 @@ const MainDesktopApp: React.FC = () => {
               initial={{ width: 0, opacity: 0 }}
               animate={{ width: effectiveSidebarWidth, opacity: 1 }}
               exit={{ width: 0, opacity: 0 }}
-              transition={isResizingSidebar ? { duration: 0 } : SPRING_PANEL}
+              transition={isResizingSidebar ? { duration: 0 } : SIDEBAR_TRANSITION}
               className="relative flex min-h-0 shrink-0 overflow-hidden"
             >
               <div className="flex h-full min-h-0 w-full overflow-hidden rounded-[var(--radius,26px)]">
@@ -300,30 +300,30 @@ const MainDesktopApp: React.FC = () => {
             <AnimatePresence mode="wait" initial={false}>
               <motion.main
                 key={activeView}
-                initial={{ opacity: 0, y: 16 }}
+                initial={activeView === 'home' ? { opacity: 0 } : { opacity: 0, y: 14 }}
                 animate={{
                   opacity: 1,
                   y: 0,
-                  transition: { duration: 0.24, ease: APPLE_EASE },
+                  transition: { duration: activeView === 'home' ? 0.16 : 0.24, ease: APPLE_EASE },
                 }}
                 exit={{
                   opacity: 0,
-                  y: -12,
-                  transition: { duration: 0.18, ease: APPLE_EASE },
+                  y: -10,
+                  transition: { duration: 0.15, ease: APPLE_EASE },
                 }}
                 className="flex-1 min-w-0 overflow-hidden"
               >
                 {renderView()}
               </motion.main>
             </AnimatePresence>
-            <AnimatePresence initial={false} mode="popLayout">
+            <AnimatePresence initial={false}>
               {rightOpen && (
                 <motion.div
                   key="right-panel-shell"
-                  initial={{ x: '100%', opacity: 0 }}
-                  animate={{ x: 0, opacity: 1 }}
-                  exit={{ x: '100%', opacity: 0 }}
-                  transition={SPRING_PANEL}
+                  initial={{ width: 0, opacity: 0, x: 24 }}
+                  animate={{ width: 'auto', opacity: 1, x: 0 }}
+                  exit={{ width: 0, opacity: 0, x: 24 }}
+                  transition={RIGHT_PANEL_TRANSITION}
                   className="flex h-full min-h-0 shrink-0 overflow-hidden"
                 >
                   <RightPanel open />
@@ -413,7 +413,7 @@ export function App() {
     new URLSearchParams(window.location.search).get('window') === 'miniplayer';
 
   return (
-    <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'}>
+    <MotionConfig reducedMotion={reduceMotion ? 'always' : 'never'}>
       {isMiniplayer ? <MiniplayerApp /> : <MainDesktopApp />}
     </MotionConfig>
   );

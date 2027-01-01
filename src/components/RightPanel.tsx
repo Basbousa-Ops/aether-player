@@ -329,7 +329,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   return (
     <aside
-      className="glass-panel flex w-[280px] xl:w-[320px] min-w-0 shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none"
+      className="glass-panel flex w-[280px] xl:w-[320px] min-w-[280px] xl:min-w-[320px] shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none"
       style={{ contain: 'layout style paint' }}
     >
       {/* Header Tabs: Queue | Lyrics | Details + Close */}

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Check, ChevronDown } from 'lucide-react';
 import {
-  APPLE_EASE,
+  OVERGLOW_EASE,
   REDUCED_MOTION_POPOVER_VARIANTS,
   SELECT_CHEVRON_TRANSITION,
   SELECT_MENU_VARIANTS,
@@ -338,7 +338,7 @@ export function FluidSelect<T extends string = string>({
                   transformOrigin: coords.placement === 'bottom' ? 'top center' : 'bottom center',
                   zIndex: 9999,
                 }}
-                className={`bg-[#141320]/90 backdrop-blur-[24px] border border-white/[0.12] shadow-2xl rounded-xl p-1.5 max-h-[260px] overflow-y-auto aether-scroll ${menuClassName}`}
+                className={`bg-[#141320]/90 backdrop-blur-[20px] border border-white/[0.12] shadow-2xl rounded-[14px] p-1.5 max-h-[260px] overflow-y-auto aether-scroll ${menuClassName}`}
               >
                 {options.map((opt, idx) => {
                   const prevGroup = idx > 0 ? options[idx - 1]?.group : undefined;
@@ -370,7 +370,7 @@ export function FluidSelect<T extends string = string>({
                         transition={
                           reduceMotion
                             ? { duration: 0 }
-                            : { duration: 0.12, delay: Math.min(idx * 0.015, 0.12), ease: APPLE_EASE }
+                            : { duration: 0.12, delay: Math.min(idx * 0.015, 0.12), ease: OVERGLOW_EASE }
                         }
                         onMouseEnter={() => {
                           if (!opt.disabled) setHighlightedIndex(idx);

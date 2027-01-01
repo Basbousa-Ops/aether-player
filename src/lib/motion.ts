@@ -1,4 +1,5 @@
 export const APPLE_EASE = [0.32, 0.72, 0, 1] as const;
+export const OVERGLOW_EASE = [0.22, 1, 0.36, 1] as const;
 
 export const SPRING_SNAPPY = {
   type: 'spring',
@@ -20,6 +21,16 @@ export const SPRING_PANEL = {
   bounce: 0,
 } as const;
 
+export const RIGHT_PANEL_TRANSITION = {
+  duration: 0.52,
+  ease: OVERGLOW_EASE,
+} as const;
+
+export const SIDEBAR_TRANSITION = {
+  duration: 0.38,
+  ease: OVERGLOW_EASE,
+} as const;
+
 export const SPRING_SCRUB_CLICK = {
   type: 'spring',
   stiffness: 520,
@@ -28,28 +39,28 @@ export const SPRING_SCRUB_CLICK = {
 } as const;
 
 export const POPOVER_TRANSITION = {
-  duration: 0.2,
-  ease: APPLE_EASE,
+  duration: 0.18,
+  ease: OVERGLOW_EASE,
 } as const;
 
 export const POPOVER_EXIT_TRANSITION = {
-  duration: 0.15,
-  ease: APPLE_EASE,
+  duration: 0.14,
+  ease: OVERGLOW_EASE,
 } as const;
 
 export const SUBMENU_TRANSITION = {
-  duration: 0.18,
-  ease: APPLE_EASE,
+  duration: 0.22,
+  ease: OVERGLOW_EASE,
 } as const;
 
 export const SUBMENU_EXIT_TRANSITION = {
-  duration: 0.12,
-  ease: APPLE_EASE,
+  duration: 0.15,
+  ease: OVERGLOW_EASE,
 } as const;
 
 export const SELECT_MENU_TRANSITION = {
-  duration: 0.16,
-  ease: APPLE_EASE,
+  duration: 0.18,
+  ease: OVERGLOW_EASE,
 } as const;
 
 export const SELECT_CHEVRON_TRANSITION = {
@@ -64,21 +75,19 @@ export function POPOVER_VARIANTS(
   const x = offset?.x ?? 0;
   const y = offset?.y ?? 8;
   return {
-    initial: { opacity: 0, scale: 0.96, x, y, filter: 'blur(4px)' },
+    initial: { opacity: 0, scale: 0.92, x, y },
     animate: {
       opacity: 1,
       scale: 1,
       x: 0,
       y: 0,
-      filter: 'blur(0px)',
       transition: POPOVER_TRANSITION,
     },
     exit: {
       opacity: 0,
-      scale: 0.96,
+      scale: 0.92,
       x,
       y,
-      filter: 'blur(4px)',
       transition: POPOVER_EXIT_TRANSITION,
     },
   } as const;
@@ -87,18 +96,22 @@ export function POPOVER_VARIANTS(
 export function SUBMENU_VARIANTS(
   origin = 'right center',
   offset?: { x?: number; y?: number },
+  duration?: number,
 ) {
   const opensRight = origin.includes('left');
   const x = offset?.x ?? (opensRight ? -10 : 10);
   const y = offset?.y ?? 0;
   const clipOrigin = opensRight ? '0% 50%' : '100% 50%';
+  const enterTransition =
+    duration !== undefined
+      ? { duration, ease: OVERGLOW_EASE }
+      : SUBMENU_TRANSITION;
   return {
     initial: {
       opacity: 0,
-      scale: 0.97,
+      scale: 0.94,
       x,
       y,
-      filter: 'blur(4px)',
       clipPath: `circle(0% at ${clipOrigin})`,
     },
     animate: {
@@ -106,16 +119,14 @@ export function SUBMENU_VARIANTS(
       scale: 1,
       x: 0,
       y: 0,
-      filter: 'blur(0px)',
       clipPath: `circle(150% at ${clipOrigin})`,
-      transition: SUBMENU_TRANSITION,
+      transition: enterTransition,
     },
     exit: {
       opacity: 0,
-      scale: 0.97,
+      scale: 0.94,
       x,
       y,
-      filter: 'blur(4px)',
       clipPath: `circle(0% at ${clipOrigin})`,
       transition: SUBMENU_EXIT_TRANSITION,
     },
@@ -129,9 +140,9 @@ export const REDUCED_MOTION_POPOVER_VARIANTS = {
 } as const;
 
 export function SELECT_MENU_VARIANTS(placement: 'bottom' | 'top' = 'bottom') {
-  const y = placement === 'bottom' ? -6 : 6;
+  const y = placement === 'bottom' ? -4 : 4;
   return {
-    initial: { opacity: 0, scaleY: 0.85, y },
+    initial: { opacity: 0, scaleY: 0.94, y },
     animate: {
       opacity: 1,
       scaleY: 1,
@@ -140,9 +151,9 @@ export function SELECT_MENU_VARIANTS(placement: 'bottom' | 'top' = 'bottom') {
     },
     exit: {
       opacity: 0,
-      scaleY: 0.85,
+      scaleY: 0.94,
       y,
-      transition: { duration: 0.12, ease: APPLE_EASE },
+      transition: { duration: 0.14, ease: OVERGLOW_EASE },
     },
   } as const;
 }
@@ -151,34 +162,36 @@ export const HOME_STAGGER_CONTAINER = {
   hidden: {},
   visible: {
     transition: {
-      staggerChildren: 0.04,
+      staggerChildren: 0.035,
+      delayChildren: 0.02,
     },
   },
 } as const;
 
 export const HOME_HERO_VARIANTS = {
-  hidden: { opacity: 0, y: -12 },
+  hidden: { opacity: 0, y: 10 },
   visible: {
     opacity: 1,
     y: 0,
-    transition: { duration: 0.26, ease: APPLE_EASE },
+    transition: { duration: 0.28, ease: OVERGLOW_EASE },
   },
 } as const;
 
 export const HOME_STATS_VARIANTS = {
-  hidden: { opacity: 0 },
+  hidden: { opacity: 0, y: 10 },
   visible: {
     opacity: 1,
-    transition: { duration: 0.2, delay: 0.04, ease: APPLE_EASE },
+    y: 0,
+    transition: { duration: 0.28, ease: OVERGLOW_EASE },
   },
 } as const;
 
 export const HOME_SECTION_VARIANTS = {
-  hidden: { opacity: 0, y: 16 },
+  hidden: { opacity: 0, y: 10 },
   visible: {
     opacity: 1,
     y: 0,
-    transition: { duration: 0.28, ease: APPLE_EASE },
+    transition: { duration: 0.28, ease: OVERGLOW_EASE },
   },
 } as const;
 
