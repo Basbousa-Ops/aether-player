@@ -1,4 +1,5 @@
 import type { ArtworkQuality, Track } from '../types/aether';
+import { api, isTauriEnv } from './tauri';
 
 const MONTHS_SHORT = [
   'Jan',
@@ -338,6 +339,22 @@ export async function extractColorsFromImage(
   if (!artworkUrl) return DEFAULT_COLORS;
   const cached = colorCache.get(artworkUrl);
   if (cached) return cached;
+
+  if (isTauriEnv()) {
+    try {
+      const palette = await api.extractArtPalette(artworkUrl);
+      if (palette && palette.length > 0) {
+        const result = {
+          accent: palette[0],
+          secondary: palette[1] || palette[0],
+        };
+        setColorCache(artworkUrl, result);
+        return result;
+      }
+    } catch {
+      // fallback to canvas extractor
+    }
+  }
 
   const targetUrl = getProxiedArtworkUrl(artworkUrl, proxyPort);
 

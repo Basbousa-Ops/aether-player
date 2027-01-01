@@ -24,6 +24,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
   const storePositionMs = usePlayerStore((s) => s.positionMs);
   const durationMs = usePlayerStore((s) => s.durationMs);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const trackBeatMap = usePlayerStore((s) => s.trackBeatMap);
   const loopy = usePlayerStore((s) => s.loopy);
   const seekTo = usePlayerStore((s) => s.seekTo);
   const updateLoopy = usePlayerStore((s) => s.updateLoopy);
@@ -49,6 +50,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const trackShellRef = useRef<HTMLDivElement | null>(null);
   const fillRef = useRef<HTMLDivElement | null>(null);
+  const wavePlayedRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragTarget>(null);
   dragRef.current = dragTarget;
@@ -65,6 +67,9 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
     currentFracRef.current = f;
     if (fillRef.current) {
       fillRef.current.style.transform = `scaleX(${f})`;
+    }
+    if (wavePlayedRef.current) {
+      wavePlayedRef.current.style.clipPath = `inset(0 ${((1 - f) * 100).toFixed(3)}% 0 0)`;
     }
     if (thumbRef.current && trackRef.current) {
       const x = f * trackRef.current.clientWidth;
@@ -322,6 +327,10 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
       : null;
   const hasLoopBand = aPct !== null && bPct !== null && bPct > aPct;
   const skipZones = loopy?.skip_zones ?? [];
+  const waveform =
+    trackBeatMap && trackBeatMap.track_id === currentTrack?.id && (trackBeatMap.waveform?.length ?? 0) > 0
+      ? trackBeatMap.waveform!
+      : null;
 
   return (
     <div className={`w-full select-none ${className}`}>
@@ -358,66 +367,143 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
             className="relative flex w-full items-center"
             style={{ willChange: 'transform' }}
           >
-            {/* Base Glass Track: 8px inner track scaled via GPU scaleY(0.5 -> 1) for 4px -> 8px expansion */}
-            <div
-              className="relative h-2 w-full overflow-hidden rounded-full bg-white/[0.14]"
-              style={{
-                transform: isHovered || dragTarget === 'seek' ? 'scaleY(1)' : 'scaleY(0.5)',
-                transformOrigin: 'center center',
-                transition: 'transform 180ms cubic-bezier(0.32, 0.72, 0, 1)',
-                willChange: 'transform',
-              }}
-            >
-              {/* Skip Zone Stripes */}
-              {durationSec > 0 &&
-                skipZones.map((zone) => {
-                  const left = Math.max(0, (zone.start_sec / durationSec) * 100);
-                  const width = Math.max(
-                    0.6,
-                    ((zone.end_sec - zone.start_sec) / durationSec) * 100
-                  );
-                  return (
-                    <div
-                      key={zone.id}
-                      title={`Skip Zone${zone.label ? ` (${zone.label})` : ''}: ${formatSec(zone.start_sec)} – ${formatSec(zone.end_sec)}`}
-                      className="skip-zone-stripes pointer-events-none absolute inset-y-0 z-10 rounded-sm border border-rose-400/60"
-                      style={{ left: `${left}%`, width: `${width}%` }}
-                    />
-                  );
-                })}
+            {waveform ? (
+              /* Dual-layer subtle waveform progress bar (0 React re-renders per tick) */
+              <div className="relative h-5 w-full overflow-hidden">
+                {/* Skip Zone Stripes */}
+                {durationSec > 0 &&
+                  skipZones.map((zone) => {
+                    const left = Math.max(0, (zone.start_sec / durationSec) * 100);
+                    const width = Math.max(
+                      0.6,
+                      ((zone.end_sec - zone.start_sec) / durationSec) * 100
+                    );
+                    return (
+                      <div
+                        key={zone.id}
+                        title={`Skip Zone${zone.label ? ` (${zone.label})` : ''}: ${formatSec(zone.start_sec)} – ${formatSec(zone.end_sec)}`}
+                        className="skip-zone-stripes pointer-events-none absolute inset-y-0.5 z-10 rounded-sm border border-rose-400/60"
+                        style={{ left: `${left}%`, width: `${width}%` }}
+                      />
+                    );
+                  })}
 
-              {/* Loopy A-B Region Highlight */}
-              {hasLoopBand && (
+                {/* Loopy A-B Region Highlight */}
+                {hasLoopBand && (
+                  <div
+                    className={`pointer-events-none absolute inset-y-0.5 z-10 rounded-sm transition-opacity ${
+                      loopy?.loop_enabled ? 'opacity-90' : 'opacity-40'
+                    }`}
+                    style={{
+                      left: `${aPct}%`,
+                      width: `${bPct - aPct}%`,
+                      background:
+                        'linear-gradient(90deg, rgba(168,85,247,0.38), rgba(56,189,248,0.38))',
+                    }}
+                  />
+                )}
+
+                {/* Unplayed waveform layer */}
+                <div className="pointer-events-none absolute inset-0 flex items-center gap-[1px]">
+                  {waveform.map((val, i) => {
+                    const hPct = Math.max(14, Math.round((val / 255) * 100));
+                    return (
+                      <span
+                        key={i}
+                        className="flex-1 rounded-full bg-white/[0.18]"
+                        style={{ height: `${hPct}%` }}
+                      />
+                    );
+                  })}
+                </div>
+
+                {/* Played waveform layer clipped via clipPath in applyFracToDom */}
                 <div
-                  className={`pointer-events-none absolute inset-y-0 z-10 rounded-full transition-opacity ${
-                    loopy?.loop_enabled ? 'opacity-100' : 'opacity-45'
-                  }`}
+                  ref={wavePlayedRef}
+                  className="pointer-events-none absolute inset-0 z-20 flex items-center gap-[1px]"
                   style={{
-                    left: `${aPct}%`,
-                    width: `${bPct - aPct}%`,
+                    clipPath: `inset(0 ${((1 - currentFracRef.current) * 100).toFixed(3)}% 0 0)`,
+                    willChange: 'clip-path',
+                  }}
+                >
+                  {waveform.map((val, i) => {
+                    const hPct = Math.max(14, Math.round((val / 255) * 100));
+                    return (
+                      <span
+                        key={i}
+                        className="flex-1 rounded-full"
+                        style={{
+                          height: `${hPct}%`,
+                          background:
+                            'linear-gradient(180deg, var(--aether-accent), var(--aether-secondary))',
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              /* Base Glass Track: 8px inner track scaled via GPU scaleY(0.5 -> 1) for 4px -> 8px expansion */
+              <div
+                className="relative h-2 w-full overflow-hidden rounded-full bg-white/[0.14]"
+                style={{
+                  transform: isHovered || dragTarget === 'seek' ? 'scaleY(1)' : 'scaleY(0.5)',
+                  transformOrigin: 'center center',
+                  transition: 'transform 180ms cubic-bezier(0.32, 0.72, 0, 1)',
+                  willChange: 'transform',
+                }}
+              >
+                {/* Skip Zone Stripes */}
+                {durationSec > 0 &&
+                  skipZones.map((zone) => {
+                    const left = Math.max(0, (zone.start_sec / durationSec) * 100);
+                    const width = Math.max(
+                      0.6,
+                      ((zone.end_sec - zone.start_sec) / durationSec) * 100
+                    );
+                    return (
+                      <div
+                        key={zone.id}
+                        title={`Skip Zone${zone.label ? ` (${zone.label})` : ''}: ${formatSec(zone.start_sec)} – ${formatSec(zone.end_sec)}`}
+                        className="skip-zone-stripes pointer-events-none absolute inset-y-0 z-10 rounded-sm border border-rose-400/60"
+                        style={{ left: `${left}%`, width: `${width}%` }}
+                      />
+                    );
+                  })}
+
+                {/* Loopy A-B Region Highlight */}
+                {hasLoopBand && (
+                  <div
+                    className={`pointer-events-none absolute inset-y-0 z-10 rounded-full transition-opacity ${
+                      loopy?.loop_enabled ? 'opacity-100' : 'opacity-45'
+                    }`}
+                    style={{
+                      left: `${aPct}%`,
+                      width: `${bPct - aPct}%`,
+                      background:
+                        'linear-gradient(90deg, rgba(168,85,247,0.72), rgba(56,189,248,0.72))',
+                      boxShadow: loopy?.loop_enabled
+                        ? '0 0 12px rgba(139, 92, 246, 0.7)'
+                        : 'none',
+                    }}
+                  />
+                )}
+
+                {/* Playback Fill (zero-lag GPU scaleX owned exclusively by applyFracToDom) */}
+                <div
+                  ref={fillRef}
+                  className="pointer-events-none absolute inset-y-0 left-0 right-0 z-20 rounded-full"
+                  style={{
+                    transformOrigin: 'left center',
+                    willChange: 'transform',
                     background:
-                      'linear-gradient(90deg, rgba(168,85,247,0.72), rgba(56,189,248,0.72))',
-                    boxShadow: loopy?.loop_enabled
-                      ? '0 0 12px rgba(139, 92, 246, 0.7)'
-                      : 'none',
+                      'linear-gradient(90deg, var(--aether-accent), var(--aether-secondary))',
+                    boxShadow:
+                      '0 0 10px color-mix(in srgb, var(--aether-accent) 65%, transparent)',
                   }}
                 />
-              )}
-
-              {/* Playback Fill (zero-lag GPU scaleX owned exclusively by applyFracToDom) */}
-              <div
-                ref={fillRef}
-                className="pointer-events-none absolute inset-y-0 left-0 right-0 z-20 rounded-full"
-                style={{
-                  transformOrigin: 'left center',
-                  willChange: 'transform',
-                  background:
-                    'linear-gradient(90deg, var(--aether-accent), var(--aether-secondary))',
-                  boxShadow:
-                    '0 0 10px color-mix(in srgb, var(--aether-accent) 65%, transparent)',
-                }}
-              />
-            </div>
+              </div>
+            )}
 
             {/* Draggable Playhead Thumb (zero-lag GPU translate3d) */}
             <div

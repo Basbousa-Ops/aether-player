@@ -1,4 +1,5 @@
 pub mod audio_proxy;
+pub mod beat_analyzer;
 pub mod db;
 pub mod discord_rpc;
 pub mod lyrics;
@@ -22,6 +23,7 @@ use tokio::sync::RwLock;
 use once_cell::sync::Lazy;
 
 use crate::audio_proxy::{AudioCacheInfo, ProxyState};
+use crate::beat_analyzer::TrackBeatMap;
 use crate::db::{AudioMatchRecord, BlockedArtist, CustomEqPreset, Database};
 
 static SYNC_ALL_INFLIGHT: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
@@ -351,6 +353,34 @@ async fn ytm_get_artist(
 }
 
 // ─── Audio Streaming & Matching Commands ──────────────────────────────────────
+
+#[tauri::command]
+async fn get_track_beat_map(
+    app_state: State<'_, AppState>,
+    track_id: String,
+    audio_url: Option<String>,
+    local_path: Option<String>,
+) -> Result<Option<TrackBeatMap>, String> {
+    let http = app_state.http_client().await;
+    beat_analyzer::get_or_analyze_beat_map(
+        &app_state.db,
+        &app_state.proxy_state,
+        &http,
+        &track_id,
+        audio_url.as_deref(),
+        local_path.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn extract_art_palette(
+    app_state: State<'_, AppState>,
+    image_url: String,
+) -> Result<Vec<String>, String> {
+    let http = app_state.http_client().await;
+    beat_analyzer::extract_art_palette(&app_state.db, &http, &image_url).await
+}
 
 #[tauri::command]
 async fn resolve_stream(
@@ -1740,6 +1770,8 @@ pub fn run() {
             ytm_search_all,
             ytm_preview_entity,
             ytm_get_artist,
+            get_track_beat_map,
+            extract_art_palette,
             resolve_stream,
             prefetch_stream,
             search_audio_matches,

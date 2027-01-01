@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { api, isTauriEnv } from '../lib/tauri';
+import { api, isTauriEnv, type TrackBeatMap } from '../lib/tauri';
 import { applyDocumentLanguage } from '../lib/i18n';
 import { audioEngine, EQ_PRESETS, type NormalizationMode } from '../lib/audioEngine';
 import {
@@ -185,6 +185,7 @@ interface PlayerStoreState {
   keyboardSettings: KeyboardSettings;
   isCapturingShortcut: boolean;
   lastStreamResolution: StreamResolution | null;
+  trackBeatMap: TrackBeatMap | null;
   blockedArtists: BlockedArtist[];
   localFolders: string[];
   localTracks: Track[];
@@ -389,6 +390,7 @@ interface PlayerStoreState {
 }
 
 let playRequestId = 0;
+let beatMapRequestId = 0;
 let homeRequestId = 0;
 let inFlightHomePromise: Promise<void> | null = null;
 const inFlightPreviewPromises = new Map<string, Promise<Playlist | null>>();
@@ -904,6 +906,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   keyboardSettings: loadInitialKeyboardSettings(),
   isCapturingShortcut: false,
   lastStreamResolution: null,
+  trackBeatMap: null,
   blockedArtists: [],
   localFolders: [],
   localTracks: [],
@@ -2302,6 +2305,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     audioEngine.setLoopyConfig(null);
+    audioEngine.setTrackReplayGainDb(null);
+    audioEngine.setTrimCues(0, 0);
+    beatMapRequestId += 1;
 
     set({
       currentTrack: track,
@@ -2319,6 +2325,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       translationLoading: false,
       lyricsTranslation: null,
       loopy: null,
+      trackBeatMap: null,
     });
 
     broadcastState(get(), true);
@@ -2431,6 +2438,31 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
               }
             : st.currentTrack,
       }));
+
+      const bmReqId = ++beatMapRequestId;
+      const localPath = track.id.startsWith('local:') ? track.id.slice('local:'.length) : null;
+      void api
+        .getTrackBeatMap(track.id, resolution.proxy_url, localPath)
+        .then((map) => {
+          if (bmReqId !== beatMapRequestId || get().currentTrack?.id !== track.id) return;
+          set({ trackBeatMap: map });
+          if (map) {
+            audioEngine.setTrackReplayGainDb(
+              typeof map.gain_db === 'number' ? map.gain_db : null
+            );
+            audioEngine.setTrimCues(map.intro_end_ms ?? 0, map.outro_start_ms ?? 0);
+            if ((map.bpm && map.bpm > 0) || map.key_name || map.camelot) {
+              get().setTrackAnalysis({
+                trackId: track.id,
+                bpm: map.bpm && map.bpm > 0 ? Math.round(map.bpm) : null,
+                camelotKey: map.camelot || null,
+                musicalKey: map.key_name || null,
+                analyzedAt: Date.now(),
+              });
+            }
+          }
+        })
+        .catch(() => {});
 
       await audioEngine.loadUrl(resolution.proxy_url, true);
       if (reqId !== playRequestId) return;
@@ -2988,10 +3020,36 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     if (current && current.id === track.id && isTauriEnv()) {
       const resumeSec = audioEngine.getCurrentTimeMs() / 1000;
       const wasPlaying = get().isPlaying;
-      set({ isLoadingStream: true, streamError: null });
+      audioEngine.setTrackReplayGainDb(null);
+      audioEngine.setTrimCues(0, 0);
+      beatMapRequestId += 1;
+      set({ isLoadingStream: true, streamError: null, trackBeatMap: null });
       try {
         const res = await api.resolveStream({ ...current, ytm_video_id: videoId });
         if (get().currentTrack?.id !== track.id) return;
+        const bmReqId = ++beatMapRequestId;
+        void api
+          .getTrackBeatMap(track.id, res.proxy_url, null)
+          .then((map) => {
+            if (bmReqId !== beatMapRequestId || get().currentTrack?.id !== track.id) return;
+            set({ trackBeatMap: map });
+            if (map) {
+              audioEngine.setTrackReplayGainDb(
+                typeof map.gain_db === 'number' ? map.gain_db : null
+              );
+              audioEngine.setTrimCues(map.intro_end_ms ?? 0, map.outro_start_ms ?? 0);
+              if ((map.bpm && map.bpm > 0) || map.key_name || map.camelot) {
+                get().setTrackAnalysis({
+                  trackId: track.id,
+                  bpm: map.bpm && map.bpm > 0 ? Math.round(map.bpm) : null,
+                  camelotKey: map.camelot || null,
+                  musicalKey: map.key_name || null,
+                  analyzedAt: Date.now(),
+                });
+              }
+            }
+          })
+          .catch(() => {});
         await audioEngine.loadUrl(res.proxy_url, wasPlaying, resumeSec);
         set({
           isLoadingStream: false,

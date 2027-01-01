@@ -233,6 +233,7 @@ export const HomeView: React.FC = () => {
   const favorites = usePlayerStore((s) => s.favorites);
   const playlists = usePlayerStore((s) => s.playlists);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const trackBeatMap = usePlayerStore((s) => s.trackBeatMap);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const activeView = usePlayerStore((s) => s.activeView);
   const heroSceneId = usePlayerStore((s) => s.glassPrefs.heroSceneId ?? 'waves');
@@ -281,12 +282,19 @@ export const HomeView: React.FC = () => {
   heroCircleStyleRef.current = heroCircleStyle;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const trackBeatMapRef = useRef(trackBeatMap);
+  trackBeatMapRef.current = trackBeatMap;
+  const currentTrackIdRef = useRef<string | null>(currentTrack?.id ?? null);
+  currentTrackIdRef.current = currentTrack?.id ?? null;
 
   const vizStateRef = useRef({
     activityFactor: 0,
     beatPulse: 0,
     smoothBass: 0,
     prevBass: 0,
+    avgBass: 0.15,
+    peakBass: 0.22,
+    peakSpec: 0.22,
     rotPhase: 0,
     rippleCooldown: 0,
     ripples: [] as { radius: number; alpha: number; width: number; useSecondary: boolean }[],
@@ -356,7 +364,7 @@ export const HomeView: React.FC = () => {
       const measuredCircle = el && el.offsetWidth > 0 ? el.offsetWidth / 2 : 72;
       const bannerHeight = bannerEl && bannerEl.clientHeight > 0 ? bannerEl.clientHeight : 224;
       circleRadius = measuredCircle;
-      maxOuterRadius = Math.max(circleRadius + 14, Math.floor(bannerHeight / 2 - 8));
+      maxOuterRadius = Math.max(circleRadius + 20, Math.floor(bannerHeight / 2 - 14));
       canvasSize = Math.max(Math.ceil(circleRadius * 2 + 28), Math.floor(maxOuterRadius * 2));
       canvas.style.width = `${canvasSize}px`;
       canvas.style.height = `${canvasSize}px`;
@@ -454,18 +462,82 @@ export const HomeView: React.FC = () => {
       let targetBass = 0;
       let bassDelta = 0;
       if (playing) {
-        const bass = audioEngine.getBassEnergy();
         rawSpec = audioEngine.getSpectrum(halfCount);
-        const lowBinsAvg =
-          ((rawSpec[0] ?? 0) + (rawSpec[1] ?? 0) + (rawSpec[2] ?? 0) + (rawSpec[3] ?? 0)) * 0.25;
-        targetBass = Math.min(1, bass * 0.62 + lowBinsAvg * 0.48);
-        bassDelta = targetBass - state.prevBass;
-        const kickDelta = Math.max(0, bassDelta);
-        const kickTarget = Math.min(1, targetBass * 0.85 + kickDelta * 2.4);
-        const pulseAlpha = kickTarget > state.beatPulse ? 1 - Math.exp(-dt * 22) : 1 - Math.exp(-dt * 8);
-        state.beatPulse += (kickTarget - state.beatPulse) * pulseAlpha;
-        state.smoothBass += (targetBass - state.smoothBass) * (1 - Math.exp(-dt * 14));
-        state.prevBass = targetBass;
+        const bm = trackBeatMapRef.current;
+        const useBeatMap = Boolean(
+          bm && bm.track_id === currentTrackIdRef.current && bm.envelope.length > 0
+        );
+
+        if (useBeatMap && bm) {
+          const timeMs = audioEngine.getCurrentTimeMs();
+          const step = Math.max(1, bm.step_ms || 20);
+          const fIdx = timeMs / step;
+          const i0 = Math.max(0, Math.min(bm.envelope.length - 1, Math.floor(fIdx)));
+          const i1 = Math.min(bm.envelope.length - 1, i0 + 1);
+          const frac = Math.max(0, Math.min(1, fIdx - i0));
+          const envVal =
+            ((bm.envelope[i0] ?? 0) * (1 - frac) + (bm.envelope[i1] ?? 0) * frac) / 255;
+          targetBass = envVal;
+          state.smoothBass += (envVal - state.smoothBass) * (1 - Math.exp(-dt * 28));
+
+          // O(log N) binary search for largest index where beats_ms[idx] <= timeMs
+          const beats = bm.beats_ms;
+          let lo = 0;
+          let hi = beats.length - 1;
+          let idx = -1;
+          while (lo <= hi) {
+            const mid = (lo + hi) >>> 1;
+            if (beats[mid] <= timeMs) {
+              idx = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          if (idx >= 0) {
+            const ageMs = timeMs - beats[idx];
+            if (ageMs >= 0 && ageMs <= 140) {
+              const strength = (bm.beat_strengths[idx] ?? 220) / 255;
+              const pulse = Math.exp(-ageMs / 55) * strength;
+              state.beatPulse = Math.max(pulse, envVal * 0.45);
+            } else {
+              state.beatPulse += (envVal * 0.35 - state.beatPulse) * (1 - Math.exp(-dt * 18));
+            }
+          } else {
+            state.beatPulse += (envVal * 0.35 - state.beatPulse) * (1 - Math.exp(-dt * 18));
+          }
+          bassDelta = targetBass - state.prevBass;
+          state.prevBass = targetBass;
+        } else {
+          const bass = audioEngine.getBassEnergy();
+          const lowBinsAvg =
+            ((rawSpec[0] ?? 0) + (rawSpec[1] ?? 0) + (rawSpec[2] ?? 0) + (rawSpec[3] ?? 0)) * 0.25;
+          const rawBass = bass * 0.65 + lowBinsAvg * 0.55;
+
+          // Fast-beat dynamic range tracker (never gets accustomed to steady/fast beats)
+          if (rawBass > state.peakBass) {
+            state.peakBass += (rawBass - state.peakBass) * (1 - Math.exp(-dt * 18));
+          } else {
+            state.peakBass = Math.max(0.08, state.peakBass * Math.exp(-dt * 1.1));
+          }
+          // Track the floor/trough between beats slowly so repeating kicks always swing full 0..1
+          if (rawBass < state.avgBass) {
+            state.avgBass += (rawBass - state.avgBass) * (1 - Math.exp(-dt * 6.0));
+          } else {
+            state.avgBass += (rawBass - state.avgBass) * (1 - Math.exp(-dt * 0.45));
+          }
+          const dynRange = Math.max(0.06, state.peakBass - state.avgBass * 0.85);
+          targetBass = Math.min(1, Math.max(0, (rawBass - state.avgBass * 0.72) / dynRange));
+
+          bassDelta = targetBass - state.prevBass;
+          const kickDelta = Math.max(0, bassDelta);
+          // Ultra-snappy transient + swing pulse compatible with rapid 140-180+ BPM beats
+          const kickTarget = Math.min(1, Math.pow(targetBass, 0.75) * 0.95 + kickDelta * 5.5);
+          const pulseAlpha = kickTarget > state.beatPulse ? 1 - Math.exp(-dt * 65) : 1 - Math.exp(-dt * 18);
+          state.beatPulse += (kickTarget - state.beatPulse) * pulseAlpha;
+          state.smoothBass += (targetBass - state.smoothBass) * (1 - Math.exp(-dt * 28));
+          state.prevBass = targetBass;
+        }
       } else {
         state.beatPulse += (0 - state.beatPulse) * (1 - Math.exp(-dt * 8));
         state.smoothBass += (0 - state.smoothBass) * (1 - Math.exp(-dt * 6));
@@ -474,13 +546,21 @@ export const HomeView: React.FC = () => {
 
       const smoothBass = state.smoothBass;
       const beatPulse = state.beatPulse;
-      state.rotPhase += dt * (0.22 + smoothBass * 0.55) * Math.max(0.15, act);
+      state.rotPhase += dt * (0.65 + smoothBass * 1.65) * Math.max(0.15, act);
       const rotPhase = state.rotPhase;
 
-      // Beat-reactive bass scale pulse on album circle in all styles (including 'none')
+      // Crisp, rapid, high-visibility beat thump on album circle (snaps up & down on every fast beat)
       if (circleRef.current) {
-        const scale = 1 + beatPulse * 0.065 * act;
+        const scale = 1 + beatPulse * 0.17 * act;
         circleRef.current.style.transform = `scale(${scale.toFixed(4)})`;
+        const glowAlpha = (0.18 + beatPulse * 0.82 * act).toFixed(3);
+        const glowSpread = Math.round(6 + beatPulse * 28 * act);
+        circleRef.current.style.boxShadow = `0 0 ${glowSpread}px rgba(${colors.accent[0]}, ${colors.accent[1]}, ${colors.accent[2]}, ${glowAlpha}), 0 14px 30px -10px rgba(0,0,0,0.65)`;
+      }
+      if (heroHaloRef.current) {
+        const haloScale = 1 + beatPulse * 0.34 * act;
+        heroHaloRef.current.style.transform = `scale(${haloScale.toFixed(4)})`;
+        heroHaloRef.current.style.opacity = (0.4 + beatPulse * 0.58 * act).toFixed(3);
       }
 
       ctx.clearRect(0, 0, canvasSize, canvasSize);
@@ -489,11 +569,24 @@ export const HomeView: React.FC = () => {
       if (style !== 'none') {
         // Build 4-fold radially symmetric spectrum from active low/mid FFT bins (uniform 360-deg reactivity)
         if (playing && rawSpec) {
+          let frameMax = 0;
           for (let b = 0; b < halfQuad; b++) {
             const binA = b * 2;
             const binB = binA + 1;
             const raw = ((rawSpec[binA] ?? 0) * 0.6 + (rawSpec[binB] ?? 0) * 0.4);
-            const weight = 0.82 + (b / (halfQuad - 1)) * 0.36;
+            if (raw > frameMax) frameMax = raw;
+          }
+          if (frameMax > state.peakSpec) {
+            state.peakSpec += (frameMax - state.peakSpec) * (1 - Math.exp(-dt * 12));
+          } else {
+            state.peakSpec = Math.max(0.14, state.peakSpec * Math.exp(-dt * 0.25));
+          }
+          const specGain = 1 / Math.max(0.14, state.peakSpec);
+          for (let b = 0; b < halfQuad; b++) {
+            const binA = b * 2;
+            const binB = binA + 1;
+            const raw = ((rawSpec[binA] ?? 0) * 0.6 + (rawSpec[binB] ?? 0) * 0.4) * specGain;
+            const weight = 0.85 + (b / (halfQuad - 1)) * 0.35;
             activeBands[b] = Math.min(1, Math.max(0, raw * weight));
           }
           for (let i = 0; i < barCount; i++) {
@@ -517,13 +610,15 @@ export const HomeView: React.FC = () => {
 
         const cx = canvasSize / 2;
         const cy = canvasSize / 2;
-        const scaledCircleR = circleRadius * (1 + beatPulse * 0.065 * act);
-        const baseR = scaledCircleR + 2;
-        const availReach = Math.max(10, maxOuterRadius - baseR - 2);
+        const scaledCircleR = circleRadius * (1 + beatPulse * 0.17 * act);
+        const baseR = scaledCircleR + 3;
+        const availReach = Math.max(16, maxOuterRadius - baseR);
         const { accent, secondary } = colors;
 
         ctx.save();
         ctx.globalAlpha = act;
+        ctx.shadowColor = `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.35 + beatPulse * 0.55).toFixed(3)})`;
+        ctx.shadowBlur = 6 + beatPulse * 10;
 
         if (style === 'bars') {
           // Subtle 360-degree inner halo bounded by maxOuterRadius
@@ -537,15 +632,15 @@ export const HomeView: React.FC = () => {
           ctx.fillStyle = haloGrad;
           ctx.fill();
 
-          // 360-degree 4-fold symmetric radial spectrum bars
+          // 360-degree 4-fold symmetric rotating radial spectrum bars (high-contrast valleys & peaks, never flat-topped)
           ctx.lineCap = 'round';
-          ctx.lineWidth = 2.4;
-          const maxBarLen = Math.max(6, availReach - 2);
+          ctx.lineWidth = 3.0;
+          const maxBarLen = Math.max(10, availReach * 0.92);
           for (let i = 0; i < barCount; i++) {
-            const v = smoothedBars[i];
-            const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2;
-            const rawLen = (3 + v * 22 + smoothBass * 3.5) * act;
-            const barLen = Math.min(maxBarLen, rawLen);
+            const v = Math.pow(smoothedBars[i], 1.35);
+            const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2 + rotPhase * 0.45;
+            const rippleMod = 0.5 + 0.5 * Math.sin(angle * 6 + rotPhase * 3.2);
+            const barLen = Math.min(maxBarLen, (3 + (v * 0.72 + beatPulse * 0.28 * rippleMod) * maxBarLen) * act);
             const cosA = Math.cos(angle);
             const sinA = Math.sin(angle);
             const x1 = cx + cosA * (baseR + 1.5);
@@ -597,14 +692,18 @@ export const HomeView: React.FC = () => {
             ctx.stroke();
           }
         } else if (style === 'wave') {
-          // Smooth closed 360-degree 4-fold symmetric circular audio waveform ring
+          // Smooth closed 360-degree dancing circular audio waveform (oscillates around mid-ring, never flat-topped)
           const points: [number, number][] = [];
-          const maxWaveAmp = Math.max(6, availReach - 4);
+          const midOffset = availReach * 0.38;
+          const swingRange = availReach * 0.52;
           for (let i = 0; i < barCount; i++) {
             const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2;
-            const shimmer = Math.sin(angle * 4 + rotPhase * 2.2) * (1.2 + smoothBass * 2.0);
-            const amp = Math.min(maxWaveAmp, Math.max(1, (3.5 + smoothedBars[i] * 18 + smoothBass * 4 + shimmer) * act));
-            const r = baseR + amp;
+            const v = smoothedBars[i];
+            const harmonic1 = Math.sin(angle * 6 + rotPhase * 3.4) * (0.32 + beatPulse * 0.45);
+            const harmonic2 = Math.cos(angle * 10 - rotPhase * 2.6) * (0.18 + smoothBass * 0.28);
+            const specWave = (v - 0.35) * 0.9;
+            const offset = Math.max(2, Math.min(availReach - 2, (midOffset + (specWave + harmonic1 + harmonic2) * swingRange) * act));
+            const r = baseR + offset;
             points.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
           }
 
@@ -640,24 +739,24 @@ export const HomeView: React.FC = () => {
           state.rippleCooldown = Math.max(0, state.rippleCooldown - dt);
           if (playing) {
             if (
-              (targetBass > 0.34 && bassDelta > 0.035 && state.rippleCooldown <= 0) ||
-              (state.ripples.length === 0 && state.rippleCooldown <= 0)
+              (targetBass > 0.22 && bassDelta > 0.022 && state.rippleCooldown <= 0) ||
+              (state.ripples.length < 2 && state.rippleCooldown <= 0)
             ) {
               state.ripples.push({
                 radius: baseR + 2,
-                alpha: 0.55 + Math.min(0.35, smoothBass * 0.45),
-                width: 2.2 + smoothBass * 1.4,
+                alpha: 0.75 + Math.min(0.25, smoothBass * 0.4),
+                width: 3.0 + beatPulse * 2.4,
                 useSecondary: state.ripples.length % 2 === 1,
               });
-              state.rippleCooldown = 0.26;
+              state.rippleCooldown = 0.2;
             }
           }
 
           const maxRippleR = maxOuterRadius - 2;
           for (let i = state.ripples.length - 1; i >= 0; i--) {
             const rp = state.ripples[i];
-            rp.radius += dt * (28 + smoothBass * 26);
-            rp.alpha -= dt * (playing ? 0.68 : 0.95);
+            rp.radius += dt * (44 + smoothBass * 42);
+            rp.alpha -= dt * (playing ? 0.62 : 0.95);
             if (rp.alpha <= 0.01 || rp.radius > maxRippleR) {
               state.ripples.splice(i, 1);
               continue;
@@ -998,7 +1097,7 @@ export const HomeView: React.FC = () => {
 
         {/* Right Column: Vertically Centered Full-Height Glowing Circular Album Art */}
         {heroTrack && (
-          <div className="relative z-10 shrink-0 hidden @[560px]:flex items-center justify-center self-stretch pr-2">
+          <div className="relative z-10 shrink-0 hidden @[560px]:flex items-center justify-center self-stretch pr-6">
             <motion.button
               type="button"
               onClick={() => setActiveView(activeView === 'expanded' ? 'home' : 'expanded')}
@@ -1023,7 +1122,7 @@ export const HomeView: React.FC = () => {
               />
               <div
                 ref={circleRef}
-                className="relative h-28 w-28 lg:h-36 lg:w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl will-change-transform"
+                className="relative h-24 w-24 lg:h-28 lg:w-28 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl will-change-transform"
               >
                 {heroArtSrc && artFallbackStage < 2 ? (
                   <img

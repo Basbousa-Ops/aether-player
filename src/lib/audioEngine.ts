@@ -151,6 +151,12 @@ class AudioEngine {
 
   private loopy: LoopyConfig | null = null;
   private lastJumpAt = 0;
+  private replayGainEnabled = true;
+  private trackReplayGainDb: number | null = null;
+  private introEndMs = 0;
+  private outroStartMs = 0;
+  private introTrimApplied = false;
+  private outroTrimTriggered = false;
 
   private currentBaseUrl: string | null = null;
   private retryCount = 0;
@@ -217,6 +223,7 @@ class AudioEngine {
       }
       const now = performance.now();
       this.enforceLoopy(now);
+      this.enforceTrimCues();
       if (typeof document !== 'undefined' && document.hidden) {
         if (now - this.lastStoreEmitAt >= 1000) {
           this.lastStoreEmitAt = now;
@@ -287,7 +294,10 @@ class AudioEngine {
       this.eqEnabled ||
       this.fxMode !== 'none' ||
       this.normMode !== 'off' ||
-      this.automixEnabled
+      this.automixEnabled ||
+      (this.replayGainEnabled &&
+        this.trackReplayGainDb !== null &&
+        Math.abs(this.trackReplayGainDb) > 0.05)
     );
   }
 
@@ -576,7 +586,9 @@ class AudioEngine {
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.82;
+      analyser.smoothingTimeConstant = 0.35;
+      analyser.minDecibels = -95;
+      analyser.maxDecibels = -18;
 
       const analysisAnalyser = ctx.createAnalyser();
       analysisAnalyser.fftSize = 4096;
@@ -642,14 +654,43 @@ class AudioEngine {
     if (this.eqEnabled && this.autoPreamp) {
       const maxPositive = Math.max(0, ...this.eqBands);
       if (maxPositive > 0) {
-        targetGain = Math.pow(10, -maxPositive / 20);
+        targetGain *= Math.pow(10, -maxPositive / 20);
       }
+    }
+    if (
+      this.replayGainEnabled &&
+      this.trackReplayGainDb !== null &&
+      Number.isFinite(this.trackReplayGainDb)
+    ) {
+      const clampedDb = Math.max(-12, Math.min(6, this.trackReplayGainDb));
+      targetGain *= Math.pow(10, clampedDb / 20);
     }
     if (this.ctx.state !== 'running') {
       this.preampNode.gain.value = targetGain;
     } else {
       this.preampNode.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.025);
     }
+  }
+
+  setTrackReplayGainDb(gainDb: number | null): void {
+    this.trackReplayGainDb =
+      gainDb !== null && Number.isFinite(gainDb) ? gainDb : null;
+    this.syncDspRouting();
+    this.applyPreamp();
+  }
+
+  setReplayGainEnabled(enabled: boolean): void {
+    this.replayGainEnabled = enabled;
+    this.syncDspRouting();
+    this.applyPreamp();
+  }
+
+  setTrimCues(introEndMs: number, outroStartMs: number): void {
+    this.introEndMs = Number.isFinite(introEndMs) && introEndMs > 0 ? introEndMs : 0;
+    this.outroStartMs = Number.isFinite(outroStartMs) && outroStartMs > 0 ? outroStartMs : 0;
+    this.introTrimApplied = false;
+    this.outroTrimTriggered = false;
+    this.enforceTrimCues();
   }
 
   setAutoPreamp(enabled: boolean): void {
@@ -995,6 +1036,10 @@ class AudioEngine {
 
   async loadUrl(url: string, autoplay: boolean, startAtSec = 0): Promise<void> {
     this.cancelTrackAnalysis();
+    this.introEndMs = 0;
+    this.outroStartMs = 0;
+    this.introTrimApplied = false;
+    this.outroTrimTriggered = false;
     this.currentBaseUrl = url;
     this.retryCount = 0;
     this.lastRetryPosSec = startAtSec;
@@ -1177,7 +1222,11 @@ class AudioEngine {
   }
 
   getBassEnergy(): number {
-    if (!this.analyser || this.audio.paused) return 0;
+    if (this.audio.paused) return 0;
+    if (!this.dspAttached || !this.analyser) {
+      this.ensureDspNodes();
+    }
+    if (!this.analyser) return 0;
     this.connectVisualizerTap();
     this.analyser.getByteFrequencyData(this.freqData);
     let sum = 0;
@@ -1190,7 +1239,13 @@ class AudioEngine {
 
   getSpectrum(barCount: number): number[] {
     const count = Math.max(1, barCount);
-    if (!this.analyser || this.audio.paused) {
+    if (this.audio.paused) {
+      return new Array<number>(count).fill(0);
+    }
+    if (!this.dspAttached || !this.analyser) {
+      this.ensureDspNodes();
+    }
+    if (!this.analyser) {
       return new Array<number>(count).fill(0);
     }
     this.connectVisualizerTap();
@@ -1248,6 +1303,44 @@ class AudioEngine {
     }
   }
 
+  private enforceTrimCues(): void {
+    if (this.loopy?.loop_enabled) return;
+    if (!Number.isFinite(this.audio.currentTime)) return;
+
+    if (
+      !this.introTrimApplied &&
+      this.introEndMs >= 400 &&
+      this.audio.currentTime < 0.15
+    ) {
+      this.introTrimApplied = true;
+      const targetSec = this.introEndMs / 1000;
+      if (!Number.isFinite(this.audio.duration) || targetSec < this.audio.duration - 1.0) {
+        this.audio.currentTime = targetSec;
+      }
+      return;
+    }
+
+    if (
+      !this.outroTrimTriggered &&
+      this.outroStartMs > 0 &&
+      Number.isFinite(this.audio.duration) &&
+      this.audio.duration > 0
+    ) {
+      const durMs = this.audio.duration * 1000;
+      if (this.outroStartMs < durMs - 400 && this.audio.currentTime * 1000 >= this.outroStartMs) {
+        this.outroTrimTriggered = true;
+        this.stopMonitor();
+        this.clearPanTimer();
+        this.disconnectVisualizerTap();
+        this.cancelTrackAnalysis();
+        this.scheduleIdleSuspend();
+        this.audio.pause();
+        this.callbacks.onPlayingChange?.(false);
+        this.callbacks.onEnded?.();
+      }
+    }
+  }
+
   private getMonitorIntervalMs(): number {
     const hasHighFreqConsumer =
       this.highFreqSubscribers.size > 0 ||
@@ -1298,6 +1391,7 @@ class AudioEngine {
       if (Number.isFinite(this.audio.currentTime)) {
         const now = performance.now();
         this.enforceLoopy(now);
+        this.enforceTrimCues();
 
         const posMs = this.audio.currentTime * 1000;
         this.timeSubscribers.forEach((fn) => fn(posMs));

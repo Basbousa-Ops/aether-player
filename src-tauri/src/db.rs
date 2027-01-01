@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use base64::Engine as _;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ pub struct CustomEqPreset {
     pub updated_at: String,
 }
 
+use crate::beat_analyzer::TrackBeatMap;
 use crate::models::{
     ListeningStats, LoopyConfig, LyricLine, LyricsData, LyricsTranslationResult, Playlist,
     SkipZone, TopItem, Track,
@@ -192,6 +194,21 @@ impl Database {
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (track_id, target_lang, mode)
             );
+
+            CREATE TABLE IF NOT EXISTS track_beat_maps (
+                track_id TEXT PRIMARY KEY,
+                step_ms INTEGER NOT NULL,
+                envelope_b64 TEXT NOT NULL,
+                beats_json TEXT NOT NULL,
+                analysis_json TEXT NOT NULL DEFAULT '{}',
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS art_palettes (
+                image_url TEXT PRIMARY KEY,
+                colors_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("Failed to initialize database schema: {e}"))?;
@@ -199,6 +216,12 @@ impl Database {
         // Safe idempotent migration: add is_custom flag to lyrics_cache
         let _ = conn.execute(
             "ALTER TABLE lyrics_cache ADD COLUMN is_custom INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+
+        // Safe idempotent migration: add analysis_json to track_beat_maps
+        let _ = conn.execute(
+            "ALTER TABLE track_beat_maps ADD COLUMN analysis_json TEXT NOT NULL DEFAULT '{}'",
             [],
         );
 
@@ -1398,5 +1421,236 @@ impl Database {
         conn.execute("DELETE FROM search_history", [])
             .map_err(|e| format!("Failed to clear search_history: {e}"))?;
         Ok(())
+    }
+
+    // ─── Track Beat Maps ──────────────────────────────────────────────────────
+
+    pub fn get_track_beat_map(&self, track_id: &str) -> Result<Option<TrackBeatMap>, String> {
+        #[derive(Deserialize)]
+        struct BeatsPayload {
+            beats_ms: Vec<u32>,
+            beat_strengths: Vec<u8>,
+        }
+        #[derive(Default, Deserialize)]
+        struct AnalysisPayload {
+            #[serde(default)]
+            waveform: Vec<u8>,
+            #[serde(default)]
+            lufs: f32,
+            #[serde(default)]
+            gain_db: f32,
+            #[serde(default)]
+            bpm: f32,
+            #[serde(default)]
+            key_name: String,
+            #[serde(default)]
+            camelot: String,
+            #[serde(default)]
+            intro_end_ms: u32,
+            #[serde(default)]
+            outro_start_ms: u32,
+        }
+
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let row = conn
+            .query_row(
+                "SELECT step_ms, envelope_b64, beats_json, COALESCE(analysis_json, '{}'), updated_at FROM track_beat_maps WHERE track_id = ?1",
+                params![track_id],
+                |row| {
+                    Ok((
+                        row.get::<_, u32>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query track_beat_maps for {track_id}: {e}"))?;
+
+        let Some((step_ms, envelope_b64, beats_json, analysis_json, updated_at)) = row else {
+            return Ok(None);
+        };
+
+        let envelope = base64::engine::general_purpose::STANDARD
+            .decode(envelope_b64.as_bytes())
+            .map_err(|e| format!("Failed to decode beat map envelope for {track_id}: {e}"))?;
+        let payload: BeatsPayload = serde_json::from_str(&beats_json)
+            .map_err(|e| format!("Failed to parse beat map beats_json for {track_id}: {e}"))?;
+        let analysis: AnalysisPayload = serde_json::from_str(&analysis_json).unwrap_or_default();
+
+        Ok(Some(TrackBeatMap {
+            track_id: track_id.to_string(),
+            step_ms,
+            envelope,
+            beats_ms: payload.beats_ms,
+            beat_strengths: payload.beat_strengths,
+            waveform: analysis.waveform,
+            lufs: analysis.lufs,
+            gain_db: analysis.gain_db,
+            bpm: analysis.bpm,
+            key_name: analysis.key_name,
+            camelot: analysis.camelot,
+            intro_end_ms: analysis.intro_end_ms,
+            outro_start_ms: analysis.outro_start_ms,
+            updated_at,
+        }))
+    }
+
+    pub fn save_track_beat_map(&self, map: &TrackBeatMap) -> Result<(), String> {
+        #[derive(Serialize)]
+        struct BeatsPayload<'a> {
+            beats_ms: &'a [u32],
+            beat_strengths: &'a [u8],
+        }
+        #[derive(Serialize)]
+        struct AnalysisPayload<'a> {
+            waveform: &'a [u8],
+            lufs: f32,
+            gain_db: f32,
+            bpm: f32,
+            key_name: &'a str,
+            camelot: &'a str,
+            intro_end_ms: u32,
+            outro_start_ms: u32,
+        }
+
+        let envelope_b64 = base64::engine::general_purpose::STANDARD.encode(&map.envelope);
+        let beats_json = serde_json::to_string(&BeatsPayload {
+            beats_ms: &map.beats_ms,
+            beat_strengths: &map.beat_strengths,
+        })
+        .map_err(|e| format!("Failed to serialize beats_json: {e}"))?;
+        let analysis_json = serde_json::to_string(&AnalysisPayload {
+            waveform: &map.waveform,
+            lufs: map.lufs,
+            gain_db: map.gain_db,
+            bpm: map.bpm,
+            key_name: &map.key_name,
+            camelot: &map.camelot,
+            intro_end_ms: map.intro_end_ms,
+            outro_start_ms: map.outro_start_ms,
+        })
+        .map_err(|e| format!("Failed to serialize analysis_json: {e}"))?;
+        let updated_at = if map.updated_at > 0 {
+            map.updated_at
+        } else {
+            Utc::now().timestamp()
+        };
+
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO track_beat_maps (track_id, step_ms, envelope_b64, beats_json, analysis_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![map.track_id, map.step_ms, envelope_b64, beats_json, analysis_json, updated_at],
+        )
+        .map_err(|e| format!("Failed to save track_beat_map for {}: {e}", map.track_id))?;
+        Ok(())
+    }
+
+    // ─── Art Palettes ─────────────────────────────────────────────────────────
+
+    pub fn get_art_palette(&self, image_url: &str) -> Result<Option<Vec<String>>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        let row: Option<String> = conn
+            .query_row(
+                "SELECT colors_json FROM art_palettes WHERE image_url = ?1",
+                params![image_url],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query art_palettes: {e}"))?;
+        match row {
+            Some(json) => {
+                let colors: Vec<String> = serde_json::from_str(&json)
+                    .map_err(|e| format!("Failed to parse art_palettes colors_json: {e}"))?;
+                Ok(Some(colors))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_art_palette(&self, image_url: &str, colors: &[String]) -> Result<(), String> {
+        let colors_json = serde_json::to_string(colors)
+            .map_err(|e| format!("Failed to serialize art_palettes colors_json: {e}"))?;
+        let updated_at = Utc::now().timestamp();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO art_palettes (image_url, colors_json, updated_at) VALUES (?1, ?2, ?3)",
+            params![image_url, colors_json, updated_at],
+        )
+        .map_err(|e| format!("Failed to save art_palette: {e}"))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_beat_map_round_trip() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        let db = Database {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema().expect("init_schema");
+
+        assert!(db.get_track_beat_map("track:1").unwrap().is_none());
+
+        let original = TrackBeatMap {
+            track_id: "track:1".to_string(),
+            step_ms: 20,
+            envelope: vec![0, 42, 128, 255, 64],
+            beats_ms: vec![40, 420, 800],
+            beat_strengths: vec![200, 245, 190],
+            waveform: vec![10, 50, 200, 255],
+            lufs: -11.5,
+            gain_db: -2.5,
+            bpm: 160.0,
+            key_name: "C Minor".to_string(),
+            camelot: "5A".to_string(),
+            intro_end_ms: 500,
+            outro_start_ms: 185000,
+            updated_at: 1700000000,
+        };
+        db.save_track_beat_map(&original).expect("save_track_beat_map");
+
+        let loaded = db
+            .get_track_beat_map("track:1")
+            .expect("get_track_beat_map")
+            .expect("expected cached beat map");
+        assert_eq!(loaded.track_id, original.track_id);
+        assert_eq!(loaded.step_ms, original.step_ms);
+        assert_eq!(loaded.envelope, original.envelope);
+        assert_eq!(loaded.beats_ms, original.beats_ms);
+        assert_eq!(loaded.beat_strengths, original.beat_strengths);
+        assert_eq!(loaded.waveform, original.waveform);
+        assert!((loaded.lufs - original.lufs).abs() < 1e-4);
+        assert!((loaded.gain_db - original.gain_db).abs() < 1e-4);
+        assert!((loaded.bpm - original.bpm).abs() < 1e-4);
+        assert_eq!(loaded.key_name, original.key_name);
+        assert_eq!(loaded.camelot, original.camelot);
+        assert_eq!(loaded.intro_end_ms, original.intro_end_ms);
+        assert_eq!(loaded.outro_start_ms, original.outro_start_ms);
+        assert_eq!(loaded.updated_at, original.updated_at);
+    }
+
+    #[test]
+    fn art_palette_round_trip() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        let db = Database {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema().expect("init_schema");
+
+        let url = "https://example.com/cover.jpg";
+        assert!(db.get_art_palette(url).unwrap().is_none());
+
+        let colors = vec!["#e6283c".to_string(), "#28d25a".to_string(), "#326ef0".to_string()];
+        db.save_art_palette(url, &colors).expect("save_art_palette");
+
+        let loaded = db.get_art_palette(url).expect("get_art_palette").expect("cached palette");
+        assert_eq!(loaded, colors);
     }
 }

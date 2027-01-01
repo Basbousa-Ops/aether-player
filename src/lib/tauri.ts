@@ -28,6 +28,23 @@ import type {
   YtmAuthStatus,
 } from '../types/aether';
 
+export interface TrackBeatMap {
+  track_id: string;
+  step_ms: number;
+  envelope: number[];
+  beats_ms: number[];
+  beat_strengths: number[];
+  waveform?: number[];
+  lufs?: number;
+  gain_db?: number;
+  bpm?: number;
+  key_name?: string;
+  camelot?: string;
+  intro_end_ms?: number;
+  outro_start_ms?: number;
+  updated_at: number;
+}
+
 export const isTauriEnv = (): boolean =>
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -117,6 +134,31 @@ export const api = {
   searchAudioMatches: (track: Track) => invoke<Track[]>('search_audio_matches', { track }),
   setTrackAudioOverride: (trackId: string, ytmVideoId: string) =>
     invoke<void>('set_track_audio_override', { trackId, ytmVideoId }),
+  getTrackBeatMap: async (
+    trackId: string,
+    audioUrl?: string | null,
+    localPath?: string | null
+  ): Promise<TrackBeatMap | null> => {
+    if (!isTauriEnv()) return null;
+    try {
+      return await invoke<TrackBeatMap | null>('get_track_beat_map', {
+        trackId,
+        audioUrl: audioUrl ?? null,
+        localPath: localPath ?? null,
+      });
+    } catch {
+      return null;
+    }
+  },
+  extractArtPalette: async (imageUrl: string): Promise<string[] | null> => {
+    if (!isTauriEnv() || !imageUrl) return null;
+    try {
+      const colors = await invoke<string[]>('extract_art_palette', { imageUrl });
+      return Array.isArray(colors) && colors.length > 0 ? colors : null;
+    } catch {
+      return null;
+    }
+  },
 
   // Lyrics & Release Dates
   getLyrics: (track: Track, forceRefresh?: boolean) =>
