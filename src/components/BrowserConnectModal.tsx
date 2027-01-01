@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { APPLE_EASE } from '../lib/motion';
 import {
   Check,
   CheckCircle2,
@@ -34,7 +36,6 @@ export const BrowserConnectModal: React.FC = () => {
   const [launchingGoogle, setLaunchingGoogle] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  if (!open) return null;
 
   const handleOpenChrome = async () => {
     setLaunching(true);
@@ -75,14 +76,24 @@ export const BrowserConnectModal: React.FC = () => {
   const bothConnected = Boolean(spotifyStatus?.connected && ytmStatus?.connected);
 
   return (
-    <div
-      onClick={closeBrowserConnectModal}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="glass-modal w-full max-w-xl rounded-3xl p-6 space-y-5 animate-fade-up"
-      >
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          onClick={closeBrowserConnectModal}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: APPLE_EASE }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <motion.div
+            onClick={(e) => e.stopPropagation()}
+            initial={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+            animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+            transition={{ duration: 0.22, ease: APPLE_EASE }}
+            className="glass-modal w-full max-w-xl rounded-3xl p-6 space-y-5"
+          >
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -108,7 +119,7 @@ export const BrowserConnectModal: React.FC = () => {
           <button
             type="button"
             onClick={closeBrowserConnectModal}
-            className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white transition-colors"
+            className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -117,7 +128,7 @@ export const BrowserConnectModal: React.FC = () => {
         {/* Live Connection Status Pills */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div
-            className={`flex items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 transition-all ${
+            className={`flex items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
               spotifyStatus?.connected
                 ? 'border-emerald-400/40 bg-emerald-500/15'
                 : 'border-white/10 bg-white/[0.04]'
@@ -146,7 +157,7 @@ export const BrowserConnectModal: React.FC = () => {
           </div>
 
           <div
-            className={`flex items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 transition-all ${
+            className={`flex items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
               ytmStatus?.connected
                 ? 'border-rose-400/40 bg-rose-500/15'
                 : 'border-white/10 bg-white/[0.04]'
@@ -243,7 +254,7 @@ export const BrowserConnectModal: React.FC = () => {
 
           {/* Extension Path Copy Strip (when returned by openBrowserConnect) */}
           {extensionPath && (
-            <div className="rounded-xl border border-white/10 bg-black/35 p-2.5 space-y-1.5 animate-fade-up">
+            <div className="rounded-xl border border-white/10 bg-black/35 p-2.5 space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-[10.5px] text-white/55">
                 <span>
                   1-time setup: open <code className="text-white/80">chrome://extensions</code> → enable Developer Mode → Load Unpacked:
@@ -292,7 +303,7 @@ export const BrowserConnectModal: React.FC = () => {
                 void loginSpotify();
                 closeBrowserConnectModal();
               }}
-              className="flex items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30 hover:text-white transition-all"
+              className="flex items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
             >
               <LogIn className="h-3.5 w-3.5" />
               <span>Spotify In-App Login</span>
@@ -303,7 +314,7 @@ export const BrowserConnectModal: React.FC = () => {
                 void loginYtm();
                 closeBrowserConnectModal();
               }}
-              className="flex items-center justify-center gap-2 rounded-xl border border-rose-400/35 bg-rose-500/15 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/30 hover:text-white transition-all"
+              className="flex items-center justify-center gap-2 rounded-xl border border-rose-400/35 bg-rose-500/15 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/30 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
             >
               <LogIn className="h-3.5 w-3.5" />
               <span>Google In-App Login</span>
@@ -322,7 +333,9 @@ export const BrowserConnectModal: React.FC = () => {
             </button>
           </div>
         )}
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

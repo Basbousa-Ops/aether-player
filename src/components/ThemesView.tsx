@@ -1,4 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
+import { SPRING_SNAPPY } from '../lib/motion';
+import { FluidSlider } from './ui/FluidSlider';
+import { SpringToggle } from './ui/SpringToggle';
 import {
   Check,
   ChevronDown,
@@ -306,7 +310,7 @@ const GlowingWaveformGlyph: React.FC<{
       {heights.map((pct, i) => (
         <span
           key={i}
-          className="w-[2.5px] rounded-full transition-all"
+          className="w-[2.5px] rounded-full transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)]"
           style={{
             height: `${Math.round(pct * 0.18)}px`,
             background: `linear-gradient(180deg, ${accent}, ${secondary})`,
@@ -613,13 +617,20 @@ export const ThemesView: React.FC = () => {
                 role="tab"
                 aria-selected={filterTab === tab.id}
                 onClick={() => setFilterTab(tab.id)}
-                className={`rounded-full px-3.5 py-1 transition-all ${
+                className={`relative rounded-full px-3.5 py-1 transition-[transform,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   filterTab === tab.id
-                    ? 'overglow-btn-active shadow'
+                    ? 'text-[var(--ink,#080c14)]'
                     : 'text-white/70 hover:text-white'
                 }`}
               >
-                {tab.label}
+                {filterTab === tab.id && (
+                  <motion.span
+                    layoutId="themes-filter-pill"
+                    transition={SPRING_SNAPPY}
+                    className="pointer-events-none absolute inset-0 rounded-full overglow-btn-active shadow"
+                  />
+                )}
+                <span className="relative z-10">{tab.label}</span>
               </button>
             ))}
           </div>
@@ -744,7 +755,7 @@ export const ThemesView: React.FC = () => {
                     updateGlassPrefs({ windowStyle: styleItem.id });
                   }
                 }}
-                className={`glass-card group relative w-[250px] shrink-0 snap-start cursor-pointer p-3 text-left transition-all ${
+                className={`glass-card group relative w-[250px] shrink-0 snap-start cursor-pointer p-3 text-left transition-[transform,border-color,box-shadow] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   isActive ? 'ring-2 ring-[var(--accent)]' : ''
                 }`}
               >
@@ -930,7 +941,7 @@ export const ThemesView: React.FC = () => {
                   key={mode.id}
                   type="button"
                   onClick={() => updateGlassPrefs({ backgroundMode: mode.id })}
-                  className={`rounded-full px-3 py-1 transition-all ${
+                  className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                     prefs.backgroundMode === mode.id
                       ? 'overglow-btn-active shadow'
                       : 'text-white/70 hover:text-white'
@@ -1037,7 +1048,7 @@ export const ThemesView: React.FC = () => {
                   borderColor: active ? cardAccent : undefined,
                   boxShadow: active ? `0 0 28px -8px ${cardAccent}66` : undefined,
                 }}
-                className={`glass-card group relative cursor-pointer p-4 text-left transition-all ${
+                className={`glass-card group relative cursor-pointer p-4 text-left transition-[transform,border-color,box-shadow] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   active ? 'ring-1 ring-[var(--accent)]' : ''
                 }`}
               >
@@ -1147,7 +1158,7 @@ export const ThemesView: React.FC = () => {
                 key={p.id}
                 type="button"
                 onClick={() => applyGlassPreset(p.id)}
-                className={`rounded-full px-3.5 py-1 transition-all ${
+                className={`rounded-full px-3.5 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   activeGlassPreset === p.id
                     ? 'overglow-btn-active shadow'
                     : 'text-white/70 hover:text-white'
@@ -1165,14 +1176,14 @@ export const ThemesView: React.FC = () => {
               <span className="text-white/80">Transparency</span>
               <span className="text-white/55 font-mono">{prefs.glassAlpha}%</span>
             </div>
-            <input
-              type="range"
+            <FluidSlider
               min={20}
               max={95}
+              step={1}
               value={prefs.glassAlpha}
-              onChange={(e) => updateGlassPrefs({ glassAlpha: Number(e.target.value) })}
-              aria-label="Transparency"
-              className="glass-range w-full"
+              onChange={(v) => updateGlassPrefs({ glassAlpha: Math.round(v) })}
+              ariaLabel="Transparency"
+              className="w-full"
             />
           </div>
 
@@ -1181,14 +1192,14 @@ export const ThemesView: React.FC = () => {
               <span className="text-white/80">Blur</span>
               <span className="text-white/55 font-mono">{prefs.glassBlur}px</span>
             </div>
-            <input
-              type="range"
+            <FluidSlider
               min={0}
               max={40}
+              step={1}
               value={prefs.glassBlur}
-              onChange={(e) => updateGlassPrefs({ glassBlur: Number(e.target.value) })}
-              aria-label="Blur"
-              className="glass-range w-full"
+              onChange={(v) => updateGlassPrefs({ glassBlur: Math.round(v) })}
+              ariaLabel="Blur"
+              className="w-full"
             />
           </div>
 
@@ -1199,14 +1210,14 @@ export const ThemesView: React.FC = () => {
                 {(prefs.refraction / 100).toFixed(2)}x
               </span>
             </div>
-            <input
-              type="range"
+            <FluidSlider
               min={0}
               max={200}
+              step={1}
               value={prefs.refraction}
-              onChange={(e) => updateGlassPrefs({ refraction: Number(e.target.value) })}
-              aria-label="Refraction"
-              className="glass-range w-full"
+              onChange={(v) => updateGlassPrefs({ refraction: Math.round(v) })}
+              ariaLabel="Refraction"
+              className="w-full"
             />
           </div>
 
@@ -1215,14 +1226,14 @@ export const ThemesView: React.FC = () => {
               <span className="text-white/80">Edge highlights</span>
               <span className="text-white/55 font-mono">{prefs.edgeHighlight}%</span>
             </div>
-            <input
-              type="range"
+            <FluidSlider
               min={0}
               max={30}
+              step={1}
               value={prefs.edgeHighlight}
-              onChange={(e) => updateGlassPrefs({ edgeHighlight: Number(e.target.value) })}
-              aria-label="Edge highlights"
-              className="glass-range w-full"
+              onChange={(v) => updateGlassPrefs({ edgeHighlight: Math.round(v) })}
+              ariaLabel="Edge highlights"
+              className="w-full"
             />
           </div>
 
@@ -1231,14 +1242,14 @@ export const ThemesView: React.FC = () => {
               <span className="text-white/80">Rounded corners</span>
               <span className="text-white/55 font-mono">{prefs.cornerRadius}px</span>
             </div>
-            <input
-              type="range"
+            <FluidSlider
               min={8}
               max={32}
+              step={1}
               value={prefs.cornerRadius}
-              onChange={(e) => updateGlassPrefs({ cornerRadius: Number(e.target.value) })}
-              aria-label="Rounded corners"
-              className="glass-range w-full"
+              onChange={(v) => updateGlassPrefs({ cornerRadius: Math.round(v) })}
+              ariaLabel="Rounded corners"
+              className="w-full"
             />
           </div>
 
@@ -1249,21 +1260,11 @@ export const ThemesView: React.FC = () => {
                 Disable wave, halo &amp; transition animations
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={prefs.reduceMotion}
-              onClick={() => updateGlassPrefs({ reduceMotion: !prefs.reduceMotion })}
-              className={`h-6 w-11 shrink-0 rounded-full transition-colors p-0.5 ${
-                prefs.reduceMotion ? 'bg-[var(--accent)]' : 'bg-white/15'
-              }`}
-            >
-              <div
-                className={`h-5 w-5 rounded-full bg-white transition-transform ${
-                  prefs.reduceMotion ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </button>
+            <SpringToggle
+              checked={prefs.reduceMotion}
+              onChange={(v) => updateGlassPrefs({ reduceMotion: v })}
+              ariaLabel="Reduce Motion"
+            />
           </div>
         </div>
       </section>
@@ -1284,7 +1285,7 @@ export const ThemesView: React.FC = () => {
           const file = e.dataTransfer?.files?.[0];
           void handleImportFile(file);
         }}
-        className={`glass-panel p-6 space-y-4 transition-all ${
+        className={`glass-panel p-6 space-y-4 transition-[background-color,box-shadow,border-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
           dropCardHover ? 'ring-2 ring-[var(--accent)] bg-white/[0.09]' : ''
         }`}
       >
@@ -1537,7 +1538,7 @@ export const ThemesView: React.FC = () => {
                     key={b}
                     type="button"
                     onClick={() => setNwBase(b)}
-                    className={`rounded-xl border px-3 py-2 text-xs font-semibold capitalize transition-all ${
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold capitalize transition-[transform,background-color,border-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                       nwBase === b
                         ? 'overglow-btn-active'
                         : 'border-white/10 bg-white/[0.04] text-white/75 hover:text-white'

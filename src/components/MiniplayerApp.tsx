@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { animate, type AnimationPlaybackControls } from 'motion/react';
 import { listen } from '@tauri-apps/api/event';
 import { LogicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -39,7 +40,9 @@ import {
   isRealSyncedLyrics,
   resolveLineWords,
 } from '../lib/lyricsHelper';
+import { computeRubberBand, SPRING_SCRUB_CLICK } from '../lib/motion';
 import type { LyricWord, PlayerSyncState } from '../types/aether';
+import { FluidSlider } from './ui/FluidSlider';
 
 type MiniplayerSkin = 'cover' | 'vinyl' | 'cassette' | 'lyrics';
 
@@ -107,22 +110,55 @@ export const MiniplayerApp: React.FC = () => {
   const gapDotRefs = useRef<(HTMLSpanElement | null)[]>([]);
 
   const seekTrackRef = useRef<HTMLDivElement | null>(null);
+  const seekTrackShellRef = useRef<HTMLDivElement | null>(null);
   const seekFillRef = useRef<HTMLDivElement | null>(null);
   const seekThumbRef = useRef<HTMLSpanElement | null>(null);
   const isScrubbingRef = useRef(false);
   const seekHoldUntilRef = useRef(0);
   const isDraggingVolRef = useRef(false);
   const volSyncHoldUntilRef = useRef(0);
+  const [seekHovered, setSeekHovered] = useState(false);
+  const [seekDragging, setSeekDragging] = useState(false);
+  const seekFracRef = useRef(0);
+  const seekOverdragRef = useRef(0);
+  const seekFracAnimRef = useRef<AnimationPlaybackControls | null>(null);
+  const seekOverdragAnimRef = useRef<AnimationPlaybackControls | null>(null);
 
-  const applySeekDom = (posMs: number, durMs: number) => {
-    const frac = durMs > 0 ? Math.max(0, Math.min(1, posMs / durMs)) : 0;
+  const applySeekFracDom = useCallback((frac: number) => {
+    const f = Math.max(0, Math.min(1, frac));
+    seekFracRef.current = f;
     if (seekFillRef.current) {
-      seekFillRef.current.style.transform = `scaleX(${frac})`;
+      seekFillRef.current.style.transform = `scaleX(${f})`;
     }
-    if (seekThumbRef.current) {
-      seekThumbRef.current.style.left = `${frac * 100}%`;
+    if (seekThumbRef.current && seekTrackRef.current) {
+      const x = f * seekTrackRef.current.clientWidth;
+      seekThumbRef.current.style.transform = `translate3d(${x}px, -50%, 0)`;
     }
-  };
+  }, []);
+
+  const applySeekOverdragDom = useCallback((px: number) => {
+    seekOverdragRef.current = px;
+    if (seekTrackShellRef.current) {
+      seekTrackShellRef.current.style.transform = `translate3d(${px}px, 0, 0)`;
+    }
+  }, []);
+
+  const applySeekDom = useCallback(
+    (posMs: number, durMs: number) => {
+      const frac = durMs > 0 ? Math.max(0, Math.min(1, posMs / durMs)) : 0;
+      if (!seekFracAnimRef.current) {
+        applySeekFracDom(frac);
+      }
+    },
+    [applySeekFracDom],
+  );
+
+  useEffect(() => {
+    return () => {
+      seekFracAnimRef.current?.stop();
+      seekOverdragAnimRef.current?.stop();
+    };
+  }, []);
 
   const syncActiveWordsDom = useCallback((effectiveMs: number) => {
     const words = activeLineWordsRef.current;
@@ -564,9 +600,11 @@ export const MiniplayerApp: React.FC = () => {
   const artUrl = getProxiedArtworkUrl(track?.artwork_url, proxyPort);
   const durationMs = syncState?.duration_ms || track?.duration_ms || 0;
   const displayPosMs = scrubMs !== null ? scrubMs : displayedSec * 1000;
-  const activePosForRender = scrubMs !== null ? scrubMs : livePosMsRef.current;
-  const progressFrac =
-    durationMs > 0 ? Math.max(0, Math.min(1, activePosForRender / durationMs)) : 0;
+
+  useLayoutEffect(() => {
+    if (isScrubbingRef.current || seekFracAnimRef.current) return;
+    applySeekDom(livePosMsRef.current, durationMs);
+  }, [durationMs, skin, lyricsOpen, applySeekDom]);
 
   const loopy = syncState?.loopy ?? null;
   const durationSec = durationMs / 1000;
@@ -584,35 +622,88 @@ export const MiniplayerApp: React.FC = () => {
   const handleSeekPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !syncState || durationMs <= 0) return;
     e.stopPropagation();
+    e.preventDefault();
 
-    const calcTargetMs = (clientX: number): number => {
+    seekFracAnimRef.current?.stop();
+    seekFracAnimRef.current = null;
+    seekOverdragAnimRef.current?.stop();
+    seekOverdragAnimRef.current = null;
+
+    const getMetrics = (clientX: number) => {
       const el = seekTrackRef.current;
-      if (!el) return 0;
+      if (!el) return { rawFrac: 0, clampedFrac: 0, width: 200 };
       const rect = el.getBoundingClientRect();
-      if (rect.width <= 0) return 0;
-      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      return Math.round(frac * durationMs);
+      const width = Math.max(rect.width, 1);
+      const rawFrac = (clientX - rect.left) / width;
+      return { rawFrac, clampedFrac: Math.max(0, Math.min(1, rawFrac)), width };
     };
 
+    const startX = e.clientX;
+    let hasMoved = false;
     isScrubbingRef.current = true;
-    const initialMs = calcTargetMs(e.clientX);
+    setSeekDragging(true);
+
+    const initial = getMetrics(e.clientX);
+    const initialMs = Math.round(initial.clampedFrac * durationMs);
+    const fromFrac = seekFracRef.current;
+    if (Math.abs(initial.clampedFrac - fromFrac) > 0.002) {
+      seekFracAnimRef.current = animate(fromFrac, initial.clampedFrac, {
+        ...SPRING_SCRUB_CLICK,
+        onUpdate: (latest) => applySeekFracDom(latest),
+        onComplete: () => {
+          seekFracAnimRef.current = null;
+        },
+      });
+    } else {
+      applySeekFracDom(initial.clampedFrac);
+    }
+    applySeekOverdragDom(computeRubberBand(initial.rawFrac, 8, initial.width));
     setScrubMs(initialMs);
 
     const onMove = (ev: PointerEvent) => {
-      setScrubMs(calcTargetMs(ev.clientX));
+      if (!hasMoved && Math.abs(ev.clientX - startX) > 2) {
+        hasMoved = true;
+        if (seekFracAnimRef.current) {
+          seekFracAnimRef.current.stop();
+          seekFracAnimRef.current = null;
+        }
+      }
+      const m = getMetrics(ev.clientX);
+      if (hasMoved) {
+        applySeekFracDom(m.clampedFrac);
+      }
+      applySeekOverdragDom(computeRubberBand(m.rawFrac, 8, m.width));
+      const nextMs = Math.round(m.clampedFrac * durationMs);
+      const nextSec = Math.floor(nextMs / 1000);
+      setDisplayedSec((prev) => (prev === nextSec ? prev : nextSec));
+      livePosMsRef.current = nextMs;
     };
 
     const onUp = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      const finalMs = calcTargetMs(ev.clientX);
+      const m = getMetrics(ev.clientX);
+      const finalMs = Math.round(m.clampedFrac * durationMs);
       const now = performance.now();
       isScrubbingRef.current = false;
+      setSeekDragging(false);
       seekHoldUntilRef.current = now + 350;
       setScrubMs(null);
       livePosMsRef.current = finalMs;
-      applySeekDom(finalMs, durationMs);
+      if (hasMoved) {
+        applySeekFracDom(m.clampedFrac);
+      }
+      if (seekOverdragRef.current !== 0) {
+        seekOverdragAnimRef.current?.stop();
+        seekOverdragAnimRef.current = animate(seekOverdragRef.current, 0, {
+          ...SPRING_SCRUB_CLICK,
+          onUpdate: (latest) => applySeekOverdragDom(latest),
+          onComplete: () => {
+            seekOverdragAnimRef.current = null;
+          },
+        });
+      }
       setDisplayedSec(Math.floor(finalMs / 1000));
       syncAnchorRef.current.posMs = finalMs;
       syncAnchorRef.current.at = now;
@@ -681,12 +772,16 @@ export const MiniplayerApp: React.FC = () => {
     sendCmd('set-loop-b', { sec });
   };
 
-  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const next = parseFloat(e.target.value);
-    if (!Number.isFinite(next)) return;
+  const handleFluidVolumeChange = (next: number) => {
+    isDraggingVolRef.current = true;
     setLocalVolume(next);
     volSyncHoldUntilRef.current = performance.now() + 350;
     sendCmd('set-volume', { volume: next });
+  };
+
+  const handleFluidVolumeCommit = () => {
+    isDraggingVolRef.current = false;
+    volSyncHoldUntilRef.current = performance.now() + 350;
   };
 
   const handleToggleMute = () => {
@@ -737,7 +832,7 @@ export const MiniplayerApp: React.FC = () => {
             type="button"
             onClick={handleReturnToVisualSkin}
             title={`Switch back to ${SKIN_LABELS[lastVisualSkin]} view`}
-            className="flex items-center gap-1.5 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-[10.5px] font-semibold text-white/90 shadow-lg transition-all hover:border-white/35 hover:bg-black/85 hover:text-white cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-[10.5px] font-semibold text-white/90 shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:border-white/35 hover:bg-black/85 hover:text-white cursor-pointer"
           >
             {lastVisualSkin === 'vinyl' ? (
               <Disc3 className="h-3 w-3 text-[var(--aether-secondary)]" />
@@ -755,7 +850,7 @@ export const MiniplayerApp: React.FC = () => {
               onClick={handleCycleSkin}
               title={`Skin: ${SKIN_LABELS[skin]} (click to switch)`}
               aria-label={`Switch skin, current ${SKIN_LABELS[skin]}`}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
             >
               <SkinIcon className="h-3.5 w-3.5" />
             </button>
@@ -764,7 +859,7 @@ export const MiniplayerApp: React.FC = () => {
               onClick={() => void handleTogglePin()}
               title={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
               aria-label={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
-              className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border shadow-lg transition-all hover:scale-105 ${
+              className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:scale-105 ${
                 alwaysOnTop
                   ? 'border-white/25 bg-black/65 text-[var(--aether-secondary)] hover:bg-black/80'
                   : 'border-white/15 bg-black/65 text-white/60 hover:border-white/30 hover:bg-black/80 hover:text-white'
@@ -777,7 +872,7 @@ export const MiniplayerApp: React.FC = () => {
               onClick={handleExpandToMain}
               title="Restore Main Window"
               aria-label="Restore Main Window"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
             >
               <Maximize2 className="h-3.5 w-3.5" />
             </button>
@@ -786,7 +881,7 @@ export const MiniplayerApp: React.FC = () => {
               onClick={handleClose}
               title="Close Miniplayer"
               aria-label="Close Miniplayer"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/80 shadow-lg transition-all hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/80 shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -837,7 +932,7 @@ export const MiniplayerApp: React.FC = () => {
                       type="button"
                       dir={rtl ? 'rtl' : 'ltr'}
                       onClick={() => handleLyricLineSeek(line.start_ms)}
-                      className={`block w-full rounded-xl px-2 py-1.5 transition-all duration-200 cursor-pointer hover:bg-white/[0.06] ${
+                      className={`block w-full rounded-xl px-2 py-1.5 transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] duration-200 cursor-pointer hover:bg-white/[0.06] ${
                         rtl ? 'text-right lyric-rtl' : isDuetRight ? 'text-right' : 'text-left'
                       } ${isBg ? 'italic opacity-75' : ''} ${
                         isCurrent
@@ -1016,19 +1111,34 @@ export const MiniplayerApp: React.FC = () => {
           <div
             ref={seekTrackRef}
             onPointerDown={handleSeekPointerDown}
-            className="group/seek relative flex h-3.5 cursor-pointer items-center"
+            onPointerEnter={() => setSeekHovered(true)}
+            onPointerLeave={() => setSeekHovered(false)}
+            className="group/seek relative flex h-5 cursor-pointer touch-none items-center"
           >
-            <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/18">
+            <div
+              ref={seekTrackShellRef}
+              className="relative flex w-full items-center"
+              style={{ willChange: 'transform' }}
+            >
               <div
-                ref={seekFillRef}
-                className="absolute inset-y-0 left-0 right-0 rounded-full"
+                className="relative h-2 w-full overflow-hidden rounded-full bg-white/18"
                 style={{
-                  transform: `scaleX(${progressFrac})`,
-                  transformOrigin: 'left center',
+                  transform: seekHovered || seekDragging ? 'scaleY(1)' : 'scaleY(0.5)',
+                  transformOrigin: 'center center',
+                  transition: 'transform 180ms cubic-bezier(0.32, 0.72, 0, 1)',
                   willChange: 'transform',
-                  background: `linear-gradient(90deg, ${accent}, ${secondary})`,
                 }}
-              />
+              >
+                <div
+                  ref={seekFillRef}
+                  className="absolute inset-y-0 left-0 right-0 rounded-full"
+                  style={{
+                    transformOrigin: 'left center',
+                    willChange: 'transform',
+                    background: `linear-gradient(90deg, ${accent}, ${secondary})`,
+                  }}
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -1136,7 +1246,7 @@ export const MiniplayerApp: React.FC = () => {
           onClick={handleCycleSkin}
           title={`Skin: ${SKIN_LABELS[skin]} (click to switch)`}
           aria-label={`Switch skin, current ${SKIN_LABELS[skin]}`}
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
         >
           <SkinIcon className="h-3.5 w-3.5" />
         </button>
@@ -1146,7 +1256,7 @@ export const MiniplayerApp: React.FC = () => {
           onClick={() => setLyricsOpen((v) => !v)}
           title={lyricsOpen ? 'Collapse Lyrics Drawer' : 'Open Lyrics Drawer'}
           aria-label={lyricsOpen ? 'Collapse Lyrics Drawer' : 'Open Lyrics Drawer'}
-          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border shadow-lg transition-all hover:scale-105 ${
+          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:scale-105 ${
             lyricsOpen
               ? 'border-white/40 text-white'
               : 'border-white/15 bg-black/65 text-white/80 hover:border-white/30 hover:bg-black/80 hover:text-white'
@@ -1168,7 +1278,7 @@ export const MiniplayerApp: React.FC = () => {
           onClick={() => void handleTogglePin()}
           title={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
           aria-label={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
-          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border shadow-lg transition-all hover:scale-105 ${
+          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:scale-105 ${
             alwaysOnTop
               ? 'border-white/25 bg-black/65 text-[var(--aether-secondary)] hover:bg-black/80'
               : 'border-white/15 bg-black/65 text-white/60 hover:border-white/30 hover:bg-black/80 hover:text-white'
@@ -1182,7 +1292,7 @@ export const MiniplayerApp: React.FC = () => {
           onClick={handleExpandToMain}
           title="Restore Main Window"
           aria-label="Restore Main Window"
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
@@ -1192,7 +1302,7 @@ export const MiniplayerApp: React.FC = () => {
           onClick={handleClose}
           title="Close Miniplayer"
           aria-label="Close Miniplayer"
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/80 shadow-lg opacity-0 group-hover/mini:opacity-100 focus:opacity-100 transition-all duration-150 hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/80 shadow-lg opacity-0 group-hover/mini:opacity-100 focus:opacity-100 transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] duration-150 hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -1450,7 +1560,7 @@ export const MiniplayerApp: React.FC = () => {
                     ? `Loop A: ${formatSecPrecise(loopy.start_sec)} (click to update)`
                     : 'Set Loop Start (A)'
                 }
-                className={`flex h-6 min-w-[24px] cursor-pointer items-center justify-center rounded-md border px-1.5 text-[10px] font-bold transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`flex h-6 min-w-[24px] cursor-pointer items-center justify-center rounded-md border px-1.5 text-[10px] font-bold transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 ${
                   loopy?.start_sec != null
                     ? 'border-white/35 text-white shadow-sm'
                     : 'border-white/15 bg-black/45 text-white/75 hover:border-white/30 hover:bg-white/15 hover:text-white'
@@ -1475,7 +1585,7 @@ export const MiniplayerApp: React.FC = () => {
                     ? `Loop B: ${formatSecPrecise(loopy.end_sec)} (click to update)`
                     : 'Set Loop End (B)'
                 }
-                className={`flex h-6 min-w-[24px] cursor-pointer items-center justify-center rounded-md border px-1.5 text-[10px] font-bold transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`flex h-6 min-w-[24px] cursor-pointer items-center justify-center rounded-md border px-1.5 text-[10px] font-bold transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 ${
                   loopy?.end_sec != null
                     ? 'border-white/35 text-white shadow-sm'
                     : 'border-white/15 bg-black/45 text-white/75 hover:border-white/30 hover:bg-white/15 hover:text-white'
@@ -1497,7 +1607,7 @@ export const MiniplayerApp: React.FC = () => {
                     type="button"
                     onClick={() => sendCmd('toggle-loop')}
                     title={loopy?.loop_enabled ? 'Disable A–B Loop' : 'Enable A–B Loop'}
-                    className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border transition-all ${
+                    className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                       loopy?.loop_enabled
                         ? 'border-white/40 text-white'
                         : 'border-white/15 bg-black/45 text-white/65 hover:text-white'
@@ -1516,7 +1626,7 @@ export const MiniplayerApp: React.FC = () => {
                     type="button"
                     onClick={() => sendCmd('clear-loop')}
                     title="Clear A–B Loop"
-                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-white/15 bg-black/45 text-white/60 hover:border-rose-400/40 hover:bg-rose-500/30 hover:text-white transition-all"
+                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-white/15 bg-black/45 text-white/60 hover:border-rose-400/40 hover:bg-rose-500/30 hover:text-white transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <RotateCcw className="h-3 w-3" />
                   </button>
@@ -1601,19 +1711,15 @@ export const MiniplayerApp: React.FC = () => {
               >
                 <VolumeIcon className="h-3.5 w-3.5" />
               </button>
-              <input
-                type="range"
-                data-no-drag
-                aria-label="Miniplayer Volume"
+              <FluidSlider
+                value={localVolume}
                 min={0}
                 max={1}
                 step={0.01}
-                value={localVolume}
-                onPointerDown={() => {
-                  isDraggingVolRef.current = true;
-                }}
-                onChange={handleVolumeChange}
-                className="glass-range w-[76px]"
+                onChange={handleFluidVolumeChange}
+                onCommit={handleFluidVolumeCommit}
+                ariaLabel="Miniplayer Volume"
+                className="w-[76px]"
               />
             </div>
           </div>
@@ -1623,60 +1729,79 @@ export const MiniplayerApp: React.FC = () => {
             <div
               ref={seekTrackRef}
               onPointerDown={handleSeekPointerDown}
-              className="group/seek relative flex h-4 cursor-pointer items-center"
+              onPointerEnter={() => setSeekHovered(true)}
+              onPointerLeave={() => setSeekHovered(false)}
+              className="group/seek relative flex h-5 cursor-pointer touch-none items-center"
             >
-              <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/15">
-                {durationSec > 0 &&
-                  loopy?.skip_zones?.map((z) => (
+              <div
+                ref={seekTrackShellRef}
+                className="relative flex w-full items-center"
+                style={{ willChange: 'transform' }}
+              >
+                <div
+                  className="relative h-2 w-full overflow-hidden rounded-full bg-white/15"
+                  style={{
+                    transform: seekHovered || seekDragging ? 'scaleY(1)' : 'scaleY(0.5)',
+                    transformOrigin: 'center center',
+                    transition: 'transform 180ms cubic-bezier(0.32, 0.72, 0, 1)',
+                    willChange: 'transform',
+                  }}
+                >
+                  {durationSec > 0 &&
+                    loopy?.skip_zones?.map((z) => (
+                      <div
+                        key={z.id}
+                        className="skip-zone-stripes absolute inset-y-0"
+                        style={{
+                          left: `${(z.start_sec / durationSec) * 100}%`,
+                          width: `${Math.max(1, ((z.end_sec - z.start_sec) / durationSec) * 100)}%`,
+                        }}
+                      />
+                    ))}
+                  {aPct !== null && bPct !== null && bPct > aPct && (
                     <div
-                      key={z.id}
-                      className="skip-zone-stripes absolute inset-y-0"
+                      className="absolute inset-y-0 rounded-full"
                       style={{
-                        left: `${(z.start_sec / durationSec) * 100}%`,
-                        width: `${Math.max(1, ((z.end_sec - z.start_sec) / durationSec) * 100)}%`,
+                        left: `${aPct}%`,
+                        width: `${bPct - aPct}%`,
+                        opacity: loopy?.loop_enabled ? 0.9 : 0.45,
+                        background: `linear-gradient(90deg, ${accent}, ${secondary})`,
                       }}
                     />
-                  ))}
-                {aPct !== null && bPct !== null && bPct > aPct && (
+                  )}
                   <div
-                    className="absolute inset-y-0 rounded-full"
+                    ref={seekFillRef}
+                    className="absolute inset-y-0 left-0 right-0 rounded-full"
                     style={{
-                      left: `${aPct}%`,
-                      width: `${bPct - aPct}%`,
-                      opacity: loopy?.loop_enabled ? 0.9 : 0.45,
+                      transformOrigin: 'left center',
+                      willChange: 'transform',
                       background: `linear-gradient(90deg, ${accent}, ${secondary})`,
                     }}
                   />
+                </div>
+
+                {aPct !== null && (
+                  <span
+                    className="pointer-events-none absolute top-1/2 h-2.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/85"
+                    style={{ left: `${aPct}%` }}
+                  />
                 )}
-                <div
-                  ref={seekFillRef}
-                  className="absolute inset-y-0 left-0 right-0 rounded-full"
+                {bPct !== null && (
+                  <span
+                    className="pointer-events-none absolute top-1/2 h-2.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-300"
+                    style={{ left: `${bPct}%` }}
+                  />
+                )}
+                <span
+                  ref={seekThumbRef}
+                  className="pointer-events-none absolute top-1/2 left-0 -ml-[5px] h-2.5 w-2.5 rounded-full bg-white shadow"
                   style={{
-                    transform: `scaleX(${progressFrac})`,
-                    transformOrigin: 'left center',
-                    willChange: 'transform',
-                    background: `linear-gradient(90deg, ${accent}, ${secondary})`,
+                    opacity: seekHovered || seekDragging ? 1 : 0,
+                    transition: 'opacity 160ms cubic-bezier(0.32, 0.72, 0, 1)',
+                    willChange: 'transform, opacity',
                   }}
                 />
               </div>
-
-              {aPct !== null && (
-                <span
-                  className="pointer-events-none absolute top-1/2 h-2.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/85"
-                  style={{ left: `${aPct}%` }}
-                />
-              )}
-              {bPct !== null && (
-                <span
-                  className="pointer-events-none absolute top-1/2 h-2.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-300"
-                  style={{ left: `${bPct}%` }}
-                />
-              )}
-              <span
-                ref={seekThumbRef}
-                className="pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow opacity-0 group-hover/seek:opacity-100 transition-opacity"
-                style={{ left: `${progressFrac * 100}%` }}
-              />
             </div>
 
             <div className="flex items-center justify-between font-mono text-[10px] leading-none text-white/55">
@@ -1719,7 +1844,7 @@ export const MiniplayerApp: React.FC = () => {
                     type="button"
                     dir={rtl ? 'rtl' : 'ltr'}
                     onClick={() => handleLyricLineSeek(line.start_ms)}
-                    className={`block w-full rounded-xl px-2 py-1 transition-all duration-200 cursor-pointer hover:bg-white/[0.06] ${
+                    className={`block w-full rounded-xl px-2 py-1 transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] duration-200 cursor-pointer hover:bg-white/[0.06] ${
                       rtl ? 'text-right lyric-rtl' : 'text-left'
                     } ${
                       isCurrent

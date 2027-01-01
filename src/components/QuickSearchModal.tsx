@@ -1,19 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { APPLE_EASE } from '../lib/motion';
 import {
-  BarChart3,
   Calendar,
-  Chrome,
-  Clapperboard,
   Disc3,
   Heart,
   ListMusic,
   Loader2,
-  Mic2,
   Music,
-  PictureInPicture2,
   Play,
   Search,
-  Sliders,
   User,
   X,
 } from 'lucide-react';
@@ -70,7 +66,6 @@ export const QuickSearchModal: React.FC = () => {
   const open = usePlayerStore((s) => s.quickSearchOpen);
   const favorites = usePlayerStore((s) => s.favorites);
   const playlists = usePlayerStore((s) => s.playlists);
-  const currentTrack = usePlayerStore((s) => s.currentTrack);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
 
   const setQuickSearchOpen = usePlayerStore((s) => s.setQuickSearchOpen);
@@ -79,11 +74,6 @@ export const QuickSearchModal: React.FC = () => {
   const openPlaylist = usePlayerStore((s) => s.openPlaylist);
   const previewSpotifyEntity = usePlayerStore((s) => s.previewSpotifyEntity);
   const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
-  const setActiveView = usePlayerStore((s) => s.setActiveView);
-  const setCinemaOpen = usePlayerStore((s) => s.setCinemaOpen);
-  const setEqOpen = usePlayerStore((s) => s.setEqOpen);
-  const toggleMiniplayer = usePlayerStore((s) => s.toggleMiniplayer);
-  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
 
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SearchSourceFilter>('all');
@@ -307,86 +297,6 @@ export const QuickSearchModal: React.FC = () => {
         });
       });
 
-    // Quick Commands
-    const commands: PaletteItem[] = [
-      {
-        id: 'cmd-connect',
-        section: 'Commands',
-        title: 'Connect Chrome Accounts (Google & Spotify)',
-        subtitle: 'Sync your existing Chrome Spotify & YouTube Music sessions',
-        icon: <Chrome className="h-4 w-4 text-emerald-300" />,
-        onSelect: () => {
-          close();
-          openBrowserConnectModal();
-        },
-      },
-      {
-        id: 'cmd-lyrics',
-        section: 'Commands',
-        title: 'Open Spicy Lyrics',
-        subtitle: 'Word-by-word synced karaoke view (L)',
-        icon: <Mic2 className="h-4 w-4 text-[var(--aether-secondary)]" />,
-        onSelect: () => {
-          setActiveView('lyrics');
-          close();
-        },
-      },
-      {
-        id: 'cmd-cinema',
-        section: 'Commands',
-        title: 'Launch Cinema Mode',
-        subtitle: '8 full-screen audio-reactive visual styles (C)',
-        icon: <Clapperboard className="h-4 w-4 text-violet-300" />,
-        onSelect: () => {
-          if (currentTrack) setCinemaOpen(true);
-          close();
-        },
-      },
-      {
-        id: 'cmd-miniplayer',
-        section: 'Commands',
-        title: 'Toggle Floating Lyric Miniplayer',
-        subtitle: 'Always-on-top translucent PiP lyric window',
-        icon: <PictureInPicture2 className="h-4 w-4 text-cyan-300" />,
-        onSelect: () => {
-          void toggleMiniplayer();
-          close();
-        },
-      },
-      {
-        id: 'cmd-eq',
-        section: 'Commands',
-        title: 'Open 10-Band Equalizer & Crossfade',
-        subtitle: 'Real-time Web Audio DSP + FFT spectrum',
-        icon: <Sliders className="h-4 w-4 text-amber-300" />,
-        onSelect: () => {
-          setEqOpen(true);
-          close();
-        },
-      },
-      {
-        id: 'cmd-stats',
-        section: 'Commands',
-        title: 'Open Afterglow Listening Stats',
-        subtitle: 'Top tracks, artists & total listening time',
-        icon: <BarChart3 className="h-4 w-4 text-emerald-300" />,
-        onSelect: () => {
-          setActiveView('stats');
-          close();
-        },
-      },
-    ];
-
-    commands
-      .filter(
-        (c) =>
-          !q ||
-          c.title.toLowerCase().includes(q) ||
-          c.subtitle.toLowerCase().includes(q)
-      )
-      .slice(0, q ? 2 : 7)
-      .forEach((c) => out.push(c));
-
     return out;
   }, [
     query,
@@ -396,13 +306,7 @@ export const QuickSearchModal: React.FC = () => {
     livePlaylists,
     liveAlbums,
     liveArtists,
-    currentTrack,
     setQuickSearchOpen,
-    setActiveView,
-    setCinemaOpen,
-    toggleMiniplayer,
-    setEqOpen,
-    openBrowserConnectModal,
     openPlaylist,
     previewSpotifyEntity,
     openSpotifyArtist,
@@ -413,17 +317,19 @@ export const QuickSearchModal: React.FC = () => {
     setSelectedIdx(0);
   }, [items.length, query]);
 
-  if (!open) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      e.stopPropagation();
       setSelectedIdx((i) => Math.min(items.length - 1, i + 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      e.stopPropagation();
       setSelectedIdx((i) => Math.max(0, i - 1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
+      e.stopPropagation();
       if (query.trim().length > 0) {
         navigateToSearch(query.trim());
       } else if (items[selectedIdx]) {
@@ -431,20 +337,31 @@ export const QuickSearchModal: React.FC = () => {
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       setQuickSearchOpen(false);
     }
   };
 
   return (
-    <div
-      onClick={() => setQuickSearchOpen(false)}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 pt-[6%] px-4 pb-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={handleKeyDown}
-        className="glass-modal flex max-h-[85%] w-full max-w-2xl flex-col overflow-hidden rounded-3xl animate-fade-up"
-      >
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          onClick={() => setQuickSearchOpen(false)}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: APPLE_EASE }}
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 pt-[6%] px-4 pb-4"
+        >
+          <motion.div
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={handleKeyDown}
+            initial={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+            animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+            transition={{ duration: 0.22, ease: APPLE_EASE }}
+            className="glass-modal flex max-h-[85%] w-full max-w-2xl flex-col overflow-hidden rounded-3xl"
+          >
         {/* Spotlight Input */}
         <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3.5">
           <Search className="h-5 w-5 shrink-0 text-[var(--aether-secondary)]" />
@@ -462,7 +379,7 @@ export const QuickSearchModal: React.FC = () => {
           <button
             type="button"
             onClick={() => setQuickSearchOpen(false)}
-            className="rounded-full p-1 text-white/45 hover:bg-white/10 hover:text-white"
+            className="rounded-full p-1 text-white/45 hover:bg-white/10 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -475,7 +392,7 @@ export const QuickSearchModal: React.FC = () => {
               key={s.id}
               type="button"
               onClick={() => setSourceFilter(s.id)}
-              className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-all ${
+              className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 sourceFilter === s.id
                   ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow-sm'
                   : 'bg-white/[0.06] text-white/65 hover:bg-white/[0.12] hover:text-white'
@@ -510,7 +427,7 @@ export const QuickSearchModal: React.FC = () => {
                     type="button"
                     onMouseEnter={() => setSelectedIdx(idx)}
                     onClick={item.onSelect}
-                    className={`flex w-full min-h-[var(--row-height,48px)] items-center gap-3 rounded-2xl px-3 py-2 text-left transition-colors ${
+                    className={`flex w-full min-h-[var(--row-height,48px)] items-center gap-3 rounded-2xl px-3 py-2 text-left transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                       isSelected
                         ? 'bg-white/[0.14] text-white'
                         : 'text-white/80 hover:bg-white/[0.07]'
@@ -569,7 +486,9 @@ export const QuickSearchModal: React.FC = () => {
           <span>↑↓ Navigate · Enter Full Search Results</span>
           <span>Esc Close</span>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

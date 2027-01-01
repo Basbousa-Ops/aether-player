@@ -400,7 +400,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
             <button
               type="button"
               onClick={() => setEqMode('basic')}
-              className={`rounded-full px-2.5 py-1 transition-all ${
+              className={`rounded-full px-2.5 py-1 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 eqMode === 'basic'
                   ? 'bg-white text-black shadow'
                   : 'text-white/65 hover:text-white'
@@ -411,7 +411,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
             <button
               type="button"
               onClick={() => setEqMode('pro')}
-              className={`rounded-full px-2.5 py-1 transition-all ${
+              className={`rounded-full px-2.5 py-1 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 eqMode === 'pro'
                   ? 'bg-white text-black shadow'
                   : 'text-white/65 hover:text-white'
@@ -425,7 +425,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
           <button
             type="button"
             onClick={() => setEqEnabled(!eqEnabled)}
-            className={`flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
+            className={`flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
               eqEnabled
                 ? 'border-[var(--aether-accent)]/50 bg-[var(--aether-accent)]/20 text-white'
                 : 'border-white/12 bg-white/[0.05] text-white/60 hover:text-white'
@@ -439,7 +439,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
               }`}
             >
               <span
-                className={`inline-block h-3 w-3 rounded-full bg-white shadow transition-transform ${
+                className={`inline-block h-3 w-3 rounded-full bg-white shadow transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                   eqEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
                 }`}
               />
@@ -450,7 +450,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white"
+              className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
               aria-label="Close Equalizer"
             >
               <X className="h-4 w-4" />
@@ -565,7 +565,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
             <button
               type="button"
               onClick={() => setEqResponseView('response')}
-              className={`rounded-full px-2.5 py-0.5 transition-all ${
+              className={`rounded-full px-2.5 py-0.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 eqResponseView === 'response'
                   ? 'bg-white text-black shadow'
                   : 'text-white/60 hover:text-white'
@@ -576,7 +576,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
             <button
               type="button"
               onClick={() => setEqResponseView('spectrum')}
-              className={`rounded-full px-2.5 py-0.5 transition-all ${
+              className={`rounded-full px-2.5 py-0.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 eqResponseView === 'spectrum'
                   ? 'bg-white text-black shadow'
                   : 'text-white/60 hover:text-white'
@@ -803,12 +803,12 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
             type="button"
             onClick={() => setAutoPreamp(!autoPreamp)}
             aria-label="Toggle Auto preamp"
-            className={`h-6 w-11 shrink-0 rounded-full p-0.5 transition-colors ${
+            className={`h-6 w-11 shrink-0 rounded-full p-0.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
               autoPreamp ? 'bg-emerald-500' : 'bg-white/15'
             }`}
           >
             <div
-              className={`h-5 w-5 rounded-full bg-white transition-transform ${
+              className={`h-5 w-5 rounded-full bg-white transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                 autoPreamp ? 'translate-x-5' : 'translate-x-0'
               }`}
             />
@@ -833,7 +833,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
                 type="button"
                 onClick={() => setAuto8dSpeed(!auto8dSpeed)}
                 title="Modulate 8D pan speed with bass energy"
-                className={`rounded-full border px-2 py-1 text-[10px] font-semibold transition-all ${
+                className={`rounded-full border px-2 py-1 text-[10px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   auto8dSpeed
                     ? 'border-[var(--aether-accent)]/60 bg-[var(--aether-accent)]/20 text-white'
                     : 'border-white/12 bg-white/[0.05] text-white/60 hover:text-white'

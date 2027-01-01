@@ -1,6 +1,8 @@
 import React from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Calendar, ListMusic, Music, Play, Trash2, X } from 'lucide-react';
 import { formatReleaseDate, formatTime, getThumbnailUrl } from '../lib/format';
+import { APPLE_EASE, SPRING_PANEL } from '../lib/motion';
 import { usePlayerStore } from '../store/playerStore';
 
 export const QueueDrawer: React.FC = () => {
@@ -16,8 +18,6 @@ export const QueueDrawer: React.FC = () => {
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
   const clearUpcomingQueue = usePlayerStore((s) => s.clearUpcomingQueue);
 
-  if (!queueOpen) return null;
-
   const upcoming = queue
     .map((track, idx) => ({ track, idx }))
     .filter(({ idx }) => idx > queueIndex);
@@ -26,14 +26,26 @@ export const QueueDrawer: React.FC = () => {
   const currentRel = formatReleaseDate(currentTrack?.release_date);
 
   return (
-    <div
-      onClick={() => setQueueOpen(false)}
-      className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[2px]"
-    >
-      <aside
-        onClick={(e) => e.stopPropagation()}
-        className="glass-modal m-3 flex w-full max-w-sm flex-col rounded-3xl overflow-hidden animate-fade-up"
-      >
+    <AnimatePresence>
+      {queueOpen && (
+        <motion.div
+          key="queue-drawer-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: APPLE_EASE }}
+          onClick={() => setQueueOpen(false)}
+          className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[2px]"
+        >
+          <motion.aside
+            key="queue-drawer-panel"
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={SPRING_PANEL}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-modal m-3 flex w-full max-w-sm flex-col rounded-3xl overflow-hidden"
+          >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
           <div className="flex items-center gap-2">
@@ -48,7 +60,7 @@ export const QueueDrawer: React.FC = () => {
               <button
                 type="button"
                 onClick={clearUpcomingQueue}
-                className="rounded-full px-2.5 py-1 text-[11px] font-medium text-white/55 hover:bg-white/10 hover:text-white transition-colors"
+                className="rounded-full px-2.5 py-1 text-[11px] font-medium text-white/55 hover:bg-white/10 hover:text-white transition-colors active:scale-[0.97]"
               >
                 Clear
               </button>
@@ -56,7 +68,7 @@ export const QueueDrawer: React.FC = () => {
             <button
               type="button"
               onClick={() => setQueueOpen(false)}
-              className="rounded-full p-1 text-white/55 hover:bg-white/10 hover:text-white"
+              className="rounded-full p-1 text-white/55 hover:bg-white/10 hover:text-white transition-colors active:scale-[0.97]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -180,7 +192,9 @@ export const QueueDrawer: React.FC = () => {
             )}
           </div>
         </div>
-      </aside>
-    </div>
+          </motion.aside>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

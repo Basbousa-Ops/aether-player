@@ -162,6 +162,33 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
   const [prefs, setPrefs] = useState<GlassPrefs>(() => storeGlassPrefs || loadGlassPrefs());
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const blurCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const animStateRef = useRef({
+    t: 0,
+    energy: 0.08,
+    playFactor: 0,
+    ar: 139,
+    ag: 92,
+    ab: 246,
+    sr: 236,
+    sg: 72,
+    sb: 153,
+    rgbInit: false,
+    barPeaks: new Float32Array(32),
+  });
+  const liveConfigRef = useRef({
+    sceneId: prefs.sceneId,
+    reduceMotion: prefs.reduceMotion,
+    ar: 139,
+    ag: 92,
+    ab: 246,
+    sr: 236,
+    sg: 72,
+    sb: 153,
+    isPlaying,
+    frameRateLimit: performanceSettings.frameRateLimit,
+    autoPerformance: performanceSettings.autoPerformance,
+    energySaver: performanceSettings.energySaver,
+  });
 
   useEffect(() => {
     setPrefs(storeGlassPrefs);
@@ -217,6 +244,22 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
   const [ar, ag, ab] = hexToRgb(accent);
   const [sr, sg, sb] = hexToRgb(secondary);
   const boost = Math.min(1.25, Math.max(0.7, intensity));
+
+  // Keep live animation config in a ref so play/pause & color changes transition smoothly without resetting the canvas loop
+  liveConfigRef.current = {
+    sceneId: prefs.sceneId,
+    reduceMotion: prefs.reduceMotion,
+    ar,
+    ag,
+    ab,
+    sr,
+    sg,
+    sb,
+    isPlaying,
+    frameRateLimit: performanceSettings.frameRateLimit,
+    autoPerformance: performanceSettings.autoPerformance,
+    energySaver: performanceSettings.energySaver,
+  };
 
   const isThemeBgMode = !forceMusicBackground && prefs.backgroundMode === 'theme';
   const customBackground = ec.background;
@@ -296,29 +339,20 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
   }
 
   // Optional live audio-reactive scene canvas when scene != 'calm'
-  // Throttled cleanly by PerformanceSettings (energySaver 30fps cap, frameRateLimit 60/90/adaptive, autoPerformance)
+  // Persistent phase/color/energy state ensures play/pause & track changes glide seamlessly with zero jumps
+  const isCanvasActive = prefs.sceneId !== 'calm';
   useEffect(() => {
-    if (prefs.sceneId === 'calm') return;
+    if (!isCanvasActive) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     let raf = 0;
-    let t = 0;
-    let lastDrawAt = 0;
-    const barPeaks = new Float32Array(32);
+    let lastDrawAt = performance.now();
+    const state = animStateRef.current;
+    const barPeaks = state.barPeaks;
 
-    const targetFps = performanceSettings.energySaver
-      ? 30
-      : performanceSettings.frameRateLimit === '90'
-        ? 90
-        : performanceSettings.frameRateLimit === 'adaptive'
-          ? performanceSettings.autoPerformance && !isPlaying
-            ? 24
-            : 60
-          : 60;
-    const minFrameMs = 1000 / targetFps;
     const resScale = performanceSettings.energySaver ? 0.35 : 0.5;
 
     const resize = () => {
@@ -328,14 +362,53 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     resize();
     window.addEventListener('resize', resize);
 
-    const drawFrame = () => {
+    const drawFrame = (dtSec: number) => {
+      const cfg = liveConfigRef.current;
       const w = canvas.width;
       const h = canvas.height;
-      const energy = audioEngine.getBassEnergy ? audioEngine.getBassEnergy() : 0.15;
-      t += 0.012 + energy * 0.025;
+
+      if (!state.rgbInit) {
+        state.ar = cfg.ar;
+        state.ag = cfg.ag;
+        state.ab = cfg.ab;
+        state.sr = cfg.sr;
+        state.sg = cfg.sg;
+        state.sb = cfg.sb;
+        state.playFactor = cfg.isPlaying ? 1 : 0;
+        state.rgbInit = true;
+      }
+
+      // Smoothly ease play/pause state, audio energy, and accent/secondary colors
+      const targetPlay = cfg.isPlaying ? 1 : 0;
+      const playLerp = 1 - Math.exp(-dtSec * 2.4);
+      state.playFactor += (targetPlay - state.playFactor) * playLerp;
+
+      const rawEnergy = cfg.isPlaying && audioEngine.getBassEnergy ? audioEngine.getBassEnergy() : 0.06;
+      const energyLerp = 1 - Math.exp(-dtSec * (cfg.isPlaying ? 6.5 : 2.2));
+      state.energy += (rawEnergy - state.energy) * energyLerp;
+
+      const colorLerp = 1 - Math.exp(-dtSec * 3.0);
+      state.ar += (cfg.ar - state.ar) * colorLerp;
+      state.ag += (cfg.ag - state.ag) * colorLerp;
+      state.ab += (cfg.ab - state.ab) * colorLerp;
+      state.sr += (cfg.sr - state.sr) * colorLerp;
+      state.sg += (cfg.sg - state.sg) * colorLerp;
+      state.sb += (cfg.sb - state.sb) * colorLerp;
+
+      const ar = Math.round(state.ar);
+      const ag = Math.round(state.ag);
+      const ab = Math.round(state.ab);
+      const sr = Math.round(state.sr);
+      const sg = Math.round(state.sg);
+      const sb = Math.round(state.sb);
+      const energy = state.energy;
+
+      // Continuous time advance: glides smoothly between gentle idle drift (paused) and lively motion (playing)
+      state.t += dtSec * (0.28 + state.playFactor * 0.58 + energy * 1.15);
+      const t = state.t;
 
       ctx.clearRect(0, 0, w, h);
-      const scene = prefs.sceneId;
+      const scene = cfg.sceneId;
 
       if (scene === 'aurora') {
         // Vertical shimmering northern-lights curtains
@@ -806,16 +879,29 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
 
     const loop = (now: number) => {
       raf = 0;
-      if (document.hidden || prefs.reduceMotion) return;
-      if (now - lastDrawAt >= minFrameMs - 1.5) {
+      const cfg = liveConfigRef.current;
+      if (document.hidden || cfg.reduceMotion) return;
+      const targetFps = cfg.energySaver
+        ? 30
+        : cfg.frameRateLimit === '90'
+          ? 90
+          : cfg.frameRateLimit === 'adaptive'
+            ? cfg.autoPerformance && !cfg.isPlaying
+              ? 24
+              : 60
+            : 60;
+      const minFrameMs = 1000 / targetFps;
+      const elapsedMs = now - lastDrawAt;
+      if (elapsedMs >= minFrameMs - 1.5) {
         lastDrawAt = now;
-        drawFrame();
+        const dtSec = Math.min(0.1, Math.max(0.004, elapsedMs / 1000));
+        drawFrame(dtSec);
       }
       raf = window.requestAnimationFrame(loop);
     };
 
-    drawFrame();
-    if (!prefs.reduceMotion && !document.hidden) {
+    drawFrame(1 / 60);
+    if (!liveConfigRef.current.reduceMotion && !document.hidden) {
       raf = window.requestAnimationFrame(loop);
     }
 
@@ -825,7 +911,8 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
           window.cancelAnimationFrame(raf);
           raf = 0;
         }
-      } else if (!prefs.reduceMotion && !raf) {
+      } else if (!liveConfigRef.current.reduceMotion && !raf) {
+        lastDrawAt = performance.now();
         raf = window.requestAnimationFrame(loop);
       }
     };
@@ -836,20 +923,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       window.removeEventListener('resize', resize);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [
-    prefs.sceneId,
-    prefs.reduceMotion,
-    ar,
-    ag,
-    ab,
-    sr,
-    sg,
-    sb,
-    isPlaying,
-    performanceSettings.frameRateLimit,
-    performanceSettings.autoPerformance,
-    performanceSettings.energySaver,
-  ]);
+  }, [isCanvasActive, prefs.reduceMotion, performanceSettings.energySaver]);
 
   const canvasBlurClass = SOFT_BLUR_SCENES.has(prefs.sceneId)
     ? performanceSettings.energySaver
@@ -866,7 +940,8 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
         backgroundImage,
         transform: 'translateZ(0)',
         contain: 'layout style paint',
-        transition: 'background-color 0.8s ease, background-image 0.8s ease',
+        transition:
+          'background-color 0.8s cubic-bezier(0.32, 0.72, 0, 1), background-image 0.8s cubic-bezier(0.32, 0.72, 0, 1)',
       }}
     >
       <canvas

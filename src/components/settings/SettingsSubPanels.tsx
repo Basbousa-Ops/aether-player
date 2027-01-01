@@ -66,6 +66,8 @@ import type {
   ZoomPresetId,
 } from '../../types/aether';
 import { EqualizerPanel } from '../EqualizerPanel';
+import { FluidSlider } from '../ui/FluidSlider';
+import { SpringToggle } from '../ui/SpringToggle';
 
 export interface SettingsTabMeta {
   id: SettingsTab;
@@ -137,23 +139,7 @@ export const OVERGLOW_SETTINGS_TABS: SettingsTabMeta[] = [
   },
 ];
 
-const ToggleSwitch: React.FC<{
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  ariaLabel: string;
-}> = ({ checked, onChange, ariaLabel }) => (
-  <button
-    type="button"
-    role="switch"
-    aria-checked={checked}
-    aria-label={ariaLabel}
-    data-checked={checked ? 'true' : 'false'}
-    onClick={() => onChange(!checked)}
-    className="overglow-toggle"
-  >
-    <span className="overglow-toggle-knob" />
-  </button>
-);
+const ToggleSwitch = SpringToggle;
 
 const OverglowSlider: React.FC<{
   min: number;
@@ -163,39 +149,18 @@ const OverglowSlider: React.FC<{
   onChange: (next: number) => void;
   ariaLabel: string;
   className?: string;
-  /** When true, always disables fill/thumb position transition so external synced sliders mirror frame-for-frame with zero lag. */
   instant?: boolean;
-}> = ({ min, max, step = 1, value, onChange, ariaLabel, className = 'flex-1', instant = false }) => {
-  const [dragging, setDragging] = useState(false);
-  const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
-
-  return (
-    <div
-      className={`overglow-slider ${className}`}
-      data-dragging={dragging ? 'true' : 'false'}
-      data-instant={instant ? 'true' : 'false'}
-    >
-      <div className="overglow-slider-track">
-        <div className="overglow-slider-fill" style={{ width: `${pct}%` }} />
-      </div>
-      <div className="overglow-slider-thumb" style={{ left: `${pct}%` }} />
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        aria-label={ariaLabel}
-        onPointerDown={() => setDragging(true)}
-        onPointerUp={() => setDragging(false)}
-        onPointerCancel={() => setDragging(false)}
-        onBlur={() => setDragging(false)}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="overglow-slider-input"
-      />
-    </div>
-  );
-};
+}> = ({ min, max, step = 1, value, onChange, ariaLabel, className = 'flex-1' }) => (
+  <FluidSlider
+    min={min}
+    max={max}
+    step={step}
+    value={value}
+    onChange={onChange}
+    ariaLabel={ariaLabel}
+    className={className}
+  />
+);
 
 const SettingRow: React.FC<{
   title: string;
@@ -526,7 +491,7 @@ const PlaybackControlsCard: React.FC = () => {
               key={lvl}
               type="button"
               onClick={() => setNormalizeLevel(lvl)}
-              className={`rounded-full px-3 py-1 capitalize transition-all ${
+              className={`rounded-full px-3 py-1 capitalize transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 normalizeLevel === lvl
                   ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow'
                   : 'text-white/70 hover:text-white'
@@ -606,7 +571,7 @@ const PlaybackControlsCard: React.FC = () => {
               key={m.id}
               type="button"
               onClick={() => setRepeatMode(m.id)}
-              className={`rounded-full px-3 py-1 transition-all ${
+              className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 repeatMode === m.id
                   ? 'bg-white text-black shadow'
                   : 'text-white/70 hover:text-white'
@@ -741,7 +706,7 @@ const PlaybackVibesCard: React.FC = () => {
               key={preset.id}
               type="button"
               onClick={() => applyMusicVibe(preset.id)}
-              className={`rounded-2xl border p-3 text-left transition-all ${
+              className={`rounded-2xl border p-3 text-left transition-[transform,background-color,border-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 active
                   ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15 shadow'
                   : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
@@ -832,7 +797,7 @@ const LyricsFontsCard: React.FC = () => {
               key={f.id}
               type="button"
               onClick={() => updateLyricsSettings({ fontFamily: f.id })}
-              className={`group relative flex flex-col items-center justify-center gap-1.5 rounded-2xl border p-3.5 text-center transition-all ${
+              className={`group relative flex flex-col items-center justify-center gap-1.5 rounded-2xl border p-3.5 text-center transition-[transform,background-color,border-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 active
                   ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15 shadow'
                   : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
@@ -892,7 +857,7 @@ const LyricsStyleAndTimingCard: React.FC = () => {
               key={opt.id}
               type="button"
               onClick={() => updateLyricsSettings({ textSize: opt.id })}
-              className={`rounded-full px-3 py-1 transition-all ${
+              className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 lyricsSettings.textSize === opt.id
                   ? 'bg-white text-black shadow'
                   : 'text-white/70 hover:text-white'
@@ -920,7 +885,7 @@ const LyricsStyleAndTimingCard: React.FC = () => {
               key={opt.id}
               type="button"
               onClick={() => updateLyricsSettings({ highlightMode: opt.id })}
-              className={`rounded-full px-3 py-1 transition-all ${
+              className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 lyricsSettings.highlightMode === opt.id
                   ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow'
                   : 'text-white/70 hover:text-white'
@@ -1140,7 +1105,7 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
               key={mode.id}
               type="button"
               onClick={() => updateGlassPrefs({ backgroundMode: mode.id })}
-              className={`rounded-full px-3 py-1 transition-all ${
+              className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 glassPrefs.backgroundMode === mode.id
                   ? 'bg-white text-black shadow'
                   : 'text-white/70 hover:text-white'
@@ -1162,7 +1127,7 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
               key={preset.id}
               type="button"
               onClick={() => applyGlassPreset(preset.id as GlassPresetId)}
-              className={`rounded-full px-3 py-1 transition-all ${
+              className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 activeGlassPreset === preset.id
                   ? 'bg-white text-black shadow'
                   : 'text-white/70 hover:text-white'
@@ -1283,7 +1248,7 @@ const AppearanceFontsCard: React.FC = () => {
               key={f.id}
               type="button"
               onClick={() => updateAppearanceSettings({ appFont: f.id })}
-              className={`relative flex flex-col items-center justify-center gap-1.5 rounded-2xl border p-3 text-center transition-all ${
+              className={`relative flex flex-col items-center justify-center gap-1.5 rounded-2xl border p-3 text-center transition-[transform,background-color,border-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 active
                   ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15 shadow'
                   : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
@@ -1364,7 +1329,7 @@ const AppearanceZoomAndArtworkCard: React.FC = () => {
                 key={card.id}
                 type="button"
                 onClick={() => setZoomPercent(card.percent, card.id)}
-                className={`rounded-2xl border p-3 text-left transition-all ${
+                className={`rounded-2xl border p-3 text-left transition-[transform,background-color,border-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   active
                     ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15 shadow'
                     : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
@@ -1406,7 +1371,7 @@ const AppearanceZoomAndArtworkCard: React.FC = () => {
                 aria-label={`Set zoom to ${pct}%`}
               >
                 <span
-                  className={`h-3 w-3 rounded-full border transition-all ${
+                  className={`h-3 w-3 rounded-full border transition-[transform,background-color,border-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                     active
                       ? 'scale-125 border-white bg-[var(--aether-accent)] shadow'
                       : 'border-white/30 bg-white/15 group-hover:bg-white/40'
@@ -1452,7 +1417,7 @@ const AppearanceZoomAndArtworkCard: React.FC = () => {
               key={q.id}
               type="button"
               onClick={() => updateAppearanceSettings({ artworkQuality: q.id })}
-              className={`rounded-full px-3 py-1 transition-all ${
+              className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 appearanceSettings.artworkQuality === q.id
                   ? 'bg-white text-black shadow'
                   : 'text-white/70 hover:text-white'
@@ -1500,7 +1465,7 @@ const PerformancePanelCard: React.FC = () => {
               key={opt.id}
               type="button"
               onClick={() => updatePerformanceSettings({ frameRateLimit: opt.id })}
-              className={`rounded-full px-3 py-1 transition-all ${
+              className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 performanceSettings.frameRateLimit === opt.id
                   ? 'bg-white text-black shadow'
                   : 'text-white/70 hover:text-white'
@@ -1601,7 +1566,7 @@ const StorageQualityAndCacheCard: React.FC = () => {
               key={q.id}
               type="button"
               onClick={() => updateStorageSettings({ quality: q.id })}
-              className={`rounded-full px-3 py-1 transition-all ${
+              className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 storageSettings.quality === q.id
                   ? 'bg-white text-black shadow'
                   : 'text-white/70 hover:text-white'
@@ -1634,7 +1599,7 @@ const StorageQualityAndCacheCard: React.FC = () => {
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
             <div
-              className="h-full rounded-full bg-[var(--aether-accent)] transition-all"
+              className="h-full rounded-full bg-[var(--aether-accent)] transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]"
               style={{ width: `${fillPct}%` }}
             />
           </div>
@@ -1651,7 +1616,7 @@ const StorageQualityAndCacheCard: React.FC = () => {
               key={opt.value}
               type="button"
               onClick={() => updateStorageSettings({ cacheLimitMb: opt.value })}
-              className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-all ${
+              className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 storageSettings.cacheLimitMb === opt.value
                   ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow'
                   : 'glass-pill text-white/75 hover:text-white'
@@ -2156,7 +2121,7 @@ const ConnectionsDiscordAndProxyCard: React.FC = () => {
               key={opt.id}
               type="button"
               onClick={() => updateConnectionsSettings({ discordShowAs: opt.id })}
-              className={`rounded-full px-3.5 py-1 transition-all ${
+              className={`rounded-full px-3.5 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 connectionsSettings.discordShowAs === opt.id
                   ? 'bg-indigo-500 text-white shadow'
                   : 'text-white/70 hover:text-white'
@@ -2392,7 +2357,7 @@ const KeyboardShortcutsCard: React.FC<{ searchQuery?: string }> = ({
                     return (
                       <div
                         key={def.id}
-                        className={`flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 transition-all ${
+                        className={`flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 transition-[background-color,border-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                           isCapturing
                             ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/15'
                             : 'border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.05]'
@@ -2406,7 +2371,7 @@ const KeyboardShortcutsCard: React.FC<{ searchQuery?: string }> = ({
                           onClick={() =>
                             setCapturingId((prev) => (prev === def.id ? null : def.id))
                           }
-                          className={`shrink-0 rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold transition-all ${
+                          className={`shrink-0 rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                             isCapturing
                               ? 'bg-[var(--aether-accent)] text-[#0d0b14] animate-pulse'
                               : currentCombo

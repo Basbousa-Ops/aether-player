@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { APPLE_EASE } from '../lib/motion';
 import {
   Calendar,
   Check,
@@ -62,7 +64,7 @@ const InstrumentalDots: React.FC<{ progress: number }> = ({ progress }) => (
       return (
         <span
           key={dotIdx}
-          className="h-2.5 w-2.5 rounded-full transition-all duration-300"
+          className="h-2.5 w-2.5 rounded-full transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
           style={{
             backgroundColor: 'var(--aether-accent, #7c6cff)',
             opacity: 0.25 + dotProgress * 0.75,
@@ -480,7 +482,7 @@ export const LyricsView: React.FC = () => {
                 onClick={() => updateLyricsSettings({ showTranslation: !showTranslation })}
                 disabled={translationLoading}
                 title="Toggle live AI translation"
-                className={`flex flex-1 items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-semibold transition-all cursor-pointer ${
+                className={`flex flex-1 items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] cursor-pointer ${
                   showTranslation
                     ? 'border-[var(--aether-accent)]/60 bg-[var(--aether-accent)]/25 text-white'
                     : 'border-white/10 bg-white/[0.05] text-white/70 hover:text-white'
@@ -498,7 +500,7 @@ export const LyricsView: React.FC = () => {
                 onClick={() => updateLyricsSettings({ showRomanization: !showRomanization })}
                 disabled={translationLoading}
                 title="Toggle phonetic romanization"
-                className={`flex flex-1 items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-semibold transition-all cursor-pointer ${
+                className={`flex flex-1 items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] cursor-pointer ${
                   showRomanization
                     ? 'border-[var(--aether-secondary)]/60 bg-[var(--aether-secondary)]/25 text-white'
                     : 'border-white/10 bg-white/[0.05] text-white/70 hover:text-white'
@@ -609,7 +611,7 @@ export const LyricsView: React.FC = () => {
                 }}
                 disabled={!isSynced && plainLines.length === 0}
                 title="Select 1–4 lines to create a Liquid Glass quote card"
-                className={`flex items-center justify-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold transition-all disabled:opacity-40 cursor-pointer ${
+                className={`flex items-center justify-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] disabled:opacity-40 cursor-pointer ${
                   shareMode
                     ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)]/30 text-white'
                     : 'glass-pill text-white/80 hover:text-white'
@@ -775,7 +777,7 @@ export const LyricsView: React.FC = () => {
                       seekTo(Math.max(0, line.start_ms - offsetMs));
                     }}
                     style={blurStyle}
-                    className={`group block w-full rounded-2xl px-4 py-2 transition-all duration-300 ease-out cursor-pointer hover:bg-white/[0.04] hover:blur-none ${
+                    className={`group block w-full rounded-2xl px-4 py-2 transition-[transform,opacity,background-color] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] cursor-pointer hover:bg-white/[0.04] hover:blur-none ${
                       rtl
                         ? 'text-right lyric-rtl'
                         : isDuetRight
@@ -794,7 +796,7 @@ export const LyricsView: React.FC = () => {
                     }`}
                   >
                     <div
-                      className={`font-bold tracking-tight leading-snug transition-all duration-300 ${
+                      className={`font-bold tracking-tight leading-snug transition-colors duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                         isBg
                           ? 'text-base sm:text-lg'
                           : isCurrent
@@ -892,7 +894,7 @@ export const LyricsView: React.FC = () => {
                   onClick={() => {
                     if (shareMode) toggleSelectLine(idx);
                   }}
-                  className={`rounded-xl px-3 py-1.5 transition-all ${
+                  className={`rounded-xl px-3 py-1.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                     shareMode ? 'cursor-pointer hover:bg-white/[0.06]' : ''
                   } ${
                     isSelected
@@ -981,28 +983,43 @@ export const LyricsView: React.FC = () => {
         )}
 
         {/* Free-Scroll "Resume sync" floating pill */}
-        {freeScrolling && isSynced && !shareMode && (
-          <button
-            type="button"
-            onClick={handleResumeSync}
-            className="accent-glow-btn absolute bottom-5 right-6 z-20 flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white shadow-2xl animate-fade-up cursor-pointer"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Resume sync
-          </button>
-        )}
+        <AnimatePresence>
+          {freeScrolling && isSynced && !shareMode && (
+            <motion.button
+              type="button"
+              onClick={handleResumeSync}
+              initial={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+              animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+              exit={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+              transition={{ duration: 0.18, ease: APPLE_EASE }}
+              className="accent-glow-btn absolute bottom-5 right-6 z-20 flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white shadow-2xl cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Resume sync
+            </motion.button>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* Switch Lyrics Modal */}
-      {switchModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
-          onClick={() => setSwitchModalOpen(false)}
-        >
-          <div
-            className="glass-panel flex max-h-[82vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#0c0f1d]/95 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {switchModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2, ease: APPLE_EASE }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+            onClick={() => setSwitchModalOpen(false)}
           >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+              animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+              exit={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+              transition={{ duration: 0.22, ease: APPLE_EASE }}
+              className="glass-panel flex max-h-[82vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#0c0f1d]/95 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
             <div className="flex items-center justify-between border-b border-white/10 px-6 py-4">
               <div>
                 <h3 className="text-base font-bold text-white">Switch Lyrics</h3>
@@ -1023,7 +1040,7 @@ export const LyricsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSwitchTab('candidates')}
-                className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] cursor-pointer ${
                   switchTab === 'candidates'
                     ? 'bg-white text-black'
                     : 'bg-white/5 text-white/70 hover:text-white'
@@ -1035,7 +1052,7 @@ export const LyricsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSwitchTab('custom')}
-                className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] cursor-pointer ${
                   switchTab === 'custom'
                     ? 'bg-white text-black'
                     : 'bg-white/5 text-white/70 hover:text-white'
@@ -1150,20 +1167,30 @@ export const LyricsView: React.FC = () => {
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </motion.div>
+        </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Quote Card Preview Modal */}
-      {quoteCardUrl && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
-          onClick={() => setQuoteCardUrl(null)}
-        >
-          <div
-            className="glass-panel flex max-h-[90vh] w-full max-w-md flex-col items-center gap-4 overflow-hidden rounded-3xl border border-white/15 bg-[#0c0f1d]/95 p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {quoteCardUrl && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2, ease: APPLE_EASE }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
+            onClick={() => setQuoteCardUrl(null)}
           >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+              animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+              exit={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+              transition={{ duration: 0.22, ease: APPLE_EASE }}
+              className="glass-panel flex max-h-[90vh] w-full max-w-md flex-col items-center gap-4 overflow-hidden rounded-3xl border border-white/15 bg-[#0c0f1d]/95 p-5 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
             <div className="flex w-full items-center justify-between">
               <h3 className="text-sm font-bold text-white">Lyric Quote Card</h3>
               <button
@@ -1197,9 +1224,10 @@ export const LyricsView: React.FC = () => {
                 Download PNG
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </motion.div>
+        </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

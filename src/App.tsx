@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AlertCircle, CheckCircle2, FileCode2, Info, X } from 'lucide-react';
+import { APPLE_EASE, SPRING_PANEL } from './lib/motion';
 import { api, isTauriEnv } from './lib/tauri';
 import { applyDocumentLanguage } from './lib/i18n';
 import { audioEngine } from './lib/audioEngine';
@@ -244,32 +246,43 @@ const MainDesktopApp: React.FC = () => {
 
       {/* Main Split Workspace: Full-height Resizable Sidebar + Right Column (TitleBar + [Main, RightPanel] + PlayerBar) */}
       <div className="relative z-10 flex flex-1 min-h-0 min-w-0 gap-[var(--gap,12px)] overflow-hidden p-[var(--gap,12px)]">
-        {sidebarOpen && (
-          <div className="relative flex min-h-0 shrink-0">
-            <Sidebar width={effectiveSidebarWidth} compact={effectiveSidebarWidth <= 80} />
-            {/* Draggable Resize Handle */}
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                setDragWidth(sidebarWidth);
-                setIsResizingSidebar(true);
-              }}
-              onDoubleClick={() => {
-                const next = sidebarWidth <= 80 ? 304 : 72;
-                setDragWidth(null);
-                setSidebarWidth(next);
-              }}
-              title="Drag to resize sidebar (double-click for compact rail)"
-              className={`group absolute -right-2.5 inset-y-0 z-20 flex w-2.5 cursor-col-resize items-center justify-center ${
-                isResizingSidebar ? 'opacity-100' : 'opacity-0 hover:opacity-100'
-              } transition-opacity`}
+        <AnimatePresence initial={false} mode="popLayout">
+          {sidebarOpen && (
+            <motion.div
+              key="sidebar-shell"
+              initial={{ x: -effectiveSidebarWidth, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: -effectiveSidebarWidth, opacity: 0 }}
+              transition={SPRING_PANEL}
+              className="relative flex min-h-0 shrink-0"
             >
-              <div className="h-16 w-1 rounded-full bg-white/30 group-hover:bg-[var(--aether-accent)] transition-colors" />
-            </div>
-          </div>
-        )}
+              <div className="flex min-h-0 overflow-hidden rounded-[var(--radius,26px)]">
+                <Sidebar width={effectiveSidebarWidth} compact={effectiveSidebarWidth <= 80} />
+              </div>
+              {/* Draggable Resize Handle */}
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setDragWidth(sidebarWidth);
+                  setIsResizingSidebar(true);
+                }}
+                onDoubleClick={() => {
+                  const next = sidebarWidth <= 80 ? 304 : 72;
+                  setDragWidth(null);
+                  setSidebarWidth(next);
+                }}
+                title="Drag to resize sidebar (double-click for compact rail)"
+                className={`group absolute -right-2.5 inset-y-0 z-20 flex w-2.5 cursor-col-resize items-center justify-center ${
+                  isResizingSidebar ? 'opacity-100' : 'opacity-0 hover:opacity-100'
+                } transition-opacity`}
+              >
+                <div className="h-16 w-1 rounded-full bg-white/30 group-hover:bg-[var(--aether-accent)] transition-colors" />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Right Side: Top Floating Pills -> [Main + RightPanel] -> Full-width Floating Capsule PlayerBar */}
         <div className="relative flex flex-1 min-h-0 min-w-0 flex-col gap-[var(--gap,12px)] overflow-visible">
@@ -280,13 +293,29 @@ const MainDesktopApp: React.FC = () => {
             onToggleRightPanel={() => setRightOpen(!rightOpen)}
           />
           <div className="flex flex-1 min-h-0 min-w-0 gap-[var(--gap,12px)] overflow-hidden">
-            <main
+            <motion.main
               key={activeView}
-              className="animate-view-enter flex-1 min-w-0 overflow-hidden"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: APPLE_EASE }}
+              className="flex-1 min-w-0 overflow-hidden"
             >
               {renderView()}
-            </main>
-            <RightPanel />
+            </motion.main>
+            <AnimatePresence initial={false} mode="popLayout">
+              {rightOpen && (
+                <motion.div
+                  key="right-panel-shell"
+                  initial={{ x: '100%', opacity: 0 }}
+                  animate={{ x: 0, opacity: 1 }}
+                  exit={{ x: '100%', opacity: 0 }}
+                  transition={SPRING_PANEL}
+                  className="flex h-full min-h-0 shrink-0 overflow-hidden"
+                >
+                  <RightPanel open />
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           <PlayerBar />
@@ -303,58 +332,77 @@ const MainDesktopApp: React.FC = () => {
       <CinemaMode />
 
       {/* Drag-and-Drop .css Theme Overlay */}
-      {cssDropActive && (
-        <div className="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center bg-black/55 backdrop-blur-md animate-fade-up">
-          <div className="glass-panel flex flex-col items-center gap-3 rounded-3xl border border-[var(--accent)]/60 px-10 py-8 text-center shadow-2xl">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent)]/20 text-[var(--accent)]">
-              <FileCode2 className="h-7 w-7" />
+      <AnimatePresence>
+        {cssDropActive && (
+          <motion.div
+            key="css-drop-overlay"
+            initial={{ opacity: 0, scale: 0.97 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.97 }}
+            transition={{ duration: 0.18, ease: APPLE_EASE }}
+            className="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center bg-black/55 backdrop-blur-md"
+          >
+            <div className="glass-panel flex flex-col items-center gap-3 rounded-3xl border border-[var(--accent)]/60 px-10 py-8 text-center shadow-2xl">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent)]/20 text-[var(--accent)]">
+                <FileCode2 className="h-7 w-7" />
+              </div>
+              <div className="text-lg font-bold text-white">
+                Drop .css theme to import
+              </div>
+              <div className="text-xs text-white/65">
+                Applies immediately to Overglow Themes Studio
+              </div>
             </div>
-            <div className="text-lg font-bold text-white">
-              Drop .css theme to import
-            </div>
-            <div className="text-xs text-white/65">
-              Applies immediately to Overglow Themes Studio
-            </div>
-          </div>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Floating Glass Toast Notification */}
-      {toastMessage && (
-        <div className="pointer-events-auto fixed right-5 top-15 z-[60] max-w-sm animate-fade-up">
-          <div className="glass-modal flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-xs font-medium text-white shadow-2xl">
-            {toastType === 'success' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-            ) : toastType === 'error' ? (
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-            ) : (
-              <Info className="h-4 w-4 shrink-0 text-[var(--aether-secondary)]" />
-            )}
-            <span className="flex-1 leading-snug">{toastMessage}</span>
-            <button
-              type="button"
-              onClick={clearToast}
-              className="rounded-full p-0.5 text-white/45 hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            key="app-toast"
+            initial={{ opacity: 0, y: -8, scale: 0.96, filter: 'blur(2px)' }}
+            animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, y: -8, scale: 0.96, filter: 'blur(2px)' }}
+            transition={{ duration: 0.18, ease: APPLE_EASE }}
+            className="pointer-events-auto fixed right-5 top-15 z-[60] max-w-sm"
+          >
+            <div className="glass-modal flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-xs font-medium text-white shadow-2xl">
+              {toastType === 'success' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              ) : toastType === 'error' ? (
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+              ) : (
+                <Info className="h-4 w-4 shrink-0 text-[var(--aether-secondary)]" />
+              )}
+              <span className="flex-1 leading-snug">{toastMessage}</span>
+              <button
+                type="button"
+                onClick={clearToast}
+                className="rounded-full p-0.5 text-white/45 hover:bg-white/10 hover:text-white transition-colors active:scale-[0.97]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };
 
 export function App() {
+  const reduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
   const isMiniplayer =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('window') === 'miniplayer';
 
-  if (isMiniplayer) {
-    return <MiniplayerApp />;
-  }
-
-  return <MainDesktopApp />;
+  return (
+    <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'}>
+      {isMiniplayer ? <MiniplayerApp /> : <MainDesktopApp />}
+    </MotionConfig>
+  );
 }
 
 export default App;

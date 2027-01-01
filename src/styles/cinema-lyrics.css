@@ -26,7 +26,7 @@
   }
 }
 .cinema-word-smooth.cinema-word-active {
-  animation: cw-smooth 1.4s ease-in-out infinite;
+  animation: cw-smooth 1.4s cubic-bezier(0.32, 0.72, 0, 1) infinite;
 }
 
 /* 2. Glow */
@@ -43,7 +43,7 @@
   }
 }
 .cinema-word-glow.cinema-word-active {
-  animation: cw-glow 1.1s ease-in-out infinite;
+  animation: cw-glow 1.1s cubic-bezier(0.32, 0.72, 0, 1) infinite;
 }
 
 /* 3. Wave */
@@ -59,7 +59,7 @@
   }
 }
 .cinema-word-wave.cinema-word-active {
-  animation: cw-wave 1.15s ease-in-out infinite;
+  animation: cw-wave 1.15s cubic-bezier(0.32, 0.72, 0, 1) infinite;
   animation-delay: var(--cw-delay);
 }
 
@@ -134,7 +134,7 @@
   }
 }
 .cinema-word-afterimage.cinema-word-active {
-  animation: cw-afterimage 1.1s ease-in-out infinite;
+  animation: cw-afterimage 1.1s cubic-bezier(0.32, 0.72, 0, 1) infinite;
 }
 
 /* 8. Float */
@@ -147,7 +147,7 @@
   }
 }
 .cinema-word-float.cinema-word-active {
-  animation: cw-float 1.8s ease-in-out infinite;
+  animation: cw-float 1.8s cubic-bezier(0.32, 0.72, 0, 1) infinite;
   animation-delay: var(--cw-delay);
 }
 
@@ -206,7 +206,7 @@
   }
 }
 .cinema-word-jelly.cinema-word-active {
-  animation: cw-jelly 0.85s ease-in-out infinite;
+  animation: cw-jelly 0.85s cubic-bezier(0.32, 0.72, 0, 1) infinite;
   animation-delay: var(--cw-delay);
 }
 
@@ -224,7 +224,7 @@
 }
 .cinema-word-swing.cinema-word-active {
   transform-origin: center top;
-  animation: cw-swing 1s ease-in-out infinite;
+  animation: cw-swing 1s cubic-bezier(0.32, 0.72, 0, 1) infinite;
   animation-delay: var(--cw-delay);
 }
 
@@ -256,7 +256,7 @@
 }
 .cinema-word-letter-bars.cinema-word-active {
   padding-bottom: 2px;
-  animation: cw-letter-bars 0.7s ease-in-out infinite;
+  animation: cw-letter-bars 0.7s cubic-bezier(0.32, 0.72, 0, 1) infinite;
   animation-delay: var(--cw-delay);
 }
 
@@ -322,7 +322,7 @@
   }
 }
 .cinema-word-sparks.cinema-word-active {
-  animation: cw-sparks 0.75s ease-in-out infinite;
+  animation: cw-sparks 0.75s cubic-bezier(0.32, 0.72, 0, 1) infinite;
   animation-delay: var(--cw-delay);
 }
 
@@ -342,7 +342,7 @@
   }
 }
 .cinema-word-on-fire.cinema-word-active {
-  animation: cw-on-fire 0.7s ease-in-out infinite;
+  animation: cw-on-fire 0.7s cubic-bezier(0.32, 0.72, 0, 1) infinite;
 }
 
 /* 19. Rise up */
@@ -485,7 +485,7 @@
   }
 }
 .cinema-word-pulse.cinema-word-active {
-  animation: cw-pulse 0.8s ease-in-out infinite;
+  animation: cw-pulse 0.8s cubic-bezier(0.32, 0.72, 0, 1) infinite;
 }
 
 /* 27. Blur in */
@@ -502,7 +502,7 @@
   }
 }
 .cinema-word-blur-in.cinema-word-active {
-  animation: cw-blur-in 0.42s ease-out forwards;
+  animation: cw-blur-in 0.42s cubic-bezier(0.32, 0.72, 0, 1) forwards;
 }
 
 /* 28. Tilt */
@@ -515,38 +515,38 @@
   }
 }
 .cinema-word-tilt.cinema-word-active {
-  animation: cw-tilt 1.2s ease-in-out infinite;
+  animation: cw-tilt 1.2s cubic-bezier(0.32, 0.72, 0, 1) infinite;
 }
 
 /* Words tab preview continuous loop animation */
-.cinema-word-preview-loop.cinema-word-smooth { animation: cw-smooth 1.5s ease-in-out infinite; }
-.cinema-word-preview-loop.cinema-word-glow { animation: cw-glow 1.3s ease-in-out infinite; }
-.cinema-word-preview-loop.cinema-word-wave { animation: cw-wave 1.1s ease-in-out infinite; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-magnifier { animation: cw-magnifier 1.4s ease-in-out infinite alternate; }
+.cinema-word-preview-loop.cinema-word-smooth { animation: cw-smooth 1.5s cubic-bezier(0.32, 0.72, 0, 1) infinite; }
+.cinema-word-preview-loop.cinema-word-glow { animation: cw-glow 1.3s cubic-bezier(0.32, 0.72, 0, 1) infinite; }
+.cinema-word-preview-loop.cinema-word-wave { animation: cw-wave 1.1s cubic-bezier(0.32, 0.72, 0, 1) infinite; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-magnifier { animation: cw-magnifier 1.4s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; }
 .cinema-word-preview-loop.cinema-word-color-flow { animation: cw-color-flow 2.4s linear infinite; }
-.cinema-word-preview-loop.cinema-word-focus { animation: cw-focus 1.3s ease-in-out infinite alternate; }
-.cinema-word-preview-loop.cinema-word-afterimage { animation: cw-afterimage 1.2s ease-in-out infinite; }
-.cinema-word-preview-loop.cinema-word-float { animation: cw-float 1.6s ease-in-out infinite; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-bounce { animation: cw-bounce 0.9s ease-in-out infinite; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-pop-up { animation: cw-pop-up 1.2s ease-in-out infinite alternate; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-jelly { animation: cw-jelly 0.9s ease-in-out infinite; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-swing { animation: cw-swing 1.1s ease-in-out infinite; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-bass-hit { animation: cw-bass-hit 0.5s ease-in-out infinite alternate; }
-.cinema-word-preview-loop.cinema-word-letter-bars { animation: cw-letter-bars 0.8s ease-in-out infinite; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-focus { animation: cw-focus 1.3s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; }
+.cinema-word-preview-loop.cinema-word-afterimage { animation: cw-afterimage 1.2s cubic-bezier(0.32, 0.72, 0, 1) infinite; }
+.cinema-word-preview-loop.cinema-word-float { animation: cw-float 1.6s cubic-bezier(0.32, 0.72, 0, 1) infinite; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-bounce { animation: cw-bounce 0.9s cubic-bezier(0.32, 0.72, 0, 1) infinite; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-pop-up { animation: cw-pop-up 1.2s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-jelly { animation: cw-jelly 0.9s cubic-bezier(0.32, 0.72, 0, 1) infinite; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-swing { animation: cw-swing 1.1s cubic-bezier(0.32, 0.72, 0, 1) infinite; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-bass-hit { animation: cw-bass-hit 0.5s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; }
+.cinema-word-preview-loop.cinema-word-letter-bars { animation: cw-letter-bars 0.8s cubic-bezier(0.32, 0.72, 0, 1) infinite; animation-delay: var(--cw-delay); }
 .cinema-word-preview-loop.cinema-word-glitch { animation: cw-glitch 0.65s steps(2, end) infinite; }
 .cinema-word-preview-loop.cinema-word-neon-sign { animation: cw-neon-sign 2s linear infinite; }
-.cinema-word-preview-loop.cinema-word-sparks { animation: cw-sparks 0.85s ease-in-out infinite; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-on-fire { animation: cw-on-fire 0.75s ease-in-out infinite; }
-.cinema-word-preview-loop.cinema-word-rise-up { animation: cw-rise-up 1.2s ease-in-out infinite alternate; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-drop-in { animation: cw-drop-in 1.2s ease-in-out infinite alternate; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-slide-in { animation: cw-slide-in 1.2s ease-in-out infinite alternate; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-flip { animation: cw-flip 1.4s ease-in-out infinite alternate; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-spin { animation: cw-spin 1.3s ease-in-out infinite alternate; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-domino { animation: cw-domino 1.2s ease-in-out infinite alternate; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-sparks { animation: cw-sparks 0.85s cubic-bezier(0.32, 0.72, 0, 1) infinite; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-on-fire { animation: cw-on-fire 0.75s cubic-bezier(0.32, 0.72, 0, 1) infinite; }
+.cinema-word-preview-loop.cinema-word-rise-up { animation: cw-rise-up 1.2s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-drop-in { animation: cw-drop-in 1.2s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-slide-in { animation: cw-slide-in 1.2s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-flip { animation: cw-flip 1.4s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-spin { animation: cw-spin 1.3s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-domino { animation: cw-domino 1.2s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; animation-delay: var(--cw-delay); }
 .cinema-word-preview-loop.cinema-word-typewriter { animation: cw-typewriter 1.1s steps(4, end) infinite alternate; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-pulse { animation: cw-pulse 0.85s ease-in-out infinite; }
-.cinema-word-preview-loop.cinema-word-blur-in { animation: cw-blur-in 1.3s ease-in-out infinite alternate; animation-delay: var(--cw-delay); }
-.cinema-word-preview-loop.cinema-word-tilt { animation: cw-tilt 1.2s ease-in-out infinite; }
+.cinema-word-preview-loop.cinema-word-pulse { animation: cw-pulse 0.85s cubic-bezier(0.32, 0.72, 0, 1) infinite; }
+.cinema-word-preview-loop.cinema-word-blur-in { animation: cw-blur-in 1.3s cubic-bezier(0.32, 0.72, 0, 1) infinite alternate; animation-delay: var(--cw-delay); }
+.cinema-word-preview-loop.cinema-word-tilt { animation: cw-tilt 1.2s cubic-bezier(0.32, 0.72, 0, 1) infinite; }
 
 [data-reduce-motion="true"] .cinema-word-active,
 [data-reduce-motion="true"] .cinema-word-preview-loop {

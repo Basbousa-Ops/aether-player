@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
+import { APPLE_EASE, SPRING_SNAPPY } from '../lib/motion';
 import {
   Calendar,
   Clock,
@@ -317,12 +319,17 @@ export const HomeView: React.FC = () => {
   };
 
   return (
-    <div className="aether-scroll animate-view-enter h-full overflow-y-auto px-2 pt-1 pb-6 space-y-5 min-w-0">
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.22, ease: APPLE_EASE }}
+      className="aether-scroll h-full overflow-y-auto px-2 pt-1 pb-6 space-y-5 min-w-0"
+    >
       {/* 1. Overglow Cinematic Hero Banner (Theme-Adaptive + Subtle Specular Sheen) */}
       <section
         onPointerMove={handleHeroPointerMove}
         onPointerLeave={handleHeroPointerLeave}
-        className="hero-banner @container group relative overflow-hidden rounded-[var(--radius,26px)] border border-white/[0.11] px-7 py-6 min-h-[224px] flex flex-col justify-between transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
+        className="hero-banner @container group relative overflow-hidden rounded-[var(--radius,26px)] border border-white/[0.11] px-7 py-6 min-h-[224px] flex flex-col justify-between transition-[border-color,box-shadow] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
         style={{
           background:
             'radial-gradient(ellipse 68% 85% at 88% 18%, color-mix(in srgb, var(--accent, var(--aether-accent)) 30%, transparent) 0%, transparent 64%), radial-gradient(ellipse 56% 78% at 14% 92%, color-mix(in srgb, var(--aether-secondary) 24%, transparent) 0%, transparent 62%), linear-gradient(125deg, rgba(16,15,24,0.86) 0%, color-mix(in srgb, var(--accent, var(--aether-accent)) 20%, rgba(18,16,28,0.88)) 100%)',
@@ -417,7 +424,7 @@ export const HomeView: React.FC = () => {
                 void playTrack(heroTrack, favorites.length ? favorites : [heroTrack], 0);
               }
             }}
-            className="flex items-center gap-2 rounded-[var(--button-radius,24px)] bg-[var(--play-bg,var(--accent,var(--aether-accent)))] px-6 py-2.5 text-[13.5px] font-bold text-[var(--play-color,var(--ink,#080c14))] shadow-lg hover:brightness-110 hover:-translate-y-0.5 active:scale-[0.96] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            className="flex items-center gap-2 rounded-[var(--button-radius,24px)] bg-[var(--play-bg,var(--accent,var(--aether-accent)))] px-6 py-2.5 text-[13.5px] font-bold text-[var(--play-color,var(--ink,#080c14))] shadow-lg hover:brightness-110 hover:-translate-y-0.5 active:scale-[0.97] transition-[transform,filter] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]"
           >
             {isPlaying ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}
             <span>{isPlaying ? 'Pause' : 'Play'}</span>
@@ -426,7 +433,7 @@ export const HomeView: React.FC = () => {
           <button
             type="button"
             onClick={handleSurpriseMe}
-            className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.96]"
+            className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.97]"
           >
             <Sparkles className="h-4 w-4 text-white/80" />
             <span>Surprise me</span>
@@ -437,7 +444,7 @@ export const HomeView: React.FC = () => {
               type="button"
               onClick={() => void toggleFavorite(heroTrack)}
               title="Like song"
-              className="flex h-10 w-10 items-center justify-center rounded-full text-rose-400 hover:bg-white/10 active:scale-[0.96] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-rose-400 hover:bg-white/10 active:scale-[0.97] transition-[transform,background-color,color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]"
             >
               <Heart className={`h-4.5 w-4.5 ${isHeroLiked ? 'fill-rose-400' : ''}`} />
             </button>
@@ -446,7 +453,7 @@ export const HomeView: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveView('stats')}
-            className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.96]"
+            className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.97]"
           >
             <Star className="h-4 w-4 fill-white/80 text-white/80" />
             <span>Afterglow</span>
@@ -480,7 +487,7 @@ export const HomeView: React.FC = () => {
             <div
               key={bar.key}
               title={bar.title}
-              className="w-2 rounded-full transition-all duration-300"
+              className="w-2 rounded-full transition-[background-color,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
               style={{
                 height: `${bar.height}px`,
                 backgroundColor: bar.isToday
@@ -506,13 +513,20 @@ export const HomeView: React.FC = () => {
             key={id}
             type="button"
             onClick={() => setActiveChip(id)}
-            className={`rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+            className={`relative rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-[transform,color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
               activeChip === id
-                ? 'bg-white text-[#14111b] shadow-sm'
+                ? 'text-[#14111b]'
                 : 'glass-pill text-white/80 hover:text-white'
             }`}
           >
-            {label}
+            {activeChip === id && (
+              <motion.span
+                layoutId="home-filter-pill"
+                transition={SPRING_SNAPPY}
+                className="pointer-events-none absolute inset-0 rounded-full bg-white shadow-sm"
+              />
+            )}
+            <span className="relative z-10">{label}</span>
           </button>
         ))}
 
@@ -533,7 +547,7 @@ export const HomeView: React.FC = () => {
           onClick={() => void refreshHome()}
           disabled={homeLoading}
           title="Refresh Home Feed"
-          className="glass-pill flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:text-white active:scale-[0.96] disabled:opacity-50"
+          className="glass-pill flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:text-white active:scale-[0.97] disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${homeLoading ? 'animate-spin' : ''}`} />
         </button>
@@ -576,7 +590,12 @@ export const HomeView: React.FC = () => {
 
       {/* Spotify Sign-In Invite when disconnected */}
       {!spotifyStatus?.connected && (
-        <section className="glass-panel rounded-3xl p-8 text-center space-y-4 border-emerald-400/25 animate-fade-up">
+        <motion.section
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: APPLE_EASE }}
+          className="glass-panel rounded-3xl p-8 text-center space-y-4 border-emerald-400/25"
+        >
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/15">
             <span className="h-4 w-4 rounded-full bg-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.95)]" />
           </div>
@@ -591,12 +610,12 @@ export const HomeView: React.FC = () => {
           <button
             type="button"
             onClick={() => void loginSpotify()}
-            className="inline-flex items-center gap-2 rounded-full border border-emerald-300/50 bg-emerald-500 px-6 py-2.5 text-xs font-extrabold text-black hover:bg-emerald-400 transition-all shadow-[0_8px_24px_-6px_rgba(16,185,129,0.7)]"
+            className="inline-flex items-center gap-2 rounded-full border border-emerald-300/50 bg-emerald-500 px-6 py-2.5 text-xs font-extrabold text-black hover:bg-emerald-400 transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] shadow-[0_8px_24px_-6px_rgba(16,185,129,0.7)]"
           >
             <LogIn className="h-4 w-4" />
             <span>Sign in with Spotify</span>
           </button>
-        </section>
+        </motion.section>
       )}
 
       {/* Recently Played Strip */}
@@ -734,7 +753,7 @@ export const HomeView: React.FC = () => {
                             handleCardClick(card, section.cards!);
                           }
                         }}
-                        className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-all hover:-translate-y-1 ${
+                        className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-[transform,background-color,border-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-1 active:scale-[0.97] ${
                           isCurrent ? 'border-white/30 bg-white/[0.14]' : ''
                         }`}
                       >
@@ -774,7 +793,7 @@ export const HomeView: React.FC = () => {
 
                           {/* Hover Play / Opening Spinner */}
                           <div
-                            className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-all duration-200 shadow-xl ${
+                            className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] shadow-xl ${
                               isOpening
                                 ? 'opacity-100 translate-y-0'
                                 : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
@@ -825,7 +844,7 @@ export const HomeView: React.FC = () => {
                             void playTrack(track, section.items, tIdx);
                           }
                         }}
-                        className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-all hover:-translate-y-1 ${
+                        className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-[transform,background-color,border-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-1 active:scale-[0.97] ${
                           isCurrent ? 'border-white/30 bg-white/[0.14]' : ''
                         }`}
                       >
@@ -843,7 +862,7 @@ export const HomeView: React.FC = () => {
                               <Music className="h-9 w-9 text-white/25" />
                             </div>
                           )}
-                          <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 shadow-xl">
+                          <div className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] shadow-xl">
                             <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
                           </div>
                         </div>
@@ -879,6 +898,6 @@ export const HomeView: React.FC = () => {
           </p>
         </div>
       ) : null}
-    </div>
+    </motion.div>
   );
 };

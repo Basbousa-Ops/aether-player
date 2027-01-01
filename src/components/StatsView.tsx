@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { APPLE_EASE } from '../lib/motion';
 import {
   Calendar,
   ChevronLeft,
@@ -86,17 +88,21 @@ export const StatsView: React.FC = () => {
     if (!storyOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setStoryOpen(false);
       } else if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
+        e.stopPropagation();
         setSlideIndex((i) => (i + 1 < totalSlides ? i + 1 : 0));
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
+        e.stopPropagation();
         setSlideIndex((i) => Math.max(0, i - 1));
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [storyOpen, totalSlides]);
 
   const maxTrackPlays = Math.max(
@@ -177,7 +183,7 @@ export const StatsView: React.FC = () => {
           <button
             type="button"
             onClick={launchStory}
-            className="flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white shadow-lg transition-transform hover:scale-[1.03] active:scale-[0.98]"
+            className="flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white shadow-lg transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:scale-[1.03] active:scale-[0.97]"
             style={{
               background:
                 'linear-gradient(135deg, var(--aether-accent), var(--aether-secondary))',
@@ -202,7 +208,7 @@ export const StatsView: React.FC = () => {
       <button
         type="button"
         onClick={launchStory}
-        className="group relative w-full overflow-hidden rounded-3xl border border-white/15 p-5 text-left transition-all hover:border-white/25"
+        className="group relative w-full overflow-hidden rounded-3xl border border-white/15 p-5 text-left transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:border-white/25 active:scale-[0.99]"
         style={{
           background:
             'linear-gradient(120deg, rgba(168,85,247,0.22), rgba(56,189,248,0.16), rgba(244,114,182,0.18))',
@@ -328,9 +334,9 @@ export const StatsView: React.FC = () => {
                         </div>
                         <div className="ml-8 h-1.5 w-[calc(100%-2rem)] overflow-hidden rounded-full bg-white/[0.08]">
                           <div
-                            className="h-full rounded-full transition-all duration-700"
+                            className="h-full w-full origin-left rounded-full transition-transform duration-700 ease-[cubic-bezier(0.32,0.72,0,1)]"
                             style={{
-                              width: `${pct}%`,
+                              transform: `scaleX(${pct / 100})`,
                               background:
                                 'linear-gradient(90deg, var(--aether-accent), var(--aether-secondary))',
                             }}
@@ -390,9 +396,9 @@ export const StatsView: React.FC = () => {
                         </div>
                         <div className="ml-8 h-1.5 w-[calc(100%-2rem)] overflow-hidden rounded-full bg-white/[0.08]">
                           <div
-                            className="h-full rounded-full transition-all duration-700"
+                            className="h-full w-full origin-left rounded-full transition-transform duration-700 ease-[cubic-bezier(0.32,0.72,0,1)]"
                             style={{
-                              width: `${pct}%`,
+                              transform: `scaleX(${pct / 100})`,
                               background:
                                 'linear-gradient(90deg, var(--aether-secondary), #f472b6)',
                             }}
@@ -467,18 +473,23 @@ export const StatsView: React.FC = () => {
       )}
 
       {/* 6-Slide Afterglow Story Deck Overlay */}
-      {storyOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-2xl p-4 sm:p-6 select-none"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Afterglow Story Deck"
-        >
-          {/* Animated radial glow + starfield backdrop */}
-          <div
-            className="pointer-events-none absolute inset-0 transition-all duration-700"
-            style={{ background: STORY_SLIDE_GRADIENTS[slideIndex] }}
-          />
+      <AnimatePresence>
+        {storyOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.22, ease: APPLE_EASE }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-2xl p-4 sm:p-6 select-none"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Afterglow Story Deck"
+          >
+            {/* Animated radial glow + starfield backdrop */}
+            <div
+              className="pointer-events-none absolute inset-0 transition-opacity duration-700 ease-[cubic-bezier(0.32,0.72,0,1)]"
+              style={{ background: STORY_SLIDE_GRADIENTS[slideIndex] }}
+            />
           <div className="pointer-events-none absolute inset-0 overflow-hidden">
             {STAR_POINTS.map((star, idx) => (
               <span
@@ -497,7 +508,13 @@ export const StatsView: React.FC = () => {
           </div>
 
           {/* Story Card Container */}
-          <div className="relative z-10 flex w-full max-w-2xl flex-col overflow-hidden rounded-[2rem] border border-white/15 bg-black/45 backdrop-blur-2xl shadow-2xl min-h-[520px] max-h-[86vh]">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 8, filter: 'blur(2px)' }}
+            animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, scale: 0.95, y: 8, filter: 'blur(2px)' }}
+            transition={{ duration: 0.24, ease: APPLE_EASE }}
+            className="relative z-10 flex w-full max-w-2xl flex-col overflow-hidden rounded-[2rem] border border-white/15 bg-black/45 backdrop-blur-2xl shadow-2xl min-h-[520px] max-h-[86vh]"
+          >
             {/* Top Progress Bars & Header */}
             <div className="px-6 pt-5 pb-3 space-y-3">
               <div className="grid grid-cols-6 gap-1.5">
@@ -510,9 +527,9 @@ export const StatsView: React.FC = () => {
                     className="h-1.5 w-full overflow-hidden rounded-full bg-white/15 transition-colors hover:bg-white/25"
                   >
                     <div
-                      className="h-full rounded-full transition-all duration-500"
+                      className="h-full w-full origin-left rounded-full transition-transform duration-500 ease-[cubic-bezier(0.32,0.72,0,1)]"
                       style={{
-                        width: idx <= slideIndex ? '100%' : '0%',
+                        transform: idx <= slideIndex ? 'scaleX(1)' : 'scaleX(0)',
                         background:
                           idx === slideIndex
                             ? 'linear-gradient(90deg, var(--aether-accent), var(--aether-secondary))'
@@ -534,7 +551,7 @@ export const StatsView: React.FC = () => {
                   type="button"
                   onClick={() => setStoryOpen(false)}
                   title="Close Story Deck (Esc)"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white/75 hover:bg-white/20 hover:text-white transition-colors"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white/75 hover:bg-white/20 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -820,7 +837,7 @@ export const StatsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={goNextSlide}
-                  className="flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white"
+                  className="flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white transition-transform duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   style={{
                     background:
                       'linear-gradient(135deg, var(--aether-accent), var(--aether-secondary))',
@@ -833,15 +850,16 @@ export const StatsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setStoryOpen(false)}
-                  className="flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-bold text-white hover:bg-white/25 transition-colors"
+                  className="flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-bold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                 >
                   Done
                 </button>
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </motion.div>
+        </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

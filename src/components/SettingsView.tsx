@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Search, X } from 'lucide-react';
+import { motion } from 'motion/react';
+import { APPLE_EASE, SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore } from '../store/playerStore';
 import {
   OVERGLOW_SETTINGS_TABS,
@@ -109,14 +111,21 @@ export const SettingsView: React.FC = () => {
                   setSettingsTab(t.id);
                   if (isSearching) setSearchQuery('');
                 }}
-                className={`group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform duration-150 active:scale-95 ${
+                className={`group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-[transform,opacity,background-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   active
-                    ? 'bg-white/[0.16] ring-1 ring-white/25 shadow-sm'
+                    ? 'opacity-100'
                     : 'opacity-80 hover:bg-white/[0.08] hover:opacity-100'
                 }`}
               >
+                {active && (
+                  <motion.span
+                    layoutId="settings-tab-pill"
+                    transition={SPRING_SNAPPY}
+                    className="pointer-events-none absolute inset-0 rounded-xl bg-white/[0.16] ring-1 ring-white/25 shadow-sm"
+                  />
+                )}
                 <span
-                  className={`flex h-7 w-7 items-center justify-center rounded-[9px] shadow-sm ${t.squircleClass}`}
+                  className={`relative z-10 flex h-7 w-7 items-center justify-center rounded-[9px] shadow-sm ${t.squircleClass}`}
                 >
                   {t.icon}
                 </span>
@@ -146,18 +155,25 @@ export const SettingsView: React.FC = () => {
                     setSettingsTab(t.id);
                     if (isSearching) setSearchQuery('');
                   }}
-                  className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold transition-colors ${
+                  className={`relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold transition-[transform,color,background-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                     active
-                      ? 'bg-white/[0.14] text-white shadow-sm'
+                      ? 'text-white'
                       : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
                   }`}
                 >
+                  {active && (
+                    <motion.span
+                      layoutId="settings-tab-pill"
+                      transition={SPRING_SNAPPY}
+                      className="pointer-events-none absolute inset-0 rounded-xl bg-white/[0.14] shadow-sm"
+                    />
+                  )}
                   <span
-                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] shadow-sm ${t.squircleClass}`}
+                    className={`relative z-10 flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] shadow-sm ${t.squircleClass}`}
                   >
                     {t.icon}
                   </span>
-                  <span className="truncate">{t.label}</span>
+                  <span className="relative z-10 truncate">{t.label}</span>
                 </button>
               );
             })}
@@ -215,9 +231,12 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Rendered Panels or Live Cross-Tab Search Results */}
-        <div
+        <motion.div
           key={isSearching ? 'search' : settingsTab}
-          className="animate-tab-enter space-y-4"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.2, ease: APPLE_EASE }}
+          className="space-y-4"
         >
           {matchingSections.length === 0 ? (
             <div className="glass-panel rounded-3xl py-14 px-6 text-center space-y-2.5">
@@ -246,7 +265,7 @@ export const SettingsView: React.FC = () => {
                             setSettingsTab(tabMeta.id);
                             setSearchQuery('');
                           }}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold text-white/85 hover:bg-white/[0.12] hover:text-white transition-colors"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold text-white/85 hover:bg-white/[0.12] hover:text-white transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                         >
                           <span
                             className={`flex h-4 w-4 items-center justify-center rounded-[5px] ${tabMeta.squircleClass}`}
@@ -266,7 +285,7 @@ export const SettingsView: React.FC = () => {
               })}
             </div>
           )}
-        </div>
+        </motion.div>
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { FluidPopover } from './ui/FluidPopover';
 import {
   ArrowLeftRight,
   Calendar,
@@ -283,7 +284,7 @@ export const SearchView: React.FC = () => {
             handleOpenEntity(ent);
           }
         }}
-        className="glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-all hover:-translate-y-1"
+        className="glass-card group cursor-pointer rounded-2xl p-3 flex flex-col transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-1 active:scale-[0.98]"
       >
         <div
           className={`relative mb-3 aspect-square w-full overflow-hidden bg-white/[0.06] border border-white/[0.09] ${
@@ -326,7 +327,7 @@ export const SearchView: React.FC = () => {
           )}
 
           <div
-            className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-all duration-200 shadow-xl ${
+            className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] shadow-xl ${
               isOpening
                 ? 'opacity-100 translate-y-0'
                 : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
@@ -509,43 +510,46 @@ export const SearchView: React.FC = () => {
                     <ListPlus className="h-3.5 w-3.5" />
                   </button>
 
-                  {playlistMenuTrackId === track.id && (
-                    <div className="glass-modal absolute right-0 top-8 z-40 w-48 rounded-2xl p-1.5 text-xs animate-fade-up">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          addToQueue(track);
-                          setPlaylistMenuTrackId(null);
-                        }}
-                        className="w-full rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/10"
-                      >
-                        Add to Up Next Queue
-                      </button>
-                      <div className="my-1 h-px bg-white/10" />
-                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white/40">
-                        Add to Playlist
-                      </div>
-                      {playlists.length === 0 ? (
-                        <div className="px-2.5 py-1.5 text-[11px] text-white/40">
-                          No playlists yet
-                        </div>
-                      ) : (
-                        playlists.slice(0, 14).map((pl) => (
-                          <button
-                            key={pl.id}
-                            type="button"
-                            onClick={() => {
-                              void addTrackToPlaylist(pl.id, track);
-                              setPlaylistMenuTrackId(null);
-                            }}
-                            className="block w-full truncate rounded-xl px-2.5 py-1.5 text-left text-white/80 hover:bg-white/10"
-                          >
-                            {pl.name}
-                          </button>
-                        ))
-                      )}
+                  <FluidPopover
+                    open={playlistMenuTrackId === track.id}
+                    origin="top right"
+                    offset={{ y: -4 }}
+                    className="glass-modal absolute right-0 top-8 z-40 w-48 rounded-2xl p-1.5 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addToQueue(track);
+                        setPlaylistMenuTrackId(null);
+                      }}
+                      className="w-full rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/10 transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+                    >
+                      Add to Up Next Queue
+                    </button>
+                    <div className="my-1 h-px bg-white/10" />
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white/40">
+                      Add to Playlist
                     </div>
-                  )}
+                    {playlists.length === 0 ? (
+                      <div className="px-2.5 py-1.5 text-[11px] text-white/40">
+                        No playlists yet
+                      </div>
+                    ) : (
+                      playlists.slice(0, 14).map((pl) => (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => {
+                            void addTrackToPlaylist(pl.id, track);
+                            setPlaylistMenuTrackId(null);
+                          }}
+                          className="block w-full truncate rounded-xl px-2.5 py-1.5 text-left text-white/80 hover:bg-white/10 transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+                        >
+                          {pl.name}
+                        </button>
+                      ))
+                    )}
+                  </FluidPopover>
                 </div>
 
                 <button
@@ -604,7 +608,7 @@ export const SearchView: React.FC = () => {
 
         {/* Auto-detected Spotify / YTM URL Import Banner */}
         {detectedUrl && (
-          <div className="glass-panel flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-2xl border-white/20 p-4 animate-fade-up">
+          <div className="glass-panel flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-2xl border-white/20 p-4">
             <div className="flex items-center gap-3">
               <div
                 className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
@@ -660,7 +664,7 @@ export const SearchView: React.FC = () => {
                   setTab('songs');
                 }
               }}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
+              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 sourceFilter === s.id
                   ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow-md'
                   : 'glass-pill text-white/70 hover:text-white'
@@ -687,7 +691,7 @@ export const SearchView: React.FC = () => {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`rounded-full px-3.5 py-1 text-[11.5px] font-semibold transition-all ${
+                className={`rounded-full px-3.5 py-1 text-[11.5px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   tab === t.id
                     ? 'bg-white text-black shadow-md'
                     : 'glass-pill text-white/65 hover:text-white'
@@ -745,7 +749,7 @@ export const SearchView: React.FC = () => {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') handleOpenEntity(top);
                             }}
-                            className="glass-card group relative cursor-pointer rounded-3xl p-5 space-y-4 hover:bg-white/[0.09] transition-all"
+                            className="glass-card group relative cursor-pointer rounded-3xl p-5 space-y-4 hover:bg-white/[0.09] transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98]"
                           >
                             <div
                               className={`h-24 w-24 overflow-hidden border border-white/15 bg-white/[0.06] shadow-2xl ${
@@ -782,7 +786,7 @@ export const SearchView: React.FC = () => {
                             </div>
 
                             <div
-                              className={`absolute bottom-5 right-5 flex h-12 w-12 items-center justify-center rounded-full accent-glow-btn shadow-xl transition-all ${
+                              className={`absolute bottom-5 right-5 flex h-12 w-12 items-center justify-center rounded-full accent-glow-btn shadow-xl transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                                 isTopOpening
                                   ? 'opacity-100 scale-100'
                                   : 'opacity-90 group-hover:opacity-100 group-hover:scale-105'
@@ -942,7 +946,7 @@ export const SearchView: React.FC = () => {
                       setQuery(item);
                       setStoreSearchQuery(item);
                     }}
-                    className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/80 hover:text-white hover:bg-white/15 transition-all"
+                    className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/80 hover:text-white hover:bg-white/15 transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <Search className="h-3 w-3 text-white/45" />
                     {item}

@@ -107,7 +107,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           onClick={() => (onToggleSidebar ? onToggleSidebar() : setActiveView('library'))}
           title={sidebarOpen ? 'Hide Sidebar' : 'Show Sidebar'}
-          className={`glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+          className={`glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
             sidebarOpen
               ? 'bg-white/[0.14] text-white/95 border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
               : 'text-white/55 hover:text-white'
@@ -122,9 +122,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             disabled={!canGoBack}
             onClick={goBack}
             title="Back (Alt+Left)"
-            className={`flex h-7 w-7 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            className={`flex h-7 w-7 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
               canGoBack
-                ? 'text-white/75 hover:bg-white/[0.12] hover:text-white active:scale-[0.96]'
+                ? 'text-white/75 hover:bg-white/[0.12] hover:text-white active:scale-[0.97]'
                 : 'text-white/25 cursor-not-allowed'
             }`}
           >
@@ -136,9 +136,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             disabled={!canGoForward}
             onClick={goForward}
             title="Forward (Alt+Right)"
-            className={`flex h-7 w-7 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            className={`flex h-7 w-7 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
               canGoForward
-                ? 'text-white/75 hover:bg-white/[0.12] hover:text-white active:scale-[0.96]'
+                ? 'text-white/75 hover:bg-white/[0.12] hover:text-white active:scale-[0.97]'
                 : 'text-white/25 cursor-not-allowed'
             }`}
           >
@@ -150,7 +150,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           onClick={() => setActiveView('home')}
           title="Home"
-          className={`glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+          className={`glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
             activeView === 'home'
               ? 'bg-white/[0.16] text-white border-white/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
               : 'text-white/75 hover:text-white'
@@ -163,7 +163,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <button
           type="button"
           onClick={() => setQuickSearchOpen(true)}
-          className="glass-pill group flex h-9 flex-1 min-w-[140px] max-w-[440px] items-center gap-2.5 rounded-full px-4 text-left text-[13px] text-white/55 hover:text-white/90 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98]"
+          className="glass-pill group flex h-9 flex-1 min-w-[140px] max-w-[440px] items-center gap-2.5 rounded-full px-4 text-left text-[13px] text-white/55 hover:text-white/90 transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
         >
           <Search className="h-4 w-4 shrink-0 text-white/50 group-hover:text-white/85 transition-colors duration-200" />
           <span className="truncate">
@@ -186,7 +186,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={onToggleRightPanel}
             title={rightOpen ? 'Close Queue / Lyrics / Details Panel' : 'Open Queue / Lyrics / Details Panel'}
-            className={`glass-pill flex h-9 w-9 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+            className={`glass-pill flex h-9 w-9 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
               rightOpen
                 ? 'bg-white/[0.16] text-white border-white/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
                 : 'text-white/75 hover:text-white'
@@ -206,7 +206,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               ? `Signed in as ${spotifyStatus.display_name || 'Spotify'} — click to sync`
               : 'Sign in with Spotify'
           }
-          className="glass-pill flex h-9 w-9 items-center justify-center rounded-full text-white/80 hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+          className="glass-pill flex h-9 w-9 items-center justify-center rounded-full text-white/80 hover:text-white transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
         >
           <User className="h-4 w-4" />
         </button>
@@ -216,7 +216,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={handleMinimize}
             aria-label="Minimize"
-            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-white/[0.12] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-white/[0.12] hover:text-white transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
@@ -224,7 +224,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={() => void handleToggleMaximize()}
             aria-label={maximized ? 'Restore' : 'Maximize'}
-            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-white/[0.12] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-white/[0.12] hover:text-white transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             {maximized ? (
               <Minimize2 className="h-3 w-3" />
@@ -236,7 +236,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={handleClose}
             aria-label="Close"
-            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-rose-500/80 hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+            className="flex h-6 w-7 items-center justify-center rounded-full text-white/65 hover:bg-rose-500/80 hover:text-white transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <X className="h-3.5 w-3.5" />
           </button>

@@ -179,7 +179,7 @@ export const LocalFilesView: React.FC = () => {
                   type="button"
                   onClick={() => void removeLocalFolder(folder)}
                   title="Remove folder"
-                  className="rounded-full p-0.5 text-white/45 hover:bg-rose-500/20 hover:text-rose-300"
+                  className="rounded-full p-0.5 text-white/45 hover:bg-rose-500/20 hover:text-rose-300 transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -204,7 +204,7 @@ export const LocalFilesView: React.FC = () => {
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-white/50 hover:bg-white/10 hover:text-white"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-white/50 hover:bg-white/10 hover:text-white transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
             >
               <X className="h-3 w-3" />
             </button>
@@ -293,7 +293,7 @@ export const LocalFilesView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void toggleFavorite(track)}
-                      className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/10 ${
+                      className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/10 transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                         isFav ? 'text-rose-400' : 'text-white/45 hover:text-white'
                       }`}
                     >

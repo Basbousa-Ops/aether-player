@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { APPLE_EASE } from '../lib/motion';
 import {
   Calendar,
   Check,
@@ -48,12 +50,10 @@ export const TrackCreditsModal: React.FC = () => {
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  if (!track) return null;
-
-  const analysis = trackAnalysis[track.id] ?? null;
-  const artUrl = getThumbnailUrl(track.artwork_url, proxyPort, 'card', artworkQuality);
-  const releaseLabel = formatReleaseDate(track.release_date);
-  const artistSegments = splitArtistSegments(track.artist);
+  const analysis = track ? (trackAnalysis[track.id] ?? null) : null;
+  const artUrl = track ? getThumbnailUrl(track.artwork_url, proxyPort, 'card', artworkQuality) : null;
+  const releaseLabel = track ? formatReleaseDate(track.release_date) : '';
+  const artistSegments = track ? splitArtistSegments(track.artist) : [];
 
   const handleArtistClick = async (artistName: string) => {
     const clean = artistName.trim();
@@ -88,21 +88,31 @@ export const TrackCreditsModal: React.FC = () => {
   };
 
   const sourceLabel =
-    track.source === 'spotify'
+    track?.source === 'spotify'
       ? 'Spotify'
-      : track.source === 'ytm'
+      : track?.source === 'ytm'
         ? 'YouTube Music'
         : 'Local File';
 
   return (
-    <div
-      onClick={() => setCreditsTrack(null)}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="glass-modal w-full max-w-md rounded-3xl p-6 space-y-5 animate-fade-up"
-      >
+    <AnimatePresence>
+      {track && (
+        <motion.div
+          onClick={() => setCreditsTrack(null)}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: APPLE_EASE }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <motion.div
+            onClick={(e) => e.stopPropagation()}
+            initial={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+            animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+            transition={{ duration: 0.22, ease: APPLE_EASE }}
+            className="glass-modal w-full max-w-md rounded-3xl p-6 space-y-5"
+          >
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3.5 min-w-0">
@@ -151,7 +161,7 @@ export const TrackCreditsModal: React.FC = () => {
             type="button"
             onClick={() => setCreditsTrack(null)}
             aria-label="Close Track Credits"
-            className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white transition-colors"
+            className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -244,7 +254,7 @@ export const TrackCreditsModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleCopy('Spotify ID', track.spotify_id!)}
-                  className="shrink-0 rounded-lg p-1 text-white/60 hover:bg-white/10 hover:text-white transition-colors"
+                  className="shrink-0 rounded-lg p-1 text-white/60 hover:bg-white/10 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   title="Copy Spotify ID"
                 >
                   {copiedKey === 'Spotify ID' ? (
@@ -264,7 +274,7 @@ export const TrackCreditsModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleCopy('YTM Video ID', track.ytm_video_id!)}
-                  className="shrink-0 rounded-lg p-1 text-white/60 hover:bg-white/10 hover:text-white transition-colors"
+                  className="shrink-0 rounded-lg p-1 text-white/60 hover:bg-white/10 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   title="Copy YTM Video ID"
                 >
                   {copiedKey === 'YTM Video ID' ? (
@@ -277,7 +287,9 @@ export const TrackCreditsModal: React.FC = () => {
             )}
           </div>
         )}
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

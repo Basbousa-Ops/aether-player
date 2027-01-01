@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Activity,
   ArrowLeftRight,
@@ -43,6 +44,7 @@ import {
   parseFurigana,
   romanizeCjk,
 } from '../lib/lyricsHelper';
+import { SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore } from '../store/playerStore';
 import type {
   RightPanelTab,
@@ -150,6 +152,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [livePosMs, setLivePosMs] = useState(() => audioEngine.getCurrentTimeMs());
   const [artistDetail, setArtistDetail] = useState<SpotifyArtistDetail | null>(null);
   const [artistLoading, setArtistLoading] = useState(false);
+  const [visibleQueueCount, setVisibleQueueCount] = useState(40);
 
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const lastTrackedLineIdxRef = useRef<number>(-1);
@@ -266,11 +269,19 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     }
   }, [activeLineIdx, tab, open]);
 
+  const upNext = useMemo(() => queue.slice(queueIndex + 1), [queue, queueIndex]);
+
+  useEffect(() => {
+    if (open && tab === 'queue') {
+      setVisibleQueueCount(40);
+    }
+  }, [open, tab, queueIndex, queue.length]);
+
   if (!open) return null;
 
   const cardArtUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'card', artworkQuality);
   const heroArtUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'hero', artworkQuality);
-  const upNext = queue.slice(queueIndex + 1);
+  const visibleUpNext = upNext.slice(0, visibleQueueCount);
   const isFav = currentTrack ? favorites.some((f) => f.id === currentTrack.id) : false;
 
   const handleOpenArtist = async () => {
@@ -317,7 +328,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   };
 
   return (
-    <aside className="glass-panel flex w-[280px] xl:w-[320px] min-w-0 shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none animate-panel-slide">
+    <aside
+      className="glass-panel flex w-[280px] xl:w-[320px] min-w-0 shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none"
+      style={{ contain: 'layout style paint' }}
+    >
       {/* Header Tabs: Queue | Lyrics | Details + Close */}
       <div className="flex min-w-0 items-center justify-between gap-2 px-3 pt-3 pb-2.5 border-b border-white/[0.07]">
         <div className="flex min-w-0 items-center gap-1 rounded-full bg-white/[0.05] border border-white/[0.07] p-0.5">
@@ -332,13 +346,20 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               key={id}
               type="button"
               onClick={() => handleTabChange(id)}
-              className={`rounded-full px-2.5 xl:px-3 py-1 text-[11.5px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+              className={`relative rounded-full px-2.5 xl:px-3 py-1 text-[11.5px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 tab === id
-                  ? 'bg-white/[0.16] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.25)]'
+                  ? 'text-white'
                   : 'text-white/60 hover:text-white'
               }`}
             >
-              {label}
+              {tab === id && (
+                <motion.span
+                  layoutId="right-panel-tab-pill"
+                  transition={SPRING_SNAPPY}
+                  className="absolute inset-0 rounded-full bg-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.25)]"
+                />
+              )}
+              <span className="relative z-10">{label}</span>
             </button>
           ))}
         </div>
@@ -346,14 +367,23 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           type="button"
           onClick={handleClose}
           title="Close panel"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
       {/* Tab Body */}
-      <div className="aether-scroll flex-1 overflow-y-auto p-3">
+      <div
+        className="aether-scroll flex-1 overflow-y-auto p-3"
+        onScroll={(e) => {
+          if (tab !== 'queue' || visibleQueueCount >= upNext.length) return;
+          const el = e.currentTarget;
+          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+            setVisibleQueueCount((c) => Math.min(upNext.length, c + 40));
+          }
+        }}
+      >
         {tab === 'queue' && (
           <div className="space-y-4">
             {currentTrack && (
@@ -393,18 +423,19 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 </div>
               ) : (
                 <div className="space-y-1">
-                  {upNext.map((tr, i) => {
+                  {visibleUpNext.map((tr, i) => {
                     const realIdx = queueIndex + 1 + i;
                     const tArt = getThumbnailUrl(tr.artwork_url, proxyPort, 'card', artworkQuality);
                     return (
                       <div
                         key={`${tr.id}-${realIdx}`}
-                        className="group flex items-center gap-2.5 rounded-xl px-2 py-1.5 hover:bg-white/[0.08] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                        style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' }}
+                        className="group flex items-center gap-2.5 rounded-xl px-2 py-1.5 hover:bg-white/[0.08] transition-colors duration-150"
                       >
                         <button
                           type="button"
                           onClick={() => void playTrack(tr, queue, realIdx)}
-                          className="flex flex-1 min-w-0 items-center gap-2.5 text-left transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98]"
+                          className="flex flex-1 min-w-0 items-center gap-2.5 text-left transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                         >
                           <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-white/10">
                             {tArt ? (
@@ -428,7 +459,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           type="button"
                           onClick={() => removeFromQueue(realIdx)}
                           title="Remove from queue"
-                          className="opacity-0 group-hover:opacity-100 flex h-6 w-6 items-center justify-center rounded-full text-white/45 hover:bg-white/[0.12] hover:text-rose-300 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+                          className="opacity-0 group-hover:opacity-100 flex h-6 w-6 items-center justify-center rounded-full text-white/45 hover:bg-white/[0.12] hover:text-rose-300 transition-opacity duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -452,7 +483,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   type="button"
                   onClick={() => void adjustLyricsOffset(-100)}
                   disabled={!lyrics}
-                  className="rounded-md px-1.5 py-0.5 hover:bg-white/[0.12] text-white/75 disabled:opacity-35 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+                  className="rounded-md px-1.5 py-0.5 hover:bg-white/[0.12] text-white/75 disabled:opacity-35 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                 >
                   -100
                 </button>
@@ -470,7 +501,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   type="button"
                   onClick={() => void adjustLyricsOffset(100)}
                   disabled={!lyrics}
-                  className="rounded-md px-1.5 py-0.5 hover:bg-white/[0.12] text-white/75 disabled:opacity-35 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+                  className="rounded-md px-1.5 py-0.5 hover:bg-white/[0.12] text-white/75 disabled:opacity-35 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                 >
                   +100
                 </button>
@@ -485,7 +516,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   onClick={() => void runAiSyncLyrics()}
                   disabled={aiSyncLoading}
                   title="Transcribe or align lyrics using gemini-transcribe-1"
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.07] px-2 py-1 text-[11px] font-semibold text-white/85 hover:bg-white/[0.14] disabled:opacity-50 transition-all active:scale-[0.97]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.07] px-2 py-1 text-[11px] font-semibold text-white/85 hover:bg-white/[0.14] disabled:opacity-50 transition-colors active:scale-[0.97]"
                 >
                   {aiSyncLoading ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -503,7 +534,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   }
                   disabled={translationLoading}
                   title="Toggle live AI translation (gemini-helium)"
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-all active:scale-[0.97] ${
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] ${
                     lyricsSettings.showTranslation
                       ? 'border-[var(--aether-accent)]/50 bg-[var(--aether-accent)]/20 text-white'
                       : 'border-white/10 bg-white/[0.05] text-white/70 hover:bg-white/[0.12] hover:text-white'
@@ -521,7 +552,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   }
                   disabled={translationLoading}
                   title="Toggle universal romanization (gemini-helium)"
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-all active:scale-[0.97] ${
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] ${
                     lyricsSettings.showRomanization
                       ? 'border-[var(--aether-accent)]/50 bg-[var(--aether-accent)]/20 text-white'
                       : 'border-white/10 bg-white/[0.05] text-white/70 hover:bg-white/[0.12] hover:text-white'
@@ -534,7 +565,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   type="button"
                   onClick={() => setActiveView('lyrics')}
                   title="Open Full Lyrics View (Switch Lyrics, .lrc Import, Quote Cards)"
-                  className="ml-auto inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-white/70 hover:bg-white/[0.12] hover:text-white transition-all active:scale-[0.97]"
+                  className="ml-auto inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-white/70 hover:bg-white/[0.12] hover:text-white transition-colors active:scale-[0.97]"
                 >
                   <Maximize2 className="h-3 w-3" />
                 </button>
@@ -558,7 +589,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     type="button"
                     onClick={() => void runAiSyncLyrics()}
                     disabled={aiSyncLoading}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-accent)] px-3.5 py-2 text-xs font-semibold text-white shadow-lg hover:brightness-110 disabled:opacity-60 transition-all active:scale-[0.97]"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-accent)] px-3.5 py-2 text-xs font-semibold text-white shadow-lg hover:brightness-110 disabled:opacity-60 transition-[filter,transform] active:scale-[0.97]"
                   >
                     {aiSyncLoading ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -609,7 +640,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           seekTo(Math.max(0, line.start_ms - lyricOffsetMs));
                         }
                       }}
-                      className={`block w-full text-[15px] leading-relaxed font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] ${
+                      className={`block w-full text-[15px] leading-relaxed font-semibold transition-[color,transform] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                         rtl ? 'text-right lyric-rtl' : 'text-left'
                       } ${
                         active
@@ -754,7 +785,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           type="button"
                           onClick={() => void toggleFavorite(currentTrack)}
                           title={isFav ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
-                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/[0.12] transition-all ${
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/[0.12] transition-colors active:scale-[0.97] ${
                             isFav ? 'text-rose-400' : 'text-white/55 hover:text-white'
                           }`}
                         >
@@ -799,7 +830,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleOpenArtist()}
-                    className="w-full text-left rounded-2xl bg-white/[0.045] hover:bg-white/[0.08] border border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] p-3.5 space-y-2.5 transition-all duration-200 active:scale-[0.99]"
+                    className="w-full text-left rounded-2xl bg-white/[0.045] hover:bg-white/[0.08] border border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] p-3.5 space-y-2.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-white/55">
@@ -959,7 +990,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => setSwapSourceTrack(currentTrack)}
-                      className="glass-pill flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold text-white hover:bg-white/[0.14] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+                      className="glass-pill flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold text-white hover:bg-white/[0.14] transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                     >
                       <ArrowLeftRight className="h-3.5 w-3.5" />
                       Swap Audio Source

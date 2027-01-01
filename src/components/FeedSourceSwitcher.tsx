@@ -67,7 +67,7 @@ export const FeedSourceSwitcher: React.FC<FeedSourceSwitcherProps> = ({
             role="tab"
             aria-selected={isActive}
             onClick={() => handleChange(opt.id)}
-            className={`flex items-center gap-1.5 rounded-full font-semibold transition-all duration-200 ${pad} ${
+            className={`flex items-center gap-1.5 rounded-full font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${pad} ${
               isActive
                 ? opt.activeClass
                 : 'border border-transparent text-white/60 hover:bg-white/[0.07] hover:text-white'

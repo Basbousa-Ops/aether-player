@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { FluidPopover } from './ui/FluidPopover';
 import {
   BookOpen,
   Calendar,
@@ -1066,7 +1067,7 @@ export const CinemaMode: React.FC = () => {
         return (
           <span
             key={dotIdx}
-            className="h-2.5 w-2.5 rounded-full transition-all duration-300"
+            className="h-2.5 w-2.5 rounded-full transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
             style={{
               backgroundColor: activePalette.hexA,
               opacity: 0.25 + dotProgress * 0.75,
@@ -1279,7 +1280,7 @@ export const CinemaMode: React.FC = () => {
     <div
       onMouseMove={bumpControls}
       onClick={bumpControls}
-      className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#05060b] text-white animate-fade-up"
+      className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#05060b] text-white"
     >
       {/* Layer 0: Base Ambient Glow */}
       <AmbientBackground
@@ -1317,7 +1318,7 @@ export const CinemaMode: React.FC = () => {
       {/* TOP BAR: Minimal Auto-Hiding HUD */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`relative z-30 flex items-center justify-between gap-4 px-6 pt-5 transition-all duration-300 ${
+        className={`relative z-30 flex items-center justify-between gap-4 px-6 pt-5 transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
           controlsVisible
             ? 'opacity-100 translate-y-0'
             : 'pointer-events-none opacity-0 -translate-y-3'
@@ -1352,7 +1353,7 @@ export const CinemaMode: React.FC = () => {
             type="button"
             onClick={() => toggleDrawerTab('cinema')}
             title="All styles (Cinema layouts)"
-            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-all ${
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
               cinemaDrawerOpen && cinemaDrawerTab === 'cinema'
                 ? 'bg-white text-black shadow-md'
                 : 'text-white/80 hover:bg-white/10 hover:text-white'
@@ -1366,7 +1367,7 @@ export const CinemaMode: React.FC = () => {
             type="button"
             onClick={() => toggleDrawerTab('looks')}
             title="Player look (Looks & Adjust)"
-            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-all ${
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
               cinemaDrawerOpen && cinemaDrawerTab === 'looks'
                 ? 'bg-white text-black shadow-md'
                 : 'text-white/80 hover:bg-white/10 hover:text-white'
@@ -1390,7 +1391,7 @@ export const CinemaMode: React.FC = () => {
 
       {/* CENTER STAGE: 28 Distinct Cinema Layouts */}
       <div
-        className={`relative z-10 flex flex-1 min-h-0 items-center justify-center px-8 py-4 transition-all duration-300 ${
+        className={`relative z-10 flex flex-1 min-h-0 items-center justify-center px-8 py-4 ${
           cinemaDrawerOpen ? 'lg:pr-[430px]' : ''
         }`}
       >
@@ -1978,7 +1979,7 @@ export const CinemaMode: React.FC = () => {
                     <span>{ch}</span>
                     <div className="h-2 flex-1 overflow-hidden rounded-full bg-white/10">
                       <div
-                        className="h-full rounded-full transition-all duration-100"
+                        className="h-full rounded-full transition-transform duration-100 ease-[cubic-bezier(0.32,0.72,0,1)]"
                         style={{
                           width: `${Math.min(100, (isPlaying ? 32 + effectiveBass * (58 + idx * 8) : 8))}%`,
                           background: `linear-gradient(90deg, ${activePalette.hexA}, ${activePalette.hexB})`,
@@ -2447,11 +2448,13 @@ export const CinemaMode: React.FC = () => {
       </div>
 
       {/* 5-TAB LIVE CUSTOMIZER STUDIO DRAWER */}
-      {cinemaDrawerOpen && (
-        <aside
-          onClick={(e) => e.stopPropagation()}
-          className="glass-menu animate-iris-tr fixed right-5 top-18 bottom-28 z-40 flex w-[calc(100vw-2.5rem)] max-w-[404px] flex-col overflow-hidden rounded-3xl shadow-2xl"
-        >
+      <FluidPopover
+        open={cinemaDrawerOpen}
+        origin="top right"
+        offset={{ x: 8, y: 0 }}
+        onClick={(e) => e.stopPropagation()}
+        className="glass-menu fixed right-5 top-18 bottom-28 z-40 flex w-[calc(100vw-2.5rem)] max-w-[404px] flex-col overflow-hidden rounded-3xl shadow-2xl"
+      >
           {/* Drawer Header + 5-Tab Bar */}
           <div className="border-b border-white/10 px-4 pt-3.5 pb-2.5 space-y-2.5">
             <div className="flex items-center justify-between">
@@ -2476,7 +2479,7 @@ export const CinemaMode: React.FC = () => {
                     key={tab.id}
                     type="button"
                     onClick={() => setCinemaDrawerTab(tab.id)}
-                    className={`rounded-xl py-1.5 text-[11.5px] font-semibold transition-all ${
+                    className={`rounded-xl py-1.5 text-[11.5px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                       active
                         ? 'bg-white text-black shadow-sm'
                         : 'text-white/65 hover:text-white'
@@ -2514,7 +2517,7 @@ export const CinemaMode: React.FC = () => {
                           setHoveredLookId((cur) => (cur === look.id ? null : cur))
                         }
                         onClick={() => updateCinemaConfig({ lookId: look.id })}
-                        className={`group relative flex flex-col overflow-hidden rounded-2xl border text-left transition-all ${
+                        className={`group relative flex flex-col overflow-hidden rounded-2xl border text-left transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98] ${
                           selected
                             ? 'border-[var(--aether-accent)] bg-white/[0.12] ring-2 ring-[var(--aether-accent)]/40 hover:border-white/75'
                             : 'border-white/10 bg-white/[0.04] hover:border-white/75 hover:bg-white/[0.08]'
@@ -2773,7 +2776,7 @@ export const CinemaMode: React.FC = () => {
                           key={sh.id}
                           type="button"
                           onClick={() => updateCinemaAdjust({ coverShape: sh.id })}
-                          className={`rounded-xl border py-1.5 text-[11px] font-semibold transition-all ${
+                          className={`rounded-xl border py-1.5 text-[11px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                             active
                               ? 'border-[var(--aether-accent)] bg-white text-black'
                               : 'border-white/10 bg-white/[0.05] text-white/75 hover:bg-white/10 hover:text-white'
@@ -2807,7 +2810,7 @@ export const CinemaMode: React.FC = () => {
                         onClick={() =>
                           updateCinemaConfig({ wordStyleId: ws.id as CinemaWordStyleId })
                         }
-                        className={`flex flex-col items-center justify-between gap-2 rounded-2xl border p-3 text-center transition-all ${
+                        className={`flex flex-col items-center justify-between gap-2 rounded-2xl border p-3 text-center transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98] ${
                           selected
                             ? 'border-[var(--aether-accent)] bg-white/[0.12] ring-2 ring-[var(--aether-accent)]/40'
                             : 'border-white/10 bg-white/[0.04] hover:border-white/25 hover:bg-white/[0.08]'
@@ -2865,7 +2868,7 @@ export const CinemaMode: React.FC = () => {
                         key={layout.id}
                         type="button"
                         onClick={() => setCinemaStyle(layout.id)}
-                        className={`flex flex-col overflow-hidden rounded-2xl border p-2 text-left transition-all ${
+                        className={`flex flex-col overflow-hidden rounded-2xl border p-2 text-left transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98] ${
                           selected
                             ? 'border-[var(--aether-accent)] bg-white/[0.12] ring-2 ring-[var(--aether-accent)]/40'
                             : 'border-white/10 bg-white/[0.04] hover:border-white/25 hover:bg-white/[0.08]'
@@ -2909,7 +2912,7 @@ export const CinemaMode: React.FC = () => {
                         key={font.id}
                         type="button"
                         onClick={() => updateLyricsSettings({ fontFamily: font.id })}
-                        className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border p-3 text-center transition-all ${
+                        className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border p-3 text-center transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98] ${
                           selected
                             ? 'border-[var(--aether-accent)] bg-white/[0.12] ring-2 ring-[var(--aether-accent)]/40'
                             : 'border-white/10 bg-white/[0.04] hover:border-white/25 hover:bg-white/[0.08]'
@@ -2931,12 +2934,11 @@ export const CinemaMode: React.FC = () => {
               </div>
             )}
           </div>
-        </aside>
-      )}
+      </FluidPopover>
 
       {/* BOTTOM AUTO-HIDING TRANSPORT + LOOPY SEEKBAR */}
       <div
-        className={`relative z-30 mx-auto mb-5 w-full max-w-3xl px-6 transition-all duration-300 ${
+        className={`relative z-30 mx-auto mb-5 w-full max-w-3xl px-6 transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
           controlsVisible
             ? 'opacity-100 translate-y-0'
             : 'pointer-events-none opacity-0 translate-y-4'

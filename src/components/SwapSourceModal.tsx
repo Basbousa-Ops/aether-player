@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { APPLE_EASE } from '../lib/motion';
 import {
   ArrowLeftRight,
   Check,
@@ -56,7 +58,6 @@ export const SwapSourceModal: React.FC = () => {
     };
   }, [track]);
 
-  if (!track) return null;
 
   const handleCustomSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,6 +74,7 @@ export const SwapSourceModal: React.FC = () => {
   };
 
   const handleSelectCandidate = async (candidate: Track) => {
+    if (!track) return;
     setSwappingId(candidate.id);
     try {
       await swapAudioSource(track, candidate);
@@ -101,14 +103,24 @@ export const SwapSourceModal: React.FC = () => {
   };
 
   return (
-    <div
-      onClick={() => setSwapSourceTrack(null)}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="glass-modal flex max-h-[82%] w-full max-w-xl flex-col rounded-3xl overflow-hidden animate-fade-up"
-      >
+    <AnimatePresence>
+      {track && (
+        <motion.div
+          onClick={() => setSwapSourceTrack(null)}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: APPLE_EASE }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
+          <motion.div
+            onClick={(e) => e.stopPropagation()}
+            initial={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+            animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
+            transition={{ duration: 0.22, ease: APPLE_EASE }}
+            className="glass-modal flex max-h-[82%] w-full max-w-xl flex-col rounded-3xl overflow-hidden"
+          >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -125,7 +137,7 @@ export const SwapSourceModal: React.FC = () => {
           <button
             type="button"
             onClick={() => setSwapSourceTrack(null)}
-            className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white"
+            className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -178,7 +190,7 @@ export const SwapSourceModal: React.FC = () => {
               return (
                 <div
                   key={`${cand.id}-${idx}`}
-                  className={`flex items-center gap-3 rounded-2xl border p-3 transition-all ${
+                  className={`flex items-center gap-3 rounded-2xl border p-3 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                     isCurrentOverride
                       ? 'border-[var(--aether-secondary)]/50 bg-white/[0.11]'
                       : 'border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08]'
@@ -219,7 +231,7 @@ export const SwapSourceModal: React.FC = () => {
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleSelectCandidate(cand)}
-                    className={`shrink-0 flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+                    className={`shrink-0 flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                       isCurrentOverride
                         ? 'border border-emerald-400/40 bg-emerald-500/20 text-emerald-200'
                         : 'accent-glow-btn text-white'
@@ -241,7 +253,9 @@ export const SwapSourceModal: React.FC = () => {
             })
           )}
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

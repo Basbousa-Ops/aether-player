@@ -50,6 +50,8 @@ import {
 import { MUSIC_VIBE_PRESETS } from '../lib/vibes';
 import { usePlayerStore } from '../store/playerStore';
 import { LoopySeekbar } from './LoopySeekbar';
+import { FluidSlider } from './ui/FluidSlider';
+import { FluidPopover } from './ui/FluidPopover';
 
 const SLEEP_OPTIONS: { label: string; minutes: number | null; endOfTrack?: boolean }[] = [
   { label: '5 minutes', minutes: 5 },
@@ -155,15 +157,12 @@ export const PlayerBar: React.FC = () => {
   const [sleepRemaining, setSleepRemaining] = useState('');
   const [loopyExpanded, setLoopyExpanded] = useState(false);
   const [savingPicture, setSavingPicture] = useState(false);
-  const [volHover, setVolHover] = useState(false);
-  const [volDragging, setVolDragging] = useState(false);
 
   const speedWrapRef = useRef<HTMLDivElement | null>(null);
   const moreWrapRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const submenuContentRef = useRef<HTMLDivElement | null>(null);
   const submenuCloseTimerRef = useRef<number | null>(null);
-  const volTrackRef = useRef<HTMLDivElement | null>(null);
 
   const clearSubmenuCloseTimer = useCallback(() => {
     if (submenuCloseTimerRef.current !== null) {
@@ -382,7 +381,7 @@ export const PlayerBar: React.FC = () => {
           <button
             type="button"
             onClick={() => setSwapSourceTrack(currentTrack)}
-            className="ml-3 shrink-0 rounded-full border border-rose-300/40 bg-rose-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-500/50 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+            className="ml-3 shrink-0 rounded-full border border-rose-300/40 bg-rose-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-500/50 transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             Swap Audio Source
           </button>
@@ -396,7 +395,7 @@ export const PlayerBar: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveView(activeView === 'expanded' ? 'home' : 'expanded')}
-              className={`group relative h-10 w-10 @[760px]:h-12 @[760px]:w-12 @[900px]:h-14 @[900px]:w-14 shrink-0 overflow-hidden rounded-xl border bg-white/[0.06] shadow-lg transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-[1.04] active:scale-[0.96] ${
+              className={`group relative h-10 w-10 @[760px]:h-12 @[760px]:w-12 @[900px]:h-14 @[900px]:w-14 shrink-0 overflow-hidden rounded-xl border bg-white/[0.06] shadow-lg transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-[1.04] active:scale-[0.97] ${
                 activeView === 'expanded'
                   ? 'border-[var(--aether-accent)] ring-2 ring-[var(--aether-accent)]/40'
                   : 'border-white/15'
@@ -451,7 +450,7 @@ export const PlayerBar: React.FC = () => {
                       type="button"
                       onClick={() => void toggleFavorite(currentTrack)}
                       title={isFav ? 'Remove from Liked Songs (F)' : 'Save to Liked Songs (F)'}
-                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] active:scale-[0.97] ${
                         isFav ? 'text-rose-400' : 'text-white/55 hover:text-white'
                       }`}
                     >
@@ -523,7 +522,7 @@ export const PlayerBar: React.FC = () => {
                 type="button"
                 onClick={toggleShuffle}
                 title="Shuffle (S)"
-                className={`flex h-6 w-6 @[760px]:h-7 @[760px]:w-7 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
+                className={`flex h-6 w-6 @[760px]:h-7 @[760px]:w-7 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] active:scale-[0.97] ${
                   shuffle ? 'text-[var(--aether-secondary)]' : 'text-white/55 hover:text-white'
                 }`}
               >
@@ -535,7 +534,7 @@ export const PlayerBar: React.FC = () => {
                 onClick={() => void prevTrack()}
                 disabled={!currentTrack}
                 title="Previous Track (Shift+Left)"
-                className="flex h-6 w-6 @[760px]:h-7 @[760px]:w-7 @[900px]:h-8 @[900px]:w-8 items-center justify-center rounded-full text-white/80 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] hover:text-white active:scale-[0.96] disabled:opacity-35 disabled:active:scale-100"
+                className="flex h-6 w-6 @[760px]:h-7 @[760px]:w-7 @[900px]:h-8 @[900px]:w-8 items-center justify-center rounded-full text-white/80 transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] hover:text-white active:scale-[0.97] disabled:opacity-35 disabled:active:scale-100"
               >
                 <SkipBack className="h-3.5 w-3.5 @[760px]:h-4 @[760px]:w-4 fill-current" />
               </button>
@@ -545,7 +544,7 @@ export const PlayerBar: React.FC = () => {
                 onClick={() => void togglePlay()}
                 disabled={!currentTrack}
                 title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-                className="accent-glow-btn flex h-8 w-8 @[760px]:h-9 @[760px]:w-9 @[900px]:h-10 @[900px]:w-10 items-center justify-center rounded-full text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] disabled:opacity-40 disabled:active:scale-100"
+                className="accent-glow-btn flex h-8 w-8 @[760px]:h-9 @[760px]:w-9 @[900px]:h-10 @[900px]:w-10 items-center justify-center rounded-full text-white transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100"
               >
                 {isLoadingStream ? (
                   <Loader2 className="h-4 w-4 @[760px]:h-5 @[760px]:w-5 animate-spin" />
@@ -561,7 +560,7 @@ export const PlayerBar: React.FC = () => {
                 onClick={() => void nextTrack()}
                 disabled={!currentTrack}
                 title="Next Track (Shift+Right)"
-                className="flex h-6 w-6 @[760px]:h-7 @[760px]:w-7 @[900px]:h-8 @[900px]:w-8 items-center justify-center rounded-full text-white/80 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] hover:text-white active:scale-[0.96] disabled:opacity-35 disabled:active:scale-100"
+                className="flex h-6 w-6 @[760px]:h-7 @[760px]:w-7 @[900px]:h-8 @[900px]:w-8 items-center justify-center rounded-full text-white/80 transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] hover:text-white active:scale-[0.97] disabled:opacity-35 disabled:active:scale-100"
               >
                 <SkipForward className="h-3.5 w-3.5 @[760px]:h-4 @[760px]:w-4 fill-current" />
               </button>
@@ -570,7 +569,7 @@ export const PlayerBar: React.FC = () => {
                 type="button"
                 onClick={cycleRepeatMode}
                 title={`Repeat: ${repeatMode} (R)`}
-                className={`relative flex h-6 w-6 @[760px]:h-7 @[760px]:w-7 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
+                className={`relative flex h-6 w-6 @[760px]:h-7 @[760px]:w-7 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] active:scale-[0.97] ${
                   repeatMode !== 'off'
                     ? 'text-[var(--aether-secondary)]'
                     : 'text-white/55 hover:text-white'
@@ -591,7 +590,7 @@ export const PlayerBar: React.FC = () => {
                   type="button"
                   onClick={() => setLoopyExpanded((v) => !v)}
                   title="Toggle Loopy Loop A-B Bar"
-                  className={`ml-0.5 whitespace-nowrap rounded-full border px-1.5 @[820px]:px-2 py-0.5 text-[9.5px] @[820px]:text-[10px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+                  className={`ml-0.5 whitespace-nowrap rounded-full border px-1.5 @[820px]:px-2 py-0.5 text-[9.5px] @[820px]:text-[10px] font-semibold transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                     loopyExpanded || loopy?.loop_enabled
                       ? 'border-violet-400/40 bg-violet-500/20 text-violet-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                       : 'border-white/10 bg-white/[0.04] text-white/50 hover:bg-white/[0.09] hover:text-white'
@@ -611,7 +610,7 @@ export const PlayerBar: React.FC = () => {
               type="button"
               onClick={() => toggleRightPanelTab('lyrics')}
               title="Lyrics Panel (L)"
-              className={`flex h-7 w-7 @[860px]:h-8 @[860px]:w-8 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
+              className={`flex h-7 w-7 @[860px]:h-8 @[860px]:w-8 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] active:scale-[0.97] ${
                 rightOpen && rightTab === 'lyrics'
                   ? 'bg-white/15 text-[var(--aether-accent)] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                   : 'text-white/60 hover:text-white'
@@ -624,7 +623,7 @@ export const PlayerBar: React.FC = () => {
               type="button"
               onClick={() => toggleRightPanelTab('queue')}
               title="Queue Panel (Q)"
-              className={`flex h-7 w-7 @[860px]:h-8 @[860px]:w-8 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
+              className={`flex h-7 w-7 @[860px]:h-8 @[860px]:w-8 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] active:scale-[0.97] ${
                 rightOpen && rightTab === 'queue'
                   ? 'bg-white/15 text-[var(--aether-accent)] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                   : 'text-white/60 hover:text-white'
@@ -637,7 +636,7 @@ export const PlayerBar: React.FC = () => {
               type="button"
               onClick={() => toggleRightPanelTab('details')}
               title="Song details (D)"
-              className={`flex h-7 w-7 @[860px]:h-8 @[860px]:w-8 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
+              className={`flex h-7 w-7 @[860px]:h-8 @[860px]:w-8 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] active:scale-[0.97] ${
                 rightOpen && rightTab === 'details'
                   ? 'bg-white/15 text-[var(--aether-accent)] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                   : 'text-white/60 hover:text-white'
@@ -651,7 +650,7 @@ export const PlayerBar: React.FC = () => {
               onClick={() => currentTrack && setCinemaOpen(true)}
               disabled={!currentTrack}
               title="Cinema Mode (C)"
-              className={`flex h-7 w-7 @[860px]:h-8 @[860px]:w-8 items-center justify-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] disabled:opacity-35 ${
+              className={`flex h-7 w-7 @[860px]:h-8 @[860px]:w-8 items-center justify-center rounded-full transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] active:scale-[0.97] disabled:opacity-35 ${
                 cinemaOpen
                   ? 'bg-white/15 text-[var(--aether-accent)] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                   : 'text-white/60 hover:text-white'
@@ -669,7 +668,7 @@ export const PlayerBar: React.FC = () => {
                   setMoreOpen(false);
                 }}
                 title={`Speed & Music Vibes (${playbackRate.toFixed(2).replace(/\.?0+$/, '')}x${!preservesPitch ? ' · Tape Pitch' : ''}${audioFx !== 'none' ? ` · ${audioFx}` : ''})`}
-                className={`flex h-7 @[860px]:h-8 items-center gap-1 rounded-full px-1.5 @[820px]:px-2.5 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
+                className={`flex h-7 @[860px]:h-8 items-center gap-1 rounded-full px-1.5 @[820px]:px-2.5 transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] active:scale-[0.97] ${
                   isVibeOrSpeedModified
                     ? 'border border-[var(--aether-accent)]/50 bg-[var(--aether-accent)]/18 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                     : 'text-white/65 hover:text-white'
@@ -681,8 +680,12 @@ export const PlayerBar: React.FC = () => {
                 </span>
               </button>
 
-              {speedOpen && (
-                <div className="glass-menu animate-iris-br absolute bottom-11 right-0 z-50 w-[min(336px,calc(100vw-24px))] max-h-[min(460px,calc(100vh-120px))] overflow-y-auto aether-scroll rounded-2xl p-4 text-xs space-y-3.5">
+              <FluidPopover
+                open={speedOpen}
+                origin="bottom right"
+                offset={{ y: 6 }}
+                className="glass-menu absolute bottom-11 right-0 z-50 w-[min(336px,calc(100vw-24px))] max-h-[min(460px,calc(100vh-120px))] overflow-y-auto aether-scroll rounded-2xl p-4 text-xs space-y-3.5"
+              >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 text-[var(--aether-accent)]" />
@@ -699,7 +702,7 @@ export const PlayerBar: React.FC = () => {
                           type="button"
                           onClick={resetPlaybackSpeed}
                           title="Reset to Normal (1.00x)"
-                          className="flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-white/75 hover:bg-white/[0.15] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+                          className="flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-white/75 hover:bg-white/[0.15] hover:text-white transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                         >
                           <RotateCcw className="h-3 w-3" />
                           Reset
@@ -741,7 +744,7 @@ export const PlayerBar: React.FC = () => {
                                   }
                                 : undefined
                             }
-                            className={`flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] ${
+                            className={`flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                               active
                                 ? 'text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
                                 : 'border-white/[0.08] bg-white/[0.05] text-white/80 hover:bg-white/[0.11] hover:text-white'
@@ -815,111 +818,29 @@ export const PlayerBar: React.FC = () => {
                       />
                     </button>
                   </div>
-                </div>
-              )}
+              </FluidPopover>
             </div>
 
-            {/* Volume Control (Overglow tactile slider — mirrors Settings -> Playback 1:1) */}
-            {(() => {
-              const displayVol = muted ? 0 : Math.max(0, Math.min(1, volume));
-              const volPct = `${displayVol * 100}%`;
-              const volActive = volHover || volDragging;
-              const setVolumeFromClientX = (clientX: number) => {
-                const track = volTrackRef.current;
-                if (!track) return;
-                const rect = track.getBoundingClientRect();
-                if (rect.width <= 0) return;
-                const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-                setVolume(Math.round(ratio * 100) / 100);
-              };
-              return (
-                <div className="ml-0.5 @[860px]:ml-1 flex min-w-0 shrink items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={toggleMute}
-                    title={muted ? 'Unmute (M)' : 'Mute (M)'}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white/65 hover:bg-white/[0.12] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
-                  >
-                    <VolumeIcon className="h-4 w-4" />
-                  </button>
-                  <div
-                    ref={volTrackRef}
-                    role="slider"
-                    tabIndex={0}
-                    aria-label="Volume"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(displayVol * 100)}
-                    onMouseEnter={() => setVolHover(true)}
-                    onMouseLeave={() => setVolHover(false)}
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      setVolDragging(true);
-                      setVolumeFromClientX(e.clientX);
-                    }}
-                    onPointerMove={(e) => {
-                      if (!volDragging) return;
-                      setVolumeFromClientX(e.clientX);
-                    }}
-                    onPointerUp={(e) => {
-                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                        e.currentTarget.releasePointerCapture(e.pointerId);
-                      }
-                      setVolDragging(false);
-                    }}
-                    onPointerCancel={() => setVolDragging(false)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        setVolume(Math.min(1, Math.round((displayVol + 0.05) * 100) / 100));
-                      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        setVolume(Math.max(0, Math.round((displayVol - 0.05) * 100) / 100));
-                      }
-                    }}
-                    className="relative flex h-6 w-12 @[720px]:w-16 @[860px]:w-24 min-w-[40px] shrink cursor-pointer touch-none select-none items-center outline-none"
-                  >
-                    {/* Track */}
-                    <div
-                      className="relative w-full overflow-hidden rounded-full"
-                      style={{
-                        height: volActive ? '6px' : '4px',
-                        backgroundColor: 'rgba(255, 255, 255, 0.20)',
-                        transition: 'height 150ms cubic-bezier(0.22, 1, 0.36, 1)',
-                      }}
-                    >
-                      {/* Crisp pure-white filled track */}
-                      <div
-                        className="h-full rounded-full bg-white"
-                        style={{
-                          width: volPct,
-                          transition: volDragging ? 'none' : 'width 120ms ease',
-                        }}
-                      />
-                    </div>
-                    {/* Pure-white circular thumb */}
-                    <div
-                      className="pointer-events-none absolute top-1/2 h-3 w-3 rounded-full bg-white"
-                      style={{
-                        left: volPct,
-                        transform: `translate(-50%, -50%) scale(${
-                          volDragging ? 1.25 : volHover ? 1.15 : 1
-                        })`,
-                        boxShadow: volDragging
-                          ? '0 0 0 5px rgba(255, 255, 255, 0.24), 0 0 14px rgba(255, 255, 255, 0.72)'
-                          : volHover
-                            ? '0 0 0 3px rgba(255, 255, 255, 0.14), 0 2px 6px rgba(0, 0, 0, 0.45)'
-                            : '0 1px 4px rgba(0, 0, 0, 0.45)',
-                        transition: volDragging
-                          ? 'transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease'
-                          : 'left 120ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease',
-                      }}
-                    />
-                  </div>
-                </div>
-              );
-            })()}
+            {/* Volume Control (FluidSlider — zero-lag GPU scaleX, 4px->8px scaleY, rubber-band overdrag) */}
+            <div className="ml-0.5 @[860px]:ml-1 flex min-w-0 shrink items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleMute}
+                title={muted ? 'Unmute (M)' : 'Mute (M)'}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white/65 hover:bg-white/[0.12] hover:text-white transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+              >
+                <VolumeIcon className="h-4 w-4" />
+              </button>
+              <FluidSlider
+                value={muted ? 0 : Math.max(0, Math.min(1, volume))}
+                min={0}
+                max={1}
+                step={0.01}
+                onChange={(v) => setVolume(Math.round(v * 100) / 100)}
+                ariaLabel="Volume"
+                className="w-12 @[720px]:w-16 @[860px]:w-24 min-w-[40px] shrink"
+              />
+            </div>
 
             {/* More controls (...) Overglow Popup Menu */}
             <div ref={moreWrapRef} className="relative">
@@ -936,7 +857,7 @@ export const PlayerBar: React.FC = () => {
                 }}
                 title="More controls"
                 aria-label="More controls"
-                className={`relative flex h-7 @[860px]:h-8 items-center gap-1 rounded-full px-1.5 @[860px]:px-2 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.12] active:scale-[0.96] ${
+                className={`relative flex h-7 @[860px]:h-8 items-center gap-1 rounded-full px-1.5 @[860px]:px-2 transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-white/[0.12] active:scale-[0.97] ${
                   moreOpen || sleepTimerMode !== 'off'
                     ? 'bg-white/15 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                     : 'text-white/65 hover:text-white'
@@ -950,14 +871,18 @@ export const PlayerBar: React.FC = () => {
                 )}
               </button>
 
-              {moreOpen && (
-                <div
-                  ref={moreMenuRef}
-                  onMouseLeave={scheduleSubmenuClose}
-                  className="absolute bottom-11 right-0 z-50 w-[min(248px,calc(100vw-24px))]"
-                >
+              <FluidPopover
+                open={moreOpen}
+                origin="bottom right"
+                offset={{ y: 6 }}
+                onMouseLeave={scheduleSubmenuClose}
+                className="absolute bottom-11 right-0 z-50 w-[min(248px,calc(100vw-24px))]"
+              >
                   {/* Primary frosted-glass context menu */}
-                  <div className="glass-menu animate-iris-br max-h-[min(460px,calc(100vh-120px))] overflow-y-auto aether-scroll rounded-[18px] p-1.5 text-xs text-white">
+                  <div
+                    ref={moreMenuRef}
+                    className="glass-menu max-h-[min(460px,calc(100vh-120px))] overflow-y-auto aether-scroll rounded-[18px] p-1.5 text-xs text-white"
+                  >
                     {/* Song options > */}
                     <button
                       type="button"
@@ -1170,22 +1095,23 @@ export const PlayerBar: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* Single shared morphing frosted-glass submenu container (emerges left) */}
-                  {activeSubmenu && (
-                    <div
-                      onMouseEnter={clearSubmenuCloseTimer}
-                      onMouseLeave={scheduleSubmenuClose}
-                      style={{
-                        top: submenuBox ? `${submenuBox.top}px` : `${Math.max(0, submenuAnchorY - 6)}px`,
-                        height: submenuBox ? `${submenuBox.height}px` : undefined,
-                      }}
-                      className="glass-menu overglow-submenu-panel absolute right-[calc(100%+10px)] z-50 w-[232px] overflow-hidden p-1.5 text-xs text-white"
-                    >
-                      <div className="h-full overflow-y-auto aether-scroll">
+                  {/* Nested frosted-glass submenu container (emerges left via FluidPopover) */}
+                  <FluidPopover
+                    open={Boolean(activeSubmenu)}
+                    origin="right center"
+                    offset={{ x: 6, y: 0 }}
+                    onMouseEnter={clearSubmenuCloseTimer}
+                    onMouseLeave={scheduleSubmenuClose}
+                    style={{
+                      top: submenuBox ? `${submenuBox.top}px` : `${Math.max(0, submenuAnchorY - 6)}px`,
+                    }}
+                    className="glass-menu absolute right-[calc(100%+10px)] z-50 w-[232px] max-h-[min(440px,calc(100vh-24px))] overflow-hidden rounded-[18px] p-1.5 text-xs text-white"
+                  >
+                      <div className="max-h-[min(426px,calc(100vh-38px))] overflow-y-auto aether-scroll">
                         <div
                           ref={submenuContentRef}
-                          key={activeSubmenu}
-                          className="overglow-submenu-content space-y-0.5"
+                          key={activeSubmenu ?? 'none'}
+                          className="space-y-0.5"
                         >
                           {activeSubmenu === 'song' && (
                             <>
@@ -1438,10 +1364,8 @@ export const PlayerBar: React.FC = () => {
                           )}
                         </div>
                       </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                  </FluidPopover>
+              </FluidPopover>
             </div>
           </div>
         </div>

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { FluidPopover } from './ui/FluidPopover';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -180,7 +181,7 @@ export const ArtistView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void toggleBlockArtist(artist.name)}
-                className={`flex items-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold transition-all ${
+                className={`flex items-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   artistBlocked
                     ? 'border border-rose-400/50 bg-rose-500/25 text-rose-200 hover:bg-rose-500/35'
                     : 'glass-pill text-white/75 hover:text-rose-200 hover:border-rose-400/35'
@@ -293,41 +294,44 @@ export const ArtistView: React.FC = () => {
                             )
                           }
                           title="Add to Queue or Playlist"
-                          className="flex h-7 w-7 items-center justify-center rounded-full text-white/45 hover:bg-white/10 hover:text-white"
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-white/45 hover:bg-white/10 hover:text-white transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                         >
                           <ListPlus className="h-3.5 w-3.5" />
                         </button>
-                        {playlistMenuTrackId === track.id && (
-                          <div className="glass-modal absolute right-0 top-8 z-40 w-48 rounded-2xl p-1.5 text-xs animate-fade-up">
+                        <FluidPopover
+                          open={playlistMenuTrackId === track.id}
+                          origin="top right"
+                          offset={{ y: -4 }}
+                          className="glass-modal absolute right-0 top-8 z-40 w-48 rounded-2xl p-1.5 text-xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              addToQueue(track);
+                              setPlaylistMenuTrackId(null);
+                            }}
+                            className="w-full rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/10 transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+                          >
+                            Add to Up Next Queue
+                          </button>
+                          <div className="my-1 h-px bg-white/10" />
+                          <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white/40">
+                            Add to Playlist
+                          </div>
+                          {playlists.slice(0, 12).map((pl) => (
                             <button
+                              key={pl.id}
                               type="button"
                               onClick={() => {
-                                addToQueue(track);
+                                void addTrackToPlaylist(pl.id, track);
                                 setPlaylistMenuTrackId(null);
                               }}
-                              className="w-full rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/10"
+                              className="block w-full truncate rounded-xl px-2.5 py-1.5 text-left text-white/80 hover:bg-white/10 transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                             >
-                              Add to Up Next Queue
+                              {pl.name}
                             </button>
-                            <div className="my-1 h-px bg-white/10" />
-                            <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white/40">
-                              Add to Playlist
-                            </div>
-                            {playlists.slice(0, 12).map((pl) => (
-                              <button
-                                key={pl.id}
-                                type="button"
-                                onClick={() => {
-                                  void addTrackToPlaylist(pl.id, track);
-                                  setPlaylistMenuTrackId(null);
-                                }}
-                                className="block w-full truncate rounded-xl px-2.5 py-1.5 text-left text-white/80 hover:bg-white/10"
-                              >
-                                {pl.name}
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                          ))}
+                        </FluidPopover>
                       </div>
 
                       <button
@@ -366,7 +370,7 @@ export const ArtistView: React.FC = () => {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void previewSpotifyEntity(al.uri);
                   }}
-                  className="glass-card group cursor-pointer rounded-2xl p-3 flex flex-col hover:-translate-y-1 transition-all"
+                  className="glass-card group cursor-pointer rounded-2xl p-3 flex flex-col hover:-translate-y-1 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98]"
                 >
                   <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.08]">
                     {art ? (
@@ -383,7 +387,7 @@ export const ArtistView: React.FC = () => {
                       </div>
                     )}
                     <div
-                      className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-all shadow-xl ${
+                      className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] shadow-xl ${
                         isOpening
                           ? 'opacity-100 translate-y-0'
                           : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'

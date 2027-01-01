@@ -44,6 +44,8 @@ import { findActiveLineIndex, isRealSyncedLyrics } from '../lib/lyricsHelper';
 import { api, isTauriEnv } from '../lib/tauri';
 import { usePlayerStore } from '../store/playerStore';
 import { LoopySeekbar } from './LoopySeekbar';
+import { FluidSlider } from './ui/FluidSlider';
+import { FluidPopover } from './ui/FluidPopover';
 
 const WaveRibbonCanvas: React.FC<{
   accent: string;
@@ -479,7 +481,7 @@ export const ExpandedPlayer: React.FC = () => {
                   </div>
                 ) : (
                   <div
-                    className={`relative h-64 w-64 sm:h-76 sm:w-76 xl:h-88 xl:w-88 overflow-hidden border border-white/20 bg-white/[0.06] shadow-[0_28px_80px_rgba(0,0,0,0.7)] transition-all duration-300 ${
+                    className={`relative h-64 w-64 sm:h-76 sm:w-76 xl:h-88 xl:w-88 overflow-hidden border border-white/20 bg-white/[0.06] shadow-[0_28px_80px_rgba(0,0,0,0.7)] transition-[border-radius,transform,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                       coverShape === 'circle'
                         ? 'rounded-full'
                         : coverShape === 'square'
@@ -566,7 +568,7 @@ export const ExpandedPlayer: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setLoopyExpanded((v) => !v)}
-                    className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold transition-all ${
+                    className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold transition-[transform,color,background-color,border-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                       loopyExpanded
                         ? 'border-violet-400/50 bg-violet-500/20 text-violet-200'
                         : 'border-white/10 bg-white/[0.05] text-white/55 hover:text-white'
@@ -595,7 +597,7 @@ export const ExpandedPlayer: React.FC = () => {
                     type="button"
                     onClick={() => void prevTrack()}
                     title="Previous Track"
-                    className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-all active:scale-95"
+                    className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-[transform,color,background-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <SkipBack className="h-5 w-5 fill-current" />
                   </button>
@@ -619,7 +621,7 @@ export const ExpandedPlayer: React.FC = () => {
                     type="button"
                     onClick={() => void nextTrack()}
                     title="Next Track"
-                    className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-all active:scale-95"
+                    className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-[transform,color,background-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <SkipForward className="h-5 w-5 fill-current" />
                   </button>
@@ -658,15 +660,14 @@ export const ExpandedPlayer: React.FC = () => {
                   >
                     <VolumeIcon className="h-4 w-4" />
                   </button>
-                  <input
-                    type="range"
+                  <FluidSlider
+                    value={muted ? 0 : volume}
                     min={0}
                     max={1}
                     step={0.01}
-                    value={muted ? 0 : volume}
-                    onChange={(e) => setVolume(parseFloat(e.target.value))}
-                    aria-label="Volume"
-                    className="glass-range w-24 sm:w-28"
+                    onChange={(v) => setVolume(Math.round(v * 100) / 100)}
+                    ariaLabel="Volume"
+                    className="w-24 sm:w-28"
                   />
                 </div>
 
@@ -717,8 +718,12 @@ export const ExpandedPlayer: React.FC = () => {
                       <MoreHorizontal className="h-4 w-4" />
                     </button>
 
-                    {moreOpen && (
-                      <div className="glass-modal absolute bottom-10 right-0 z-50 w-56 rounded-2xl bg-[#0d101f]/95 p-1.5 text-xs text-white shadow-2xl animate-fade-up">
+                    <FluidPopover
+                      open={moreOpen}
+                      origin="bottom right"
+                      offset={{ y: 6 }}
+                      className="glass-modal absolute bottom-10 right-0 z-50 w-56 rounded-2xl bg-[#0d101f]/95 p-1.5 text-xs text-white shadow-2xl"
+                    >
                         <button
                           type="button"
                           onClick={() => {
@@ -760,29 +765,32 @@ export const ExpandedPlayer: React.FC = () => {
                             )}
                           </button>
 
-                          {playlistSubOpen && (
-                            <div className="my-1 ml-2 max-h-36 overflow-y-auto aether-scroll rounded-xl border border-white/10 bg-white/[0.04] p-1 space-y-0.5">
-                              {userPlaylists.length === 0 ? (
-                                <div className="px-2.5 py-1.5 text-[11px] text-white/45">
-                                  No playlists yet
-                                </div>
-                              ) : (
-                                userPlaylists.map((pl) => (
-                                  <button
-                                    key={pl.id}
-                                    type="button"
-                                    onClick={() => {
-                                      void addTrackToPlaylist(pl.id, currentTrack);
-                                      setMoreOpen(false);
-                                    }}
-                                    className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/85 hover:bg-white/[0.12] hover:text-white"
-                                  >
-                                    {pl.name}
-                                  </button>
-                                ))
-                              )}
-                            </div>
-                          )}
+                          <FluidPopover
+                            open={playlistSubOpen}
+                            origin="top center"
+                            offset={{ y: -4 }}
+                            className="my-1 ml-2 max-h-36 overflow-y-auto aether-scroll rounded-xl border border-white/10 bg-white/[0.04] p-1 space-y-0.5"
+                          >
+                            {userPlaylists.length === 0 ? (
+                              <div className="px-2.5 py-1.5 text-[11px] text-white/45">
+                                No playlists yet
+                              </div>
+                            ) : (
+                              userPlaylists.map((pl) => (
+                                <button
+                                  key={pl.id}
+                                  type="button"
+                                  onClick={() => {
+                                    void addTrackToPlaylist(pl.id, currentTrack);
+                                    setMoreOpen(false);
+                                  }}
+                                  className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white active:scale-[0.97]"
+                                >
+                                  {pl.name}
+                                </button>
+                              ))
+                            )}
+                          </FluidPopover>
                         </div>
 
                         <button
@@ -871,8 +879,7 @@ export const ExpandedPlayer: React.FC = () => {
                           <PictureInPicture2 className="h-3.5 w-3.5 text-white/65" />
                           <span>Mini player</span>
                         </button>
-                      </div>
-                    )}
+                    </FluidPopover>
                   </div>
                 </div>
               </div>

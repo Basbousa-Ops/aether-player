@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   ChevronDown,
   ChevronRight,
@@ -20,8 +21,10 @@ import {
 } from 'lucide-react';
 import { getThumbnailUrl } from '../lib/format';
 import { t } from '../lib/i18n';
+import { SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore, type ActiveView } from '../store/playerStore';
 import type { LibrarySourceFilter } from '../types/aether';
+import { FluidPopover } from './ui/FluidPopover';
 
 const SIDEBAR_SOURCE_TABS: { id: LibrarySourceFilter; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -203,13 +206,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <aside
         style={{ width: `${displayWidth}px` }}
-        className="glass-panel flex shrink-0 flex-col items-center rounded-[var(--radius,26px)] py-3 overflow-hidden select-none transition-[width] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] animate-sidebar-slide"
+        className="glass-panel flex shrink-0 flex-col items-center rounded-[var(--radius,26px)] py-3 overflow-hidden select-none"
       >
         <button
           type="button"
           onClick={() => setActiveView('home')}
           title="Aether Home"
-          className="mb-2 text-[12px] font-extrabold tracking-tight text-white hover:opacity-90 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+          className="mb-2 text-[12px] font-extrabold tracking-tight text-white hover:opacity-90 transition-opacity duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
         >
           Aether
         </button>
@@ -223,13 +226,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 title={item.label}
                 onClick={() => setActiveView(item.id)}
-                className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+                className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   isActive
-                    ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                    ? 'text-white'
                     : 'text-white/65 hover:bg-white/[0.09] hover:text-white'
                 }`}
               >
-                {item.icon}
+                {isActive && (
+                  <motion.span
+                    layoutId="sidebar-nav-pill"
+                    transition={SPRING_SNAPPY}
+                    className="absolute inset-0 rounded-xl bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                  />
+                )}
+                <span className="relative z-10">{item.icon}</span>
               </button>
             );
           })}
@@ -237,19 +247,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             title="Open Library"
             onClick={() => setActiveView('library')}
-            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+            className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
               activeView === 'library'
-                ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                ? 'text-white'
                 : 'text-white/65 hover:bg-white/[0.09] hover:text-white'
             }`}
           >
-            <Library className="h-4 w-4" />
+            {activeView === 'library' && (
+              <motion.span
+                layoutId="sidebar-nav-pill"
+                transition={SPRING_SNAPPY}
+                className="absolute inset-0 rounded-xl bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+              />
+            )}
+            <span className="relative z-10">
+              <Library className="h-4 w-4" />
+            </span>
           </button>
         </nav>
 
         <div className="my-2 h-px w-8 bg-white/10" />
 
-        <div className="aether-scroll flex-1 w-full overflow-y-auto flex flex-col items-center gap-2 px-1.5 py-1">
+        <div className="no-scrollbar flex-1 w-full overflow-y-auto flex flex-col items-center gap-2 px-0 py-1">
           {filteredPlaylists.map((pl) => {
             const isSelected = activeView === 'playlist' && selectedPlaylistId === pl.id;
             const art = getThumbnailUrl(pl.artwork_url, proxyPort, 'card', artworkQuality);
@@ -259,7 +278,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 title={pl.name}
                 onClick={() => openPlaylist(pl.id)}
-                className={`h-11 w-11 shrink-0 overflow-hidden rounded-xl transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-105 active:scale-[0.96] ${
+                className={`h-11 w-11 shrink-0 overflow-hidden rounded-xl transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:scale-105 active:scale-[0.97] ${
                   isSelected ? 'ring-2 ring-[var(--aether-accent)]' : 'bg-white/10'
                 }`}
               >
@@ -280,13 +299,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             title="Settings"
             onClick={() => setActiveView('settings')}
-            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+            className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
               activeView === 'settings'
-                ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                ? 'text-white'
                 : 'text-white/65 hover:bg-white/[0.09] hover:text-white'
             }`}
           >
-            <Settings className="h-4 w-4" />
+            {activeView === 'settings' && (
+              <motion.span
+                layoutId="sidebar-nav-pill"
+                transition={SPRING_SNAPPY}
+                className="absolute inset-0 rounded-xl bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+              />
+            )}
+            <span className="relative z-10">
+              <Settings className="h-4 w-4" />
+            </span>
           </button>
         </div>
       </aside>
@@ -296,14 +324,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       style={{ width: `${displayWidth}px` }}
-      className="glass-panel flex shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none transition-[width] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] animate-sidebar-slide"
+      className="glass-panel flex shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none"
     >
       {/* Brand Title */}
       <div className="px-4 pt-3.5 pb-2">
         <button
           type="button"
           onClick={() => setActiveView('home')}
-          className="text-[15px] font-bold tracking-tight text-white hover:opacity-90 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+          className="text-[15px] font-bold tracking-tight text-white hover:opacity-90 transition-opacity duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
         >
           Aether
         </button>
@@ -318,24 +346,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
               key={item.label}
               type="button"
               onClick={() => setActiveView(item.id)}
-              className={`group flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] ${
+              className={`relative group flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 isActive
-                  ? 'bg-white/[0.13] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                  ? 'text-white'
                   : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
               }`}
             >
+              {isActive && (
+                <motion.span
+                  layoutId="sidebar-nav-pill"
+                  transition={SPRING_SNAPPY}
+                  className="absolute inset-0 rounded-xl bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+                />
+              )}
               <span
-                className={
+                className={`relative z-10 ${
                   item.accentIcon
                     ? ''
                     : isActive
                     ? 'text-white'
                     : 'text-white/60 group-hover:text-white'
-                }
+                }`}
               >
                 {item.icon}
               </span>
-              <span>{item.label}</span>
+              <span className="relative z-10">{item.label}</span>
             </button>
           );
         })}
@@ -347,21 +382,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           onClick={() => setActiveView('library')}
           title="Open Library in main view"
-          className={`flex items-center gap-2 rounded-lg px-1.5 py-1 text-[13px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+          className={`relative flex items-center gap-2 rounded-lg px-1.5 py-1 text-[13px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
             activeView === 'library'
-              ? 'text-white bg-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+              ? 'text-white'
               : 'text-white/90 hover:text-white hover:bg-white/[0.07]'
           }`}
         >
-          <Library className="h-4 w-4 text-white/65" />
-          <span>Library</span>
+          {activeView === 'library' && (
+            <motion.span
+              layoutId="sidebar-nav-pill"
+              transition={SPRING_SNAPPY}
+              className="absolute inset-0 rounded-lg bg-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+            />
+          )}
+          <Library className="relative z-10 h-4 w-4 text-white/65" />
+          <span className="relative z-10">Library</span>
         </button>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setFilterOpen((v) => !v)}
             title="Filter library"
-            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <Search className="h-3.5 w-3.5" />
           </button>
@@ -372,7 +414,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setCreateOpen(false);
             }}
             title={t(language, 'sidebar.newFolder')}
-            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <FolderPlus className="h-3.5 w-3.5" />
           </button>
@@ -383,7 +425,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setFolderCreateOpen(false);
             }}
             title={t(language, 'sidebar.newPlaylist')}
-            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -397,13 +439,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             key={tab}
             type="button"
             onClick={() => setLibTab(tab)}
-            className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+            className={`relative shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
               libTab === tab
-                ? 'bg-white text-[#14111b] shadow-sm'
+                ? 'text-[#14111b]'
                 : 'bg-white/[0.06] border border-white/[0.08] text-white/70 hover:bg-white/[0.12] hover:text-white'
             }`}
           >
-            {tab}
+            {libTab === tab && (
+              <motion.span
+                layoutId="sidebar-lib-tab-pill"
+                transition={SPRING_SNAPPY}
+                className="absolute inset-0 rounded-full bg-white shadow-sm"
+              />
+            )}
+            <span className="relative z-10">{tab}</span>
           </button>
         ))}
       </div>
@@ -416,13 +465,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               key={s.id}
               type="button"
               onClick={() => setSourceFilter(s.id)}
-              className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+              className={`relative shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 sourceFilter === s.id
-                  ? 'bg-[var(--aether-accent)] text-[#0d0b14] shadow-sm'
+                  ? 'text-[#0d0b14]'
                   : 'bg-white/[0.05] text-white/55 hover:bg-white/[0.11] hover:text-white'
               }`}
             >
-              {s.label}
+              {sourceFilter === s.id && (
+                <motion.span
+                  layoutId="sidebar-source-pill"
+                  transition={SPRING_SNAPPY}
+                  className="absolute inset-0 rounded-full bg-[var(--aether-accent)] shadow-sm"
+                />
+              )}
+              <span className="relative z-10">{s.label}</span>
             </button>
           ))}
         </div>
@@ -452,7 +508,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />
           <button
             type="submit"
-            className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+            className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             Add
           </button>
@@ -471,7 +527,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />
           <button
             type="submit"
-            className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96]"
+            className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             Add
           </button>
@@ -488,7 +544,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               );
               return (
                 <div key={folder.id} className="space-y-0.5">
-                  <div className="group flex items-center gap-1 rounded-xl px-2 py-1.5 text-white/80 hover:bg-white/[0.07] hover:text-white transition-all">
+                  <div className="group flex items-center gap-1 rounded-xl px-2 py-1.5 text-white/80 hover:bg-white/[0.07] hover:text-white transition-colors">
                     <button
                       type="button"
                       onClick={() => togglePlaylistFolder(folder.id)}
@@ -515,7 +571,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       type="button"
                       onClick={() => deletePlaylistFolder(folder.id)}
                       title="Delete folder"
-                      className="opacity-0 group-hover:opacity-100 rounded-md p-1 text-white/45 hover:bg-rose-500/20 hover:text-rose-300 transition-all"
+                      className="opacity-0 group-hover:opacity-100 rounded-md p-1 text-white/45 hover:bg-rose-500/20 hover:text-rose-300 transition-opacity active:scale-[0.97]"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -541,15 +597,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           return (
                             <div key={pl.id} className="relative group/pl">
                               <div
-                                className={`flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${isSelected
-                                  ? 'bg-white/[0.13] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                                className={`relative flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${isSelected
+                                  ? 'text-white'
                                   : 'text-white/80 hover:bg-white/[0.07] hover:text-white'
                                   }`}
                               >
+                                {isSelected && (
+                                  <motion.span
+                                    layoutId="sidebar-playlist-pill"
+                                    transition={SPRING_SNAPPY}
+                                    className="absolute inset-0 rounded-xl bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+                                  />
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => openPlaylist(pl.id)}
-                                  className="flex flex-1 min-w-0 items-center gap-2.5 text-left"
+                                  className="relative z-10 flex flex-1 min-w-0 items-center gap-2.5 text-left active:scale-[0.97] transition-transform"
                                 >
                                   <div className="h-9 w-9 shrink-0 overflow-hidden rounded-[var(--cover-radius,8px)] bg-white/10">
                                     {art ? (
@@ -579,40 +642,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                     setAssignMenuPlaylistId(menuOpen ? null : pl.id)
                                   }
                                   title="Move playlist to folder"
-                                  className="opacity-0 group-hover/pl:opacity-100 rounded-md p-1 text-white/45 hover:bg-white/10 hover:text-white transition-all"
+                                  className="relative z-10 opacity-0 group-hover/pl:opacity-100 rounded-md p-1 text-white/45 hover:bg-white/10 hover:text-white transition-opacity active:scale-[0.97]"
                                 >
                                   <FolderInput className="h-3.5 w-3.5" />
                                 </button>
                               </div>
-                              {menuOpen && (
-                                <div className="mt-1 mb-1 rounded-xl border border-white/10 bg-[#14121f]/95 p-1.5 shadow-xl space-y-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      assignPlaylistToFolder(pl.id, null);
-                                      setAssignMenuPlaylistId(null);
-                                    }}
-                                    className="w-full rounded-lg px-2 py-1 text-left text-[11px] text-rose-300 hover:bg-white/10"
-                                  >
-                                    Remove from folder
-                                  </button>
-                                  {playlistFolders
-                                    .filter((f) => f.id !== folder.id)
-                                    .map((target) => (
-                                      <button
-                                        key={target.id}
-                                        type="button"
-                                        onClick={() => {
-                                          assignPlaylistToFolder(pl.id, target.id);
-                                          setAssignMenuPlaylistId(null);
-                                        }}
-                                        className="w-full truncate rounded-lg px-2 py-1 text-left text-[11px] text-white/80 hover:bg-white/10 hover:text-white"
-                                      >
-                                        Move to {target.name}
-                                      </button>
-                                    ))}
-                                </div>
-                              )}
+                              <FluidPopover
+                                open={menuOpen}
+                                origin="top right"
+                                offset={{ x: 0, y: 4 }}
+                                className="mt-1 mb-1 rounded-xl border border-white/10 bg-[#14121f]/95 p-1.5 shadow-xl space-y-0.5"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    assignPlaylistToFolder(pl.id, null);
+                                    setAssignMenuPlaylistId(null);
+                                  }}
+                                  className="w-full rounded-lg px-2 py-1 text-left text-[11px] text-rose-300 hover:bg-white/10 transition-colors active:scale-[0.97]"
+                                >
+                                  Remove from folder
+                                </button>
+                                {playlistFolders
+                                  .filter((f) => f.id !== folder.id)
+                                  .map((target) => (
+                                    <button
+                                      key={target.id}
+                                      type="button"
+                                      onClick={() => {
+                                        assignPlaylistToFolder(pl.id, target.id);
+                                        setAssignMenuPlaylistId(null);
+                                      }}
+                                      className="w-full truncate rounded-lg px-2 py-1 text-left text-[11px] text-white/80 hover:bg-white/10 hover:text-white transition-colors active:scale-[0.97]"
+                                    >
+                                      Move to {target.name}
+                                    </button>
+                                  ))}
+                              </FluidPopover>
                             </div>
                           );
                         })
@@ -630,15 +696,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <div key={pl.id} className="relative group/pl">
                   <div
-                    className={`flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${isSelected
-                      ? 'bg-white/[0.13] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                    className={`relative flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${isSelected
+                      ? 'text-white'
                       : 'text-white/80 hover:bg-white/[0.07] hover:text-white'
                       }`}
                   >
+                    {isSelected && (
+                      <motion.span
+                        layoutId="sidebar-playlist-pill"
+                        transition={SPRING_SNAPPY}
+                        className="absolute inset-0 rounded-xl bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => openPlaylist(pl.id)}
-                      className="flex flex-1 min-w-0 items-center gap-2.5 text-left"
+                      className="relative z-10 flex flex-1 min-w-0 items-center gap-2.5 text-left active:scale-[0.97] transition-transform"
                     >
                       <div className="h-10 w-10 shrink-0 overflow-hidden rounded-[var(--cover-radius,8px)] bg-white/10">
                         {art ? (
@@ -663,29 +736,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         type="button"
                         onClick={() => setAssignMenuPlaylistId(menuOpen ? null : pl.id)}
                         title="Assign to folder"
-                        className="opacity-0 group-hover/pl:opacity-100 rounded-md p-1 text-white/45 hover:bg-white/10 hover:text-white transition-all"
+                        className="relative z-10 opacity-0 group-hover/pl:opacity-100 rounded-md p-1 text-white/45 hover:bg-white/10 hover:text-white transition-opacity active:scale-[0.97]"
                       >
                         <FolderInput className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>
-                  {menuOpen && playlistFolders.length > 0 && (
-                    <div className="mt-1 mb-1 rounded-xl border border-white/10 bg-[#14121f]/95 p-1.5 shadow-xl space-y-0.5">
-                      {playlistFolders.map((target) => (
-                        <button
-                          key={target.id}
-                          type="button"
-                          onClick={() => {
-                            assignPlaylistToFolder(pl.id, target.id);
-                            setAssignMenuPlaylistId(null);
-                          }}
-                          className="w-full truncate rounded-lg px-2 py-1 text-left text-[11px] text-white/80 hover:bg-white/10 hover:text-white"
-                        >
-                          Add to {target.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <FluidPopover
+                    open={menuOpen && playlistFolders.length > 0}
+                    origin="top right"
+                    offset={{ x: 0, y: 4 }}
+                    className="mt-1 mb-1 rounded-xl border border-white/10 bg-[#14121f]/95 p-1.5 shadow-xl space-y-0.5"
+                  >
+                    {playlistFolders.map((target) => (
+                      <button
+                        key={target.id}
+                        type="button"
+                        onClick={() => {
+                          assignPlaylistToFolder(pl.id, target.id);
+                          setAssignMenuPlaylistId(null);
+                        }}
+                        className="w-full truncate rounded-lg px-2 py-1 text-left text-[11px] text-white/80 hover:bg-white/10 hover:text-white transition-colors active:scale-[0.97]"
+                      >
+                        Add to {target.name}
+                      </button>
+                    ))}
+                  </FluidPopover>
                 </div>
               );
             })}
@@ -703,7 +779,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={`${alb.name}-${alb.artist}`}
                   type="button"
                   onClick={() => void playTrack(alb.tracks[0], alb.tracks, 0)}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.07] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98]"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.07] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                 >
                   <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-white/10">
                     {art ? (
@@ -738,7 +814,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={ar.name}
                   type="button"
                   onClick={() => navigateToSearch(ar.name)}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.07] hover:text-white transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98]"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.07] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                 >
                   <div className="h-9 w-9 shrink-0 overflow-hidden rounded-full bg-white/10">
                     {art ? (
@@ -768,14 +844,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={() => setActiveView('settings')}
-          className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] ${
+          className={`relative flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
             activeView === 'settings'
-              ? 'bg-white/[0.13] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+              ? 'text-white'
               : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
           }`}
         >
-          <Settings className="h-4 w-4 text-white/60" />
-          <span>Settings</span>
+          {activeView === 'settings' && (
+            <motion.span
+              layoutId="sidebar-nav-pill"
+              transition={SPRING_SNAPPY}
+              className="absolute inset-0 rounded-xl bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+            />
+          )}
+          <Settings className="relative z-10 h-4 w-4 text-white/60" />
+          <span className="relative z-10">Settings</span>
         </button>
       </div>
     </aside>
