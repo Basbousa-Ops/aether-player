@@ -1,11 +1,25 @@
 import React from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
+  DROPLET_CONTENT_VARIANTS,
   OVERGLOW_EASE,
   POPOVER_VARIANTS,
   REDUCED_MOTION_POPOVER_VARIANTS,
   SUBMENU_VARIANTS,
 } from '../../lib/motion';
+
+const INNER_LAYOUT_TOKEN_RE =
+  /^(flex|flex-col|flex-row|grid|items-|justify-|gap-|space-y-|space-x-)/;
+
+function extractInnerLayoutClass(className: string): string | undefined {
+  if (!className) return undefined;
+  const tokens = className.split(/\s+/).filter((t) => INNER_LAYOUT_TOKEN_RE.test(t));
+  if (tokens.length === 0) return undefined;
+  if (tokens.includes('flex')) {
+    tokens.push('flex-1', 'min-h-0', 'min-w-0');
+  }
+  return tokens.join(' ');
+}
 import { usePlayerStore } from '../../store/playerStore';
 
 export interface FluidPopoverProps {
@@ -85,7 +99,18 @@ export const FluidPopover: React.FC<FluidPopoverProps> = ({
           onMouseLeave={onMouseLeave}
           onClick={onClick}
         >
-          {children}
+          {reduceMotion ? (
+            children
+          ) : (
+            <motion.div
+              className={extractInnerLayoutClass(className)}
+              initial={DROPLET_CONTENT_VARIANTS.initial}
+              animate={DROPLET_CONTENT_VARIANTS.animate}
+              exit={DROPLET_CONTENT_VARIANTS.exit}
+            >
+              {children}
+            </motion.div>
+          )}
         </motion.div>
       )}
     </AnimatePresence>

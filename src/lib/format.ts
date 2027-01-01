@@ -503,13 +503,26 @@ export function detectImportUrl(raw: string): 'spotify' | 'ytm' | null {
   return null;
 }
 
-export function getTimeGreeting(): string {
-  const hour = new Date().getHours();
-  if (hour < 5) return 'Late night listening';
-  if (hour < 12) return 'Good morning';
-  if (hour < 17) return 'Good afternoon';
-  if (hour < 22) return 'Good evening';
-  return 'After hours';
+export function getTimeGreeting(date?: Date): string {
+  const now = date ?? new Date();
+  const hour = now.getHours();
+  const startOfYear = new Date(now.getFullYear(), 0, 0);
+  const dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86_400_000);
+
+  const pick = (options: readonly string[], slotOffset: number): string =>
+    options[(dayOfYear + slotOffset) % options.length];
+
+  if (hour < 3) return pick(['Midnight vibes', 'Late night listening'], 0);
+  if (hour < 5) return pick(['Night owl', 'After hours'], 1);
+  if (hour < 7) return pick(['Rise & shine', 'Early morning'], 2);
+  if (hour < 10) return pick(['Good morning', 'Morning groove'], 3);
+  if (hour < 12) return pick(['Late morning', 'Good morning'], 4);
+  if (hour < 15) return pick(['Good afternoon', 'Midday vibes'], 5);
+  if (hour < 17) return pick(['Afternoon groove', 'Good afternoon'], 6);
+  if (hour < 19) return pick(['Golden hour', 'Early evening'], 7);
+  if (hour < 21) return pick(['Good evening', 'Evening vibes'], 8);
+  if (hour < 23) return pick(['Late evening', 'Night vibes'], 9);
+  return pick(['After hours', 'Midnight vibes'], 10);
 }
 
 function drawRoundedRectPath(

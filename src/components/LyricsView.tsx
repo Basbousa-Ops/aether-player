@@ -125,7 +125,12 @@ export const LyricsView: React.FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const programmaticScrollRef = useRef(false);
-  const freeScrollTimerRef = useRef<number | null>(null);
+  const programmaticScrollTimerRef = useRef<number | null>(null);
+  const expectedScrollTopRef = useRef<number | null>(null);
+  const wheelAccumRef = useRef(0);
+  const wheelResetTimerRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const pointerStartYRef = useRef<number | null>(null);
   const lastActiveIdxRef = useRef<number>(-1);
 
   useEffect(() => {
@@ -171,10 +176,26 @@ export const LyricsView: React.FC = () => {
     setShareMode(false);
     setSelectedLineIndices([]);
     lastActiveIdxRef.current = -1;
+    expectedScrollTopRef.current = 0;
+    wheelAccumRef.current = 0;
+    touchStartYRef.current = null;
+    pointerStartYRef.current = null;
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
   }, [currentTrack?.id]);
+
+  // Cleanup scroll timers on unmount
+  useEffect(() => {
+    return () => {
+      if (programmaticScrollTimerRef.current) {
+        window.clearTimeout(programmaticScrollTimerRef.current);
+      }
+      if (wheelResetTimerRef.current) {
+        window.clearTimeout(wheelResetTimerRef.current);
+      }
+    };
+  }, []);
 
   // Cleanup quote card object URL
   useEffect(() => {
@@ -200,33 +221,113 @@ export const LyricsView: React.FC = () => {
     if (!target || !container) return;
 
     programmaticScrollRef.current = true;
+    wheelAccumRef.current = 0;
     const containerRect = container.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
-    const desiredTop =
+    const desiredTop = Math.max(
+      0,
       container.scrollTop +
-      (targetRect.top - containerRect.top) -
-      containerRect.height * 0.36;
+        (targetRect.top - containerRect.top) -
+        containerRect.height * 0.36
+    );
+    expectedScrollTopRef.current = desiredTop;
 
     container.scrollTo({
-      top: Math.max(0, desiredTop),
+      top: desiredTop,
       behavior: 'smooth',
     });
 
-    window.setTimeout(() => {
+    if (programmaticScrollTimerRef.current) {
+      window.clearTimeout(programmaticScrollTimerRef.current);
+    }
+    programmaticScrollTimerRef.current = window.setTimeout(() => {
       programmaticScrollRef.current = false;
-    }, 550);
+      programmaticScrollTimerRef.current = null;
+    }, 600);
   }, [activeIdx, isSynced, freeScrolling, shareMode]);
+
+  const resetScrollIntent = () => {
+    wheelAccumRef.current = 0;
+    if (wheelResetTimerRef.current) {
+      window.clearTimeout(wheelResetTimerRef.current);
+      wheelResetTimerRef.current = null;
+    }
+    touchStartYRef.current = null;
+    pointerStartYRef.current = null;
+  };
+
+  const handleLyricsWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isSynced || freeScrolling) return;
+    if (e.deltaY === 0) return;
+    if (
+      wheelAccumRef.current !== 0 &&
+      Math.sign(e.deltaY) !== Math.sign(wheelAccumRef.current)
+    ) {
+      wheelAccumRef.current = 0;
+    }
+    wheelAccumRef.current += e.deltaY;
+    if (wheelResetTimerRef.current) {
+      window.clearTimeout(wheelResetTimerRef.current);
+    }
+    wheelResetTimerRef.current = window.setTimeout(() => {
+      wheelAccumRef.current = 0;
+      wheelResetTimerRef.current = null;
+    }, 400);
+    if (Math.abs(wheelAccumRef.current) >= 56) {
+      setFreeScrolling(true);
+      resetScrollIntent();
+    }
+  };
+
+  const handleLyricsTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleLyricsTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isSynced || freeScrolling || touchStartYRef.current === null) return;
+    const currentY = e.touches[0]?.clientY;
+    if (typeof currentY === 'number' && Math.abs(currentY - touchStartYRef.current) >= 56) {
+      setFreeScrolling(true);
+      touchStartYRef.current = null;
+    }
+  };
+
+  const handleLyricsTouchEnd = () => {
+    touchStartYRef.current = null;
+  };
+
+  const handleLyricsPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    pointerStartYRef.current = e.clientY;
+  };
+
+  const handleLyricsPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isSynced || freeScrolling || pointerStartYRef.current === null) return;
+    if ((e.buttons & 1) === 0 && e.pointerType === 'mouse') return;
+    if (Math.abs(e.clientY - pointerStartYRef.current) >= 56) {
+      setFreeScrolling(true);
+      pointerStartYRef.current = null;
+    }
+  };
+
+  const handleLyricsPointerUp = () => {
+    pointerStartYRef.current = null;
+  };
 
   const handleUserScroll = () => {
     if (programmaticScrollRef.current) return;
-    if (!isSynced) return;
-    setFreeScrolling(true);
-    if (freeScrollTimerRef.current) {
-      window.clearTimeout(freeScrollTimerRef.current);
+    if (!isSynced || freeScrolling) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const refTop = expectedScrollTopRef.current;
+    if (refTop !== null && Math.abs(container.scrollTop - refTop) >= 64) {
+      setFreeScrolling(true);
+      resetScrollIntent();
     }
   };
 
   const handleResumeSync = () => {
+    resetScrollIntent();
     setFreeScrolling(false);
     lastActiveIdxRef.current = -1;
   };
@@ -638,23 +739,31 @@ export const LyricsView: React.FC = () => {
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-16 bg-gradient-to-b from-[#090b14]/80 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-20 bg-gradient-to-t from-[#090b14]/85 to-transparent" />
 
-        {shareMode && (
-          <div className="z-20 flex items-center justify-between border-b border-white/10 bg-black/50 px-5 py-2.5 backdrop-blur-md">
-            <span className="text-xs font-semibold text-white/90">
-              Tap 1–4 lyric lines to build a quote card ({selectedLineIndices.length}/4)
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setShareMode(false);
-                setSelectedLineIndices([]);
-              }}
-              className="text-xs font-semibold text-white/60 hover:text-white cursor-pointer"
+        <AnimatePresence>
+          {shareMode && (
+            <motion.div
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.18, ease: APPLE_EASE }}
+              className="z-20 flex items-center justify-between border-b border-white/10 bg-black/50 px-5 py-2.5 backdrop-blur-md"
             >
-              Cancel
-            </button>
-          </div>
-        )}
+              <span className="text-xs font-semibold text-white/90">
+                Tap 1–4 lyric lines to build a quote card ({selectedLineIndices.length}/4)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShareMode(false);
+                  setSelectedLineIndices([]);
+                }}
+                className="text-xs font-semibold text-white/60 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {lyricsLoading || aiSyncLoading ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-white/60">
@@ -688,6 +797,15 @@ export const LyricsView: React.FC = () => {
         ) : isSynced && lyrics ? (
           <div
             ref={scrollContainerRef}
+            onWheel={handleLyricsWheel}
+            onTouchStart={handleLyricsTouchStart}
+            onTouchMove={handleLyricsTouchMove}
+            onTouchEnd={handleLyricsTouchEnd}
+            onTouchCancel={handleLyricsTouchEnd}
+            onPointerDown={handleLyricsPointerDown}
+            onPointerMove={handleLyricsPointerMove}
+            onPointerUp={handleLyricsPointerUp}
+            onPointerCancel={handleLyricsPointerUp}
             onScroll={handleUserScroll}
             className="aether-scroll flex-1 overflow-y-auto px-8 py-28 space-y-6"
           >
@@ -960,26 +1078,34 @@ export const LyricsView: React.FC = () => {
         )}
 
         {/* Floating Create Quote Card bar when lines are selected */}
-        {shareMode && selectedLineIndices.length > 0 && (
-          <div className="absolute bottom-5 inset-x-6 z-20 flex items-center justify-between rounded-2xl border border-white/15 bg-black/75 px-4 py-3 backdrop-blur-xl shadow-2xl">
-            <span className="text-xs font-semibold text-white/90">
-              {selectedLineIndices.length} line{selectedLineIndices.length > 1 ? 's' : ''} selected
-            </span>
-            <button
-              type="button"
-              onClick={() => void handleCreateQuoteCard()}
-              disabled={quoteRendering}
-              className="accent-glow-btn flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+        <AnimatePresence>
+          {shareMode && selectedLineIndices.length > 0 && (
+            <motion.div
+              initial={{ opacity: 0, y: 8, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.97 }}
+              transition={{ duration: 0.18, ease: APPLE_EASE }}
+              className="absolute bottom-5 inset-x-6 z-20 flex items-center justify-between rounded-2xl border border-white/15 bg-black/75 px-4 py-3 backdrop-blur-xl shadow-2xl"
             >
-              {quoteRendering ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Share2 className="h-3.5 w-3.5" />
-              )}
-              Create Card
-            </button>
-          </div>
-        )}
+              <span className="text-xs font-semibold text-white/90">
+                {selectedLineIndices.length} line{selectedLineIndices.length > 1 ? 's' : ''} selected
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCreateQuoteCard()}
+                disabled={quoteRendering}
+                className="accent-glow-btn flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+              >
+                {quoteRendering ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="h-3.5 w-3.5" />
+                )}
+                Create Card
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Free-Scroll "Resume sync" floating pill */}
         <AnimatePresence>

@@ -3,7 +3,7 @@ import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AlertCircle, CheckCircle2, FileCode2, Info, X } from 'lucide-react';
-import { APPLE_EASE, RIGHT_PANEL_TRANSITION, SIDEBAR_TRANSITION } from './lib/motion';
+import { OVERGLOW_EASE } from './lib/motion';
 import { api, isTauriEnv } from './lib/tauri';
 import { applyDocumentLanguage } from './lib/i18n';
 import { audioEngine } from './lib/audioEngine';
@@ -47,6 +47,8 @@ const MainDesktopApp: React.FC = () => {
   const rightOpen = usePlayerStore((s) => s.rightOpen);
   const setRightOpen = usePlayerStore((s) => s.setRightOpen);
   const language = usePlayerStore((s) => s.generalSettings.language);
+  const libraryCoversOnly = usePlayerStore((s) => s.appearanceSettings.libraryCoversOnly);
+  const reduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
   const trackAnalysis = usePlayerStore((s) => s.trackAnalysis);
 
@@ -55,7 +57,14 @@ const MainDesktopApp: React.FC = () => {
   const [cssDropActive, setCssDropActive] = useState(false);
   const dragDepthRef = useRef(0);
 
-  const effectiveSidebarWidth = dragWidth ?? sidebarWidth;
+  const rawSidebarWidth = dragWidth ?? sidebarWidth;
+  const effectiveSidebarWidth = libraryCoversOnly ? Math.min(rawSidebarWidth, 72) : rawSidebarWidth;
+  const sidebarTransition = isResizingSidebar || reduceMotion
+    ? { duration: 0 }
+    : { duration: 0.36, ease: OVERGLOW_EASE };
+  const rightPanelTransition = reduceMotion
+    ? { duration: 0 }
+    : { duration: 0.36, ease: OVERGLOW_EASE };
 
   // Window-level .css Overglow theme drag-and-drop importer
   useEffect(() => {
@@ -253,16 +262,16 @@ const MainDesktopApp: React.FC = () => {
               initial={{ width: 0, marginRight: 0, opacity: 0 }}
               animate={{ width: effectiveSidebarWidth, marginRight: 12, opacity: 1 }}
               exit={{ width: 0, marginRight: 0, opacity: 0 }}
-              transition={isResizingSidebar ? { duration: 0 } : SIDEBAR_TRANSITION}
+              transition={sidebarTransition}
+              style={{ willChange: 'width, opacity' }}
               className="relative flex min-h-0 shrink-0 overflow-hidden"
             >
               <motion.div
-                initial={{ x: -20, opacity: 0 }}
+                initial={{ x: -12, opacity: 0 }}
                 animate={{ x: 0, opacity: 1 }}
-                exit={{ x: -20, opacity: 0 }}
-                transition={isResizingSidebar ? { duration: 0 } : SIDEBAR_TRANSITION}
-                style={{ width: effectiveSidebarWidth }}
-                className="flex h-full min-h-0 shrink-0 overflow-hidden rounded-[var(--radius,26px)]"
+                exit={{ x: -12, opacity: 0 }}
+                transition={sidebarTransition}
+                className="flex h-full w-full min-h-0 overflow-hidden rounded-[var(--radius,26px)]"
               >
                 <Sidebar
                   width={effectiveSidebarWidth}
@@ -307,16 +316,20 @@ const MainDesktopApp: React.FC = () => {
             <AnimatePresence mode="wait" initial={false}>
               <motion.main
                 key={activeView}
-                initial={activeView === 'home' ? { opacity: 0 } : { opacity: 0, y: 14 }}
+                initial={reduceMotion ? { opacity: 0 } : activeView === 'home' ? { opacity: 0 } : { opacity: 0, y: 8 }}
                 animate={{
                   opacity: 1,
                   y: 0,
-                  transition: { duration: activeView === 'home' ? 0.16 : 0.24, ease: APPLE_EASE },
+                  transition: reduceMotion
+                    ? { duration: 0 }
+                    : { duration: activeView === 'home' ? 0.2 : 0.26, ease: OVERGLOW_EASE },
                 }}
                 exit={{
                   opacity: 0,
-                  y: -10,
-                  transition: { duration: 0.15, ease: APPLE_EASE },
+                  y: reduceMotion ? 0 : -6,
+                  transition: reduceMotion
+                    ? { duration: 0 }
+                    : { duration: 0.16, ease: OVERGLOW_EASE },
                 }}
                 className="flex-1 min-w-0 overflow-hidden"
               >
@@ -327,10 +340,11 @@ const MainDesktopApp: React.FC = () => {
               {rightOpen && (
                 <motion.div
                   key="right-panel-shell"
-                  initial={{ width: 0, marginLeft: 0, opacity: 0, x: 24 }}
+                  initial={{ width: 0, marginLeft: 0, opacity: 0, x: 16 }}
                   animate={{ width: 'auto', marginLeft: 12, opacity: 1, x: 0 }}
-                  exit={{ width: 0, marginLeft: 0, opacity: 0, x: 24 }}
-                  transition={RIGHT_PANEL_TRANSITION}
+                  exit={{ width: 0, marginLeft: 0, opacity: 0, x: 16 }}
+                  transition={rightPanelTransition}
+                  style={{ willChange: 'width, opacity, transform' }}
                   className="flex h-full min-h-0 shrink-0 overflow-hidden"
                 >
                   <RightPanel open />
@@ -360,7 +374,7 @@ const MainDesktopApp: React.FC = () => {
             initial={{ opacity: 0, scale: 0.97 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.97 }}
-            transition={{ duration: 0.18, ease: APPLE_EASE }}
+            transition={reduceMotion ? { duration: 0 } : { duration: 0.24, ease: OVERGLOW_EASE }}
             className="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center bg-black/55 backdrop-blur-md"
           >
             <div className="glass-panel flex flex-col items-center gap-3 rounded-3xl border border-[var(--accent)]/60 px-10 py-8 text-center shadow-2xl">
@@ -386,7 +400,7 @@ const MainDesktopApp: React.FC = () => {
             initial={{ opacity: 0, y: -8, scale: 0.96, filter: 'blur(2px)' }}
             animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
             exit={{ opacity: 0, y: -8, scale: 0.96, filter: 'blur(2px)' }}
-            transition={{ duration: 0.18, ease: APPLE_EASE }}
+            transition={reduceMotion ? { duration: 0 } : { duration: 0.24, ease: OVERGLOW_EASE }}
             className="pointer-events-auto fixed right-5 top-15 z-[60] max-w-sm"
           >
             <div className="glass-modal flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-xs font-medium text-white shadow-2xl">

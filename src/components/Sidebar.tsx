@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { getThumbnailUrl } from '../lib/format';
 import { t } from '../lib/i18n';
-import { APPLE_EASE, OVERGLOW_EASE, SIDEBAR_TRANSITION, SPRING_SNAPPY } from '../lib/motion';
+import { APPLE_EASE, OVERGLOW_EASE, SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore, type ActiveView } from '../store/playerStore';
 import type { LibrarySourceFilter } from '../types/aether';
 import { FluidPopover } from './ui/FluidPopover';
@@ -63,6 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
   const storeSidebarWidth = usePlayerStore((s) => s.sidebarWidth);
   const appearanceSettings = usePlayerStore((s) => s.appearanceSettings);
+  const reduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
   const language = usePlayerStore((s) => s.generalSettings.language);
   const playlistFolders = usePlayerStore((s) => s.playlistFolders);
   const createPlaylistFolder = usePlayerStore((s) => s.createPlaylistFolder);
@@ -75,8 +76,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     compact !== undefined
       ? compact || appearanceSettings.libraryCoversOnly
       : appearanceSettings.libraryCoversOnly || resolvedWidth <= 80;
-  const displayWidth = isCompact ? Math.min(resolvedWidth, 80) : resolvedWidth;
   const artworkQuality = appearanceSettings.artworkQuality;
+  const instant = isResizing || reduceMotion;
+
+  const labelTransitionStyle: React.CSSProperties = {
+    transitionProperty: 'opacity, max-width, margin-left',
+    transitionDuration: instant ? '0ms' : '340ms',
+    transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    opacity: isCompact ? 0 : 1,
+    maxWidth: isCompact ? 0 : 220,
+    marginLeft: isCompact ? 0 : 8,
+  };
+
+  const coverLabelTransitionStyle: React.CSSProperties = {
+    transitionProperty: 'opacity, max-width, margin-left',
+    transitionDuration: instant ? '0ms' : '340ms',
+    transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    opacity: isCompact ? 0 : 1,
+    maxWidth: isCompact ? 0 : 220,
+    marginLeft: isCompact ? 0 : 10,
+  };
 
   const [libTab, setLibTab] = useState<'playlists' | 'albums' | 'artists'>('playlists');
   const [sourceFilter, setSourceFilter] = useState<LibrarySourceFilter>('all');
@@ -203,163 +222,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [filteredPlaylists, assignedPlaylistIds]
   );
 
+  const collapsibleTransition = instant
+    ? { duration: 0 }
+    : { duration: 0.34, ease: OVERGLOW_EASE };
+
   return (
-    <motion.aside
-      initial={false}
-      animate={{ width: displayWidth }}
-      transition={isResizing ? { duration: 0 } : SIDEBAR_TRANSITION}
-      className="glass-panel relative flex h-full shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none"
-    >
-      <AnimatePresence mode="popLayout" initial={false}>
-        {isCompact ? (
-          <motion.div
-            key="sidebar-compact"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 6 }}
-            transition={{ duration: 0.2, ease: OVERGLOW_EASE }}
-            className="flex h-full w-full flex-col items-center py-3"
-          >
+    <aside className="glass-panel relative flex h-full w-full shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none">
+      {/* Brand Title - anchored at consistent left offset */}
+      <div className="px-2 pt-3.5 pb-2">
         <button
           type="button"
           onClick={() => setActiveView('home')}
           title="Aether Home"
-          className="mb-2 text-[12px] font-extrabold tracking-tight text-white hover:opacity-90 transition-opacity duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+          className="flex h-7 w-full items-center pl-2.5 text-left font-bold tracking-tight text-white hover:opacity-90 transition-opacity duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
         >
-          Aether
-        </button>
-
-        <nav className="flex flex-col items-center gap-1.5">
-          {navItems.map((item) => {
-            const isActive = activeView === item.id;
-            return (
-              <button
-                key={item.label}
-                type="button"
-                title={item.label}
-                onClick={() => setActiveView(item.id)}
-                className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
-                  isActive
-                    ? 'text-white'
-                    : 'text-white/65 hover:bg-white/[0.09] hover:text-white'
-                }`}
-              >
-                {isActive && (
-                  <motion.span
-                    layoutId="sidebar-nav-pill"
-                    transition={SPRING_SNAPPY}
-                    className="absolute inset-0 rounded-[12px] bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_0_12px_rgba(255,255,255,0.06)]"
-                  />
-                )}
-                <span className="relative z-10">{item.icon}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            title="Open Library"
-            onClick={() => setActiveView('library')}
-            className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
-              activeView === 'library'
-                ? 'text-white'
-                : 'text-white/65 hover:bg-white/[0.09] hover:text-white'
-            }`}
+          <span
+            className="whitespace-nowrap font-extrabold tracking-tight"
+            style={{
+              fontSize: isCompact ? '12px' : '15px',
+              transition: instant ? 'none' : 'font-size 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
           >
-            {activeView === 'library' && (
-              <motion.span
-                layoutId="sidebar-nav-pill"
-                transition={SPRING_SNAPPY}
-                className="absolute inset-0 rounded-[12px] bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_0_12px_rgba(255,255,255,0.06)]"
-              />
-            )}
-            <span className="relative z-10">
-              <Library className="h-4 w-4" />
-            </span>
-          </button>
-        </nav>
-
-        <div className="my-2 h-px w-8 bg-white/10" />
-
-        <div className="no-scrollbar flex-1 w-full overflow-y-auto flex flex-col items-center gap-2 px-0 py-1">
-          {filteredPlaylists.map((pl) => {
-            const isSelected = activeView === 'playlist' && selectedPlaylistId === pl.id;
-            const art = getThumbnailUrl(pl.artwork_url, proxyPort, 'card', artworkQuality);
-            return (
-              <button
-                key={pl.id}
-                type="button"
-                title={pl.name}
-                onClick={() => openPlaylist(pl.id)}
-                className={`h-11 w-11 shrink-0 overflow-hidden rounded-xl transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:scale-105 active:scale-[0.97] ${
-                  isSelected ? 'ring-2 ring-[var(--aether-accent)]' : 'bg-white/10'
-                }`}
-              >
-                {art ? (
-                  <img src={art} alt="" className="h-full w-full object-cover" />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center text-white/40">
-                    <ListMusic className="h-4 w-4" />
-                  </div>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="pt-2 border-t border-white/[0.07] w-full flex justify-center">
-          <button
-            type="button"
-            title="Settings"
-            onClick={() => setActiveView('settings')}
-            className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
-              activeView === 'settings'
-                ? 'text-white'
-                : 'text-white/65 hover:bg-white/[0.09] hover:text-white'
-            }`}
-          >
-            {activeView === 'settings' && (
-              <motion.span
-                layoutId="sidebar-nav-pill"
-                transition={SPRING_SNAPPY}
-                className="absolute inset-0 rounded-[12px] bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_0_12px_rgba(255,255,255,0.06)]"
-              />
-            )}
-            <span className="relative z-10">
-              <Settings className="h-4 w-4" />
-            </span>
-          </button>
-        </div>
-          </motion.div>
-        ) : (
-          <motion.div
-            key="sidebar-expanded"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 6 }}
-            transition={{ duration: 0.2, ease: OVERGLOW_EASE }}
-            className="flex h-full w-full min-w-[200px] flex-col"
-          >
-      {/* Brand Title */}
-      <div className="px-4 pt-3.5 pb-2">
-        <button
-          type="button"
-          onClick={() => setActiveView('home')}
-          className="text-[15px] font-bold tracking-tight text-white hover:opacity-90 transition-opacity duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
-        >
-          Aether
+            Aether
+          </span>
         </button>
       </div>
 
-      {/* Primary Navigation */}
-      <nav className="px-2 space-y-0.5">
+      {/* Primary Navigation - fixed 36px left icon slot so icons never shift horizontally */}
+      <nav className="px-2 space-y-1">
         {navItems.map((item) => {
           const isActive = activeView === item.id;
           return (
             <button
-              key={item.label}
+              key={item.id}
               type="button"
+              title={isCompact ? item.label : undefined}
               onClick={() => setActiveView(item.id)}
-              className={`relative group flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+              className={`relative group flex h-9 w-full items-center overflow-hidden rounded-xl pl-2.5 pr-2.5 text-[13px] font-medium transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                 isActive
                   ? 'text-white'
                   : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
@@ -368,12 +267,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {isActive && (
                 <motion.span
                   layoutId="sidebar-nav-pill"
-                  transition={SPRING_SNAPPY}
+                  transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
                   className="absolute inset-0 rounded-[12px] bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_0_12px_rgba(255,255,255,0.06)]"
                 />
               )}
               <span
-                className={`relative z-10 ${
+                className={`relative z-10 flex h-9 w-9 shrink-0 items-center justify-center ${
                   item.accentIcon
                     ? ''
                     : isActive
@@ -383,19 +282,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 {item.icon}
               </span>
-              <span className="relative z-10">{item.label}</span>
+              <span
+                aria-hidden={isCompact}
+                style={labelTransitionStyle}
+                className="relative z-10 overflow-hidden whitespace-nowrap"
+              >
+                {item.label}
+              </span>
             </button>
           );
         })}
       </nav>
 
-      {/* Clickable Library Header -> opens Library in main area */}
-      <div className="mt-4 px-3 flex items-center justify-between">
+      {/* Library Header - icon stays anchored in the exact same 36px slot */}
+      <div className="mt-3 px-2 flex items-center justify-between overflow-hidden">
         <button
           type="button"
           onClick={() => setActiveView('library')}
-          title="Open Library in main view"
-          className={`relative flex items-center gap-2 rounded-lg px-1.5 py-1 text-[13px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+          title={isCompact ? 'Open Library' : 'Open Library in main view'}
+          className={`relative flex h-9 flex-1 min-w-0 items-center overflow-hidden rounded-xl pl-2.5 pr-2 text-[13px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
             activeView === 'library'
               ? 'text-white'
               : 'text-white/90 hover:text-white hover:bg-white/[0.07]'
@@ -404,187 +309,237 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {activeView === 'library' && (
             <motion.span
               layoutId="sidebar-nav-pill"
-              transition={SPRING_SNAPPY}
-              className="absolute inset-0 rounded-[12px] bg-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_0_12px_rgba(255,255,255,0.06)]"
+              transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
+              className="absolute inset-0 rounded-[12px] bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_0_12px_rgba(255,255,255,0.06)]"
             />
           )}
-          <Library className="relative z-10 h-4 w-4 text-white/65" />
-          <span className="relative z-10">Library</span>
+          <span className="relative z-10 flex h-9 w-9 shrink-0 items-center justify-center text-white/65">
+            <Library className="h-4 w-4" />
+          </span>
+          <span
+            aria-hidden={isCompact}
+            style={labelTransitionStyle}
+            className="relative z-10 overflow-hidden whitespace-nowrap"
+          >
+            Library
+          </span>
         </button>
-        <div className="flex items-center gap-1">
+
+        <div
+          aria-hidden={isCompact}
+          style={{
+            transitionProperty: 'opacity, max-width',
+            transitionDuration: instant ? '0ms' : '300ms',
+            transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            opacity: isCompact ? 0 : 1,
+            maxWidth: isCompact ? 0 : 96,
+            pointerEvents: isCompact ? 'none' : 'auto',
+          }}
+          className="flex shrink-0 items-center gap-1 overflow-hidden pr-1"
+        >
           <button
             type="button"
+            tabIndex={isCompact ? -1 : 0}
             onClick={() => setFilterOpen((v) => !v)}
             title="Filter library"
-            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <Search className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
+            tabIndex={isCompact ? -1 : 0}
             onClick={() => {
               setFolderCreateOpen((v) => !v);
               setCreateOpen(false);
             }}
             title={t(language, 'sidebar.newFolder')}
-            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <FolderPlus className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
+            tabIndex={isCompact ? -1 : 0}
             onClick={() => {
               setCreateOpen((v) => !v);
               setFolderCreateOpen(false);
             }}
             title={t(language, 'sidebar.newPlaylist')}
-            className="flex h-6 w-6 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
-      {/* Working Filter Pills: Playlists / Albums / Artists */}
-      <div className="no-scrollbar mt-2 px-3 flex flex-nowrap items-center gap-1.5 overflow-x-auto">
-        {(['playlists', 'albums', 'artists'] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setLibTab(tab)}
-            className={`relative shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
-              libTab === tab
-                ? 'text-[#14111b]'
-                : 'bg-white/[0.06] border border-white/[0.08] text-white/70 hover:bg-white/[0.12] hover:text-white'
-            }`}
-          >
-            {libTab === tab && (
-              <motion.span
-                layoutId="sidebar-lib-tab-pill"
-                transition={SPRING_SNAPPY}
-                className="absolute inset-0 rounded-full bg-white shadow-sm"
-              />
-            )}
-            <span className="relative z-10">{tab}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* Source Filter Pills: All / Spotify / YouTube / SoundCloud */}
-      {libTab === 'playlists' && (
-        <div className="no-scrollbar mt-1.5 px-3 flex flex-nowrap items-center gap-1 overflow-x-auto">
-          {SIDEBAR_SOURCE_TABS.map((s) => (
+      {/* Expanded-only Filter Pills & Inline Forms - smoothly collapse vertically */}
+      <motion.div
+        initial={false}
+        animate={{
+          height: isCompact ? 0 : 'auto',
+          opacity: isCompact ? 0 : 1,
+        }}
+        transition={collapsibleTransition}
+        className="overflow-hidden"
+      >
+        {/* Working Filter Pills: Playlists / Albums / Artists */}
+        <div className="no-scrollbar mt-2 px-3 flex flex-nowrap items-center gap-1.5 overflow-x-auto">
+          {(['playlists', 'albums', 'artists'] as const).map((tab) => (
             <button
-              key={s.id}
+              key={tab}
               type="button"
-              onClick={() => setSourceFilter(s.id)}
-              className={`relative shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
-                sourceFilter === s.id
-                  ? 'text-[#0d0b14]'
-                  : 'bg-white/[0.05] text-white/55 hover:bg-white/[0.11] hover:text-white'
+              tabIndex={isCompact ? -1 : 0}
+              onClick={() => setLibTab(tab)}
+              className={`relative shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+                libTab === tab
+                  ? 'text-[#14111b]'
+                  : 'bg-white/[0.06] border border-white/[0.08] text-white/70 hover:bg-white/[0.12] hover:text-white'
               }`}
             >
-              {sourceFilter === s.id && (
+              {libTab === tab && (
                 <motion.span
-                  layoutId="sidebar-source-pill"
-                  transition={SPRING_SNAPPY}
-                  className="absolute inset-0 rounded-full bg-[var(--aether-accent)] shadow-sm"
+                  layoutId="sidebar-lib-tab-pill"
+                  transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
+                  className="absolute inset-0 rounded-full bg-white shadow-sm"
                 />
               )}
-              <span className="relative z-10">{s.label}</span>
+              <span className="relative z-10">{tab}</span>
             </button>
           ))}
         </div>
-      )}
 
-      <AnimatePresence initial={false}>
-        {filterOpen && (
-          <motion.div
-            key="sidebar-filter"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.22, ease: APPLE_EASE }}
-            className="overflow-hidden"
-          >
-            <div className="mt-2 px-3">
-              <input
-                type="text"
-                value={filterText}
-                onChange={(e) => setFilterText(e.target.value)}
-                placeholder={`Filter ${libTab}...`}
-                className="glass-input w-full rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
-              />
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence initial={false}>
-        {createOpen && (
-          <motion.div
-            key="sidebar-create-playlist"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.22, ease: APPLE_EASE }}
-            className="overflow-hidden"
-          >
-            <form onSubmit={(e) => void handleCreatePlaylist(e)} className="mt-2 px-3 flex gap-1.5">
-              <input
-                type="text"
-                value={newPlName}
-                onChange={(e) => setNewPlName(e.target.value)}
-                placeholder="New playlist name..."
-                className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
-                autoFocus
-              />
+        {/* Source Filter Pills: All / Spotify / YouTube / SoundCloud */}
+        {libTab === 'playlists' && (
+          <div className="no-scrollbar mt-1.5 px-3 flex flex-nowrap items-center gap-1 overflow-x-auto">
+            {SIDEBAR_SOURCE_TABS.map((s) => (
               <button
-                type="submit"
-                className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+                key={s.id}
+                type="button"
+                tabIndex={isCompact ? -1 : 0}
+                onClick={() => setSourceFilter(s.id)}
+                className={`relative shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+                  sourceFilter === s.id
+                    ? 'text-[#0d0b14]'
+                    : 'bg-white/[0.05] text-white/55 hover:bg-white/[0.11] hover:text-white'
+                }`}
               >
-                Add
+                {sourceFilter === s.id && (
+                  <motion.span
+                    layoutId="sidebar-source-pill"
+                    transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
+                    className="absolute inset-0 rounded-full bg-[var(--aether-accent)] shadow-sm"
+                  />
+                )}
+                <span className="relative z-10">{s.label}</span>
               </button>
-            </form>
-          </motion.div>
+            ))}
+          </div>
         )}
-      </AnimatePresence>
 
-      <AnimatePresence initial={false}>
-        {folderCreateOpen && (
-          <motion.div
-            key="sidebar-create-folder"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.22, ease: APPLE_EASE }}
-            className="overflow-hidden"
-          >
-            <form onSubmit={handleCreateFolder} className="mt-2 px-3 flex gap-1.5">
-              <input
-                type="text"
-                value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
-                placeholder="New folder name..."
-                className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
-                autoFocus
-              />
-              <button
-                type="submit"
-                className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
-              >
-                Add
-              </button>
-            </form>
-          </motion.div>
-        )}
-      </AnimatePresence>
+        <AnimatePresence initial={false}>
+          {filterOpen && !isCompact && (
+            <motion.div
+              key="sidebar-filter"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: reduceMotion ? 0 : 0.22, ease: APPLE_EASE }}
+              className="overflow-hidden"
+            >
+              <div className="mt-2 px-3">
+                <input
+                  type="text"
+                  value={filterText}
+                  onChange={(e) => setFilterText(e.target.value)}
+                  placeholder={`Filter ${libTab}...`}
+                  className="glass-input w-full rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      {/* Scrollable Library List (Playlists / Albums / Artists) */}
-      <div className="aether-scroll mt-2 flex-1 overflow-y-auto px-2 pb-2 space-y-0.5">
+        <AnimatePresence initial={false}>
+          {createOpen && !isCompact && (
+            <motion.div
+              key="sidebar-create-playlist"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: reduceMotion ? 0 : 0.22, ease: APPLE_EASE }}
+              className="overflow-hidden"
+            >
+              <form onSubmit={(e) => void handleCreatePlaylist(e)} className="mt-2 px-3 flex gap-1.5">
+                <input
+                  type="text"
+                  value={newPlName}
+                  onChange={(e) => setNewPlName(e.target.value)}
+                  placeholder="New playlist name..."
+                  className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+                >
+                  Add
+                </button>
+              </form>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence initial={false}>
+          {folderCreateOpen && !isCompact && (
+            <motion.div
+              key="sidebar-create-folder"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: reduceMotion ? 0 : 0.22, ease: APPLE_EASE }}
+              className="overflow-hidden"
+            >
+              <form onSubmit={handleCreateFolder} className="mt-2 px-3 flex gap-1.5">
+                <input
+                  type="text"
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder="New folder name..."
+                  className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+                >
+                  Add
+                </button>
+              </form>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </motion.div>
+
+      {/* Subtle divider in compact mode */}
+      <div
+        className="mx-auto bg-white/10"
+        style={{
+          height: isCompact ? 1 : 0,
+          width: isCompact ? 32 : 0,
+          marginTop: isCompact ? 6 : 0,
+          marginBottom: isCompact ? 4 : 0,
+          opacity: isCompact ? 1 : 0,
+          transition: instant ? 'none' : 'all 300ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+      />
+
+      {/* Scrollable Library List - cover art anchored at exact 16px left offset (px-2 + px-2) */}
+      <div className={`${isCompact ? 'no-scrollbar' : 'aether-scroll'} mt-1.5 flex-1 overflow-y-auto px-2 pb-2 space-y-0.5`}>
         {libTab === 'playlists' && (
           <>
-            {playlistFolders.map((folder) => {
+            {/* Playlist folders (only shown when expanded; playlists remain accessible) */}
+            {!isCompact && playlistFolders.map((folder) => {
               const folderPlaylists = filteredPlaylists.filter((pl) =>
                 folder.playlistIds.includes(pl.id)
               );
@@ -624,151 +579,158 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
 
                   <AnimatePresence initial={false}>
-                  {!folder.collapsed && (
-                    <motion.div
-                      key={`folder-body-${folder.id}`}
-                      initial={{ height: 0, opacity: 0 }}
-                      animate={{ height: 'auto', opacity: 1 }}
-                      exit={{ height: 0, opacity: 0 }}
-                      transition={{ duration: 0.22, ease: APPLE_EASE }}
-                      className="overflow-hidden pl-4 space-y-0.5"
-                    >
-                      {folderPlaylists.length === 0 ? (
-                        <div className="px-2.5 py-1 text-[11px] text-white/35 italic">
-                          Empty folder
-                        </div>
-                      ) : (
-                        folderPlaylists.map((pl) => {
-                          const isSelected =
-                            activeView === 'playlist' && selectedPlaylistId === pl.id;
-                          const art = getThumbnailUrl(
-                            pl.artwork_url,
-                            proxyPort,
-                            'card',
-                            artworkQuality
-                          );
-                          const menuOpen = assignMenuPlaylistId === pl.id;
-                          return (
-                            <div key={pl.id} className="relative group/pl">
-                              <div
-                                className={`relative flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${isSelected
-                                  ? 'text-white'
-                                  : 'text-white/80 hover:bg-white/[0.07] hover:text-white'
+                    {!folder.collapsed && (
+                      <motion.div
+                        key={`folder-body-${folder.id}`}
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: reduceMotion ? 0 : 0.22, ease: APPLE_EASE }}
+                        className="overflow-hidden pl-4 space-y-0.5"
+                      >
+                        {folderPlaylists.length === 0 ? (
+                          <div className="px-2.5 py-1 text-[11px] text-white/35 italic">
+                            Empty folder
+                          </div>
+                        ) : (
+                          folderPlaylists.map((pl) => {
+                            const isSelected =
+                              activeView === 'playlist' && selectedPlaylistId === pl.id;
+                            const art = getThumbnailUrl(
+                              pl.artwork_url,
+                              proxyPort,
+                              'card',
+                              artworkQuality
+                            );
+                            const menuOpen = assignMenuPlaylistId === pl.id;
+                            return (
+                              <div key={pl.id} className="relative group/pl">
+                                <div
+                                  className={`relative flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+                                    isSelected
+                                      ? 'text-white'
+                                      : 'text-white/80 hover:bg-white/[0.07] hover:text-white'
                                   }`}
-                              >
-                                {isSelected && (
-                                  <motion.span
-                                    layoutId="sidebar-playlist-pill"
-                                    transition={SPRING_SNAPPY}
-                                    className="absolute inset-0 rounded-xl bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
-                                  />
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => openPlaylist(pl.id)}
-                                  className="relative z-10 flex flex-1 min-w-0 items-center gap-2.5 text-left active:scale-[0.97] transition-transform"
                                 >
-                                  <div className="h-9 w-9 shrink-0 overflow-hidden rounded-[var(--cover-radius,8px)] bg-white/10">
-                                    {art ? (
-                                      <img
-                                        src={art}
-                                        alt=""
-                                        className="h-full w-full object-cover"
-                                      />
-                                    ) : (
-                                      <div className="flex h-full w-full items-center justify-center text-white/40">
-                                        <ListMusic className="h-3.5 w-3.5" />
+                                  {isSelected && (
+                                    <motion.span
+                                      layoutId="sidebar-playlist-pill"
+                                      transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
+                                      className="absolute inset-0 rounded-xl bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+                                    />
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => openPlaylist(pl.id)}
+                                    className="relative z-10 flex flex-1 min-w-0 items-center gap-2.5 text-left active:scale-[0.97] transition-transform"
+                                  >
+                                    <div className="h-9 w-9 shrink-0 overflow-hidden rounded-[var(--cover-radius,8px)] bg-white/10">
+                                      {art ? (
+                                        <img
+                                          src={art}
+                                          alt=""
+                                          className="h-full w-full object-cover"
+                                        />
+                                      ) : (
+                                        <div className="flex h-full w-full items-center justify-center text-white/40">
+                                          <ListMusic className="h-3.5 w-3.5" />
+                                        </div>
+                                      )}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="truncate text-[12.5px] font-semibold leading-tight text-white/95">
+                                        {pl.name}
                                       </div>
-                                    )}
-                                  </div>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="truncate text-[12.5px] font-semibold leading-tight text-white/95">
-                                      {pl.name}
+                                      <div className="truncate text-[11px] text-white/45">
+                                        {PLAYLIST_SOURCE_LABEL[pl.source] ?? 'Playlist'}
+                                      </div>
                                     </div>
-                                    <div className="truncate text-[11px] text-white/45">
-                                      {PLAYLIST_SOURCE_LABEL[pl.source] ?? 'Playlist'}
-                                    </div>
-                                  </div>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setAssignMenuPlaylistId(menuOpen ? null : pl.id)
-                                  }
-                                  title="Move playlist to folder"
-                                  className="relative z-10 opacity-0 group-hover/pl:opacity-100 rounded-md p-1 text-white/45 hover:bg-white/10 hover:text-white transition-opacity active:scale-[0.97]"
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setAssignMenuPlaylistId(menuOpen ? null : pl.id)
+                                    }
+                                    title="Move playlist to folder"
+                                    className="relative z-10 opacity-0 group-hover/pl:opacity-100 rounded-md p-1 text-white/45 hover:bg-white/10 hover:text-white transition-opacity active:scale-[0.97]"
+                                  >
+                                    <FolderInput className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                                <FluidPopover
+                                  open={menuOpen}
+                                  origin="top right"
+                                  offset={{ x: 0, y: 4 }}
+                                  className="glass-menu mt-1 mb-1 rounded-xl p-1.5 shadow-xl space-y-0.5"
                                 >
-                                  <FolderInput className="h-3.5 w-3.5" />
-                                </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      assignPlaylistToFolder(pl.id, null);
+                                      setAssignMenuPlaylistId(null);
+                                    }}
+                                    className="w-full rounded-lg px-2 py-1 text-left text-[11px] text-rose-300 hover:bg-white/10 transition-colors active:scale-[0.97]"
+                                  >
+                                    Remove from folder
+                                  </button>
+                                  {playlistFolders
+                                    .filter((f) => f.id !== folder.id)
+                                    .map((target) => (
+                                      <button
+                                        key={target.id}
+                                        type="button"
+                                        onClick={() => {
+                                          assignPlaylistToFolder(pl.id, target.id);
+                                          setAssignMenuPlaylistId(null);
+                                        }}
+                                        className="w-full truncate rounded-lg px-2 py-1 text-left text-[11px] text-white/80 hover:bg-white/10 hover:text-white transition-colors active:scale-[0.97]"
+                                      >
+                                        Move to {target.name}
+                                      </button>
+                                    ))}
+                                </FluidPopover>
                               </div>
-                              <FluidPopover
-                                open={menuOpen}
-                                origin="top right"
-                                offset={{ x: 0, y: 4 }}
-                                className="glass-menu mt-1 mb-1 rounded-xl p-1.5 shadow-xl space-y-0.5"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    assignPlaylistToFolder(pl.id, null);
-                                    setAssignMenuPlaylistId(null);
-                                  }}
-                                  className="w-full rounded-lg px-2 py-1 text-left text-[11px] text-rose-300 hover:bg-white/10 transition-colors active:scale-[0.97]"
-                                >
-                                  Remove from folder
-                                </button>
-                                {playlistFolders
-                                  .filter((f) => f.id !== folder.id)
-                                  .map((target) => (
-                                    <button
-                                      key={target.id}
-                                      type="button"
-                                      onClick={() => {
-                                        assignPlaylistToFolder(pl.id, target.id);
-                                        setAssignMenuPlaylistId(null);
-                                      }}
-                                      className="w-full truncate rounded-lg px-2 py-1 text-left text-[11px] text-white/80 hover:bg-white/10 hover:text-white transition-colors active:scale-[0.97]"
-                                    >
-                                      Move to {target.name}
-                                    </button>
-                                  ))}
-                              </FluidPopover>
-                            </div>
-                          );
-                        })
-                      )}
-                    </motion.div>
-                  )}
+                            );
+                          })
+                        )}
+                      </motion.div>
+                    )}
                   </AnimatePresence>
                 </div>
               );
             })}
 
-            {ungroupedPlaylists.map((pl) => {
+            {(isCompact ? filteredPlaylists : ungroupedPlaylists).map((pl) => {
               const isSelected = activeView === 'playlist' && selectedPlaylistId === pl.id;
               const art = getThumbnailUrl(pl.artwork_url, proxyPort, 'card', artworkQuality);
               const menuOpen = assignMenuPlaylistId === pl.id;
               return (
                 <div key={pl.id} className="relative group/pl">
                   <div
-                    className={`relative flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${isSelected
-                      ? 'text-white'
-                      : 'text-white/80 hover:bg-white/[0.07] hover:text-white'
-                      }`}
+                    className={`relative flex w-full items-center overflow-hidden rounded-xl px-2 py-1.5 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+                      isSelected
+                        ? 'text-white'
+                        : 'text-white/80 hover:bg-white/[0.07] hover:text-white'
+                    }`}
                   >
                     {isSelected && (
                       <motion.span
                         layoutId="sidebar-playlist-pill"
-                        transition={SPRING_SNAPPY}
+                        transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
                         className="absolute inset-0 rounded-xl bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
                       />
                     )}
                     <button
                       type="button"
+                      title={isCompact ? pl.name : undefined}
                       onClick={() => openPlaylist(pl.id)}
-                      className="relative z-10 flex flex-1 min-w-0 items-center gap-2.5 text-left active:scale-[0.97] transition-transform"
+                      className="relative z-10 flex flex-1 min-w-0 items-center text-left active:scale-[0.97] transition-transform"
                     >
-                      <div className="h-10 w-10 shrink-0 overflow-hidden rounded-[var(--cover-radius,8px)] bg-white/10">
+                      <div
+                        className={`h-10 w-10 shrink-0 overflow-hidden rounded-[var(--cover-radius,10px)] bg-white/10 ${
+                          isCompact && isSelected ? 'ring-2 ring-[var(--aether-accent)]' : ''
+                        }`}
+                      >
                         {art ? (
                           <img src={art} alt="" className="h-full w-full object-cover" />
                         ) : (
@@ -777,7 +739,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           </div>
                         )}
                       </div>
-                      <div className="min-w-0 flex-1">
+                      <div
+                        aria-hidden={isCompact}
+                        style={coverLabelTransitionStyle}
+                        className="min-w-0 flex-1 overflow-hidden whitespace-nowrap"
+                      >
                         <div className="truncate text-[13px] font-semibold leading-tight text-white/95">
                           {pl.name}
                         </div>
@@ -786,19 +752,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                       </div>
                     </button>
-                    {playlistFolders.length > 0 && (
+                    {!isCompact && playlistFolders.length > 0 && (
                       <button
                         type="button"
                         onClick={() => setAssignMenuPlaylistId(menuOpen ? null : pl.id)}
                         title="Assign to folder"
-                        className="relative z-10 opacity-0 group-hover/pl:opacity-100 rounded-md p-1 text-white/45 hover:bg-white/10 hover:text-white transition-opacity active:scale-[0.97]"
+                        className="relative z-10 ml-1 opacity-0 group-hover/pl:opacity-100 rounded-md p-1 text-white/45 hover:bg-white/10 hover:text-white transition-opacity active:scale-[0.97]"
                       >
                         <FolderInput className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>
                   <FluidPopover
-                    open={menuOpen && playlistFolders.length > 0}
+                    open={!isCompact && menuOpen && playlistFolders.length > 0}
                     origin="top right"
                     offset={{ x: 0, y: 4 }}
                     className="glass-menu mt-1 mb-1 rounded-xl p-1.5 shadow-xl space-y-0.5"
@@ -825,7 +791,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {libTab === 'albums' &&
           (derivedAlbums.length === 0 ? (
-            <div className="py-6 text-center text-xs text-white/40">No albums found</div>
+            !isCompact && (
+              <div className="py-6 text-center text-xs text-white/40">No albums found</div>
+            )
           ) : (
             derivedAlbums.map((alb) => {
               const art = getThumbnailUrl(alb.artwork_url, proxyPort, 'card', artworkQuality);
@@ -833,10 +801,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={`${alb.name}-${alb.artist}`}
                   type="button"
+                  title={isCompact ? `${alb.name} — ${alb.artist}` : undefined}
                   onClick={() => void playTrack(alb.tracks[0], alb.tracks, 0)}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.07] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+                  className="flex w-full items-center overflow-hidden rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.07] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                 >
-                  <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-white/10">
+                  <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white/10">
                     {art ? (
                       <img src={art} alt="" className="h-full w-full object-cover" />
                     ) : (
@@ -845,7 +814,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="min-w-0 flex-1">
+                  <div
+                    aria-hidden={isCompact}
+                    style={coverLabelTransitionStyle}
+                    className="min-w-0 flex-1 overflow-hidden whitespace-nowrap"
+                  >
                     <div className="truncate text-[12.5px] font-semibold leading-tight text-white/95">
                       {alb.name}
                     </div>
@@ -860,7 +833,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {libTab === 'artists' &&
           (derivedArtists.length === 0 ? (
-            <div className="py-6 text-center text-xs text-white/40">No artists found</div>
+            !isCompact && (
+              <div className="py-6 text-center text-xs text-white/40">No artists found</div>
+            )
           ) : (
             derivedArtists.map((ar) => {
               const art = getThumbnailUrl(ar.artwork_url, proxyPort, 'card', artworkQuality);
@@ -868,10 +843,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={ar.name}
                   type="button"
+                  title={isCompact ? ar.name : undefined}
                   onClick={() => navigateToSearch(ar.name)}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.07] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+                  className="flex w-full items-center overflow-hidden rounded-xl px-2 py-1.5 text-left text-white/80 hover:bg-white/[0.07] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                 >
-                  <div className="h-9 w-9 shrink-0 overflow-hidden rounded-full bg-white/10">
+                  <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full bg-white/10">
                     {art ? (
                       <img src={art} alt="" className="h-full w-full object-cover" />
                     ) : (
@@ -880,7 +856,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="min-w-0 flex-1">
+                  <div
+                    aria-hidden={isCompact}
+                    style={coverLabelTransitionStyle}
+                    className="min-w-0 flex-1 overflow-hidden whitespace-nowrap"
+                  >
                     <div className="truncate text-[12.5px] font-semibold leading-tight text-white/95">
                       {ar.name}
                     </div>
@@ -894,12 +874,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ))}
       </div>
 
-      {/* Bottom Settings Link */}
+      {/* Bottom Settings Link - anchored in the exact same 36px left slot */}
       <div className="border-t border-white/[0.07] p-2">
         <button
           type="button"
+          title={isCompact ? 'Settings' : undefined}
           onClick={() => setActiveView('settings')}
-          className={`relative flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+          className={`relative flex h-9 w-full items-center overflow-hidden rounded-xl pl-2.5 pr-2.5 text-[13px] font-medium transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
             activeView === 'settings'
               ? 'text-white'
               : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
@@ -908,17 +889,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {activeView === 'settings' && (
             <motion.span
               layoutId="sidebar-nav-pill"
-              transition={SPRING_SNAPPY}
+              transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
               className="absolute inset-0 rounded-[12px] bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_0_12px_rgba(255,255,255,0.06)]"
             />
           )}
-          <Settings className="relative z-10 h-4 w-4 text-white/60" />
-          <span className="relative z-10">Settings</span>
+          <span className="relative z-10 flex h-9 w-9 shrink-0 items-center justify-center text-white/60">
+            <Settings className="h-4 w-4" />
+          </span>
+          <span
+            aria-hidden={isCompact}
+            style={labelTransitionStyle}
+            className="relative z-10 overflow-hidden whitespace-nowrap"
+          >
+            Settings
+          </span>
         </button>
       </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </motion.aside>
+    </aside>
   );
 };

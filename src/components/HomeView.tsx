@@ -1,13 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import {
-  APPLE_EASE,
-  HOME_HERO_VARIANTS,
-  HOME_SECTION_VARIANTS,
-  HOME_STAGGER_CONTAINER,
-  HOME_STATS_VARIANTS,
-  SPRING_SNAPPY,
-} from '../lib/motion';
+import { APPLE_EASE, SPRING_SNAPPY } from '../lib/motion';
+import type { HeroCircleStyleId } from '../lib/themes';
 import {
   Calendar,
   Clock,
@@ -35,6 +29,44 @@ import { usePlayerStore } from '../store/playerStore';
 import type { HomeCard, ListeningStats, Track } from '../types/aether';
 
 const DAILY_LISTENING_STORAGE_KEY = 'aether_daily_listening_v1';
+
+const HOME_RETURN_CONTAINER = {
+  hidden: {},
+  visible: {
+    transition: {
+      staggerChildren: 0.06,
+      delayChildren: 0.04,
+    },
+  },
+} as const;
+
+const HOME_RETURN_HERO = {
+  hidden: { opacity: 0, y: 14, scale: 0.99 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: { duration: 0.46, ease: APPLE_EASE },
+  },
+} as const;
+
+const HOME_RETURN_STATS = {
+  hidden: { opacity: 0, y: 12 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.46, ease: APPLE_EASE },
+  },
+} as const;
+
+const HOME_RETURN_SECTION = {
+  hidden: { opacity: 0, y: 14 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.46, ease: APPLE_EASE },
+  },
+} as const;
 
 interface DailyListeningEntry {
   ms: number;
@@ -204,6 +236,7 @@ export const HomeView: React.FC = () => {
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const activeView = usePlayerStore((s) => s.activeView);
   const heroSceneId = usePlayerStore((s) => s.glassPrefs.heroSceneId ?? 'waves');
+  const heroCircleStyle = usePlayerStore((s) => s.glassPrefs.heroCircleStyle ?? 'bars');
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
@@ -242,6 +275,8 @@ export const HomeView: React.FC = () => {
   const heroRafRef = useRef<number | null>(null);
   const circleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const circleRef = useRef<HTMLDivElement | null>(null);
+  const heroCircleStyleRef = useRef<HeroCircleStyleId>(heroCircleStyle);
+  heroCircleStyleRef.current = heroCircleStyle;
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -264,7 +299,7 @@ export const HomeView: React.FC = () => {
     };
   }, []);
 
-  // Beat-reactive radial bars + luminous halo ring + subtle scale pulse ONLY when playing
+  // Beat-reactive hero circle visualizer (6 styles) + subtle scale pulse ONLY when playing
   useEffect(() => {
     const canvas = circleCanvasRef.current;
     const circleEl = circleRef.current;
@@ -283,11 +318,31 @@ export const HomeView: React.FC = () => {
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
-    const size = 216;
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    canvas.width = Math.round(size * dpr);
-    canvas.height = Math.round(size * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    let circleRadius = 72;
+    let canvasSize = Math.ceil(circleRadius * 2 + 88);
+
+    const syncCanvasMetrics = () => {
+      const el = circleRef.current;
+      const measured = el && el.offsetWidth > 0 ? el.offsetWidth / 2 : 72;
+      circleRadius = measured;
+      canvasSize = Math.ceil(circleRadius * 2 + 88);
+      canvas.style.width = `${canvasSize}px`;
+      canvas.style.height = `${canvasSize}px`;
+      canvas.width = Math.round(canvasSize * dpr);
+      canvas.height = Math.round(canvasSize * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+
+    syncCanvasMetrics();
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (circleEl && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        syncCanvasMetrics();
+      });
+      resizeObserver.observe(circleEl);
+    }
 
     const parseRgb = (val: string, fallback: [number, number, number]): [number, number, number] => {
       const c = val.trim();
@@ -319,67 +374,221 @@ export const HomeView: React.FC = () => {
     };
     window.addEventListener('aether-theme-changed', onThemeChanged);
 
-    const barCount = 36;
+    const barCount = 48;
+    const halfCount = barCount / 2;
+    const weightedHalf = new Float32Array(halfCount);
+    const mirrored = new Float32Array(barCount);
     const smoothedBars = new Float32Array(barCount);
     let smoothBass = 0;
+    let prevBass = 0;
     let rafId: number | null = null;
     let lastTime = performance.now();
     let rotPhase = 0;
+    let rippleCooldown = 0;
+    const ripples: { radius: number; alpha: number; width: number; useSecondary: boolean }[] = [];
 
     const render = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
       const bass = audioEngine.getBassEnergy();
-      const spec = audioEngine.getSpectrum(barCount);
+      const rawSpec = audioEngine.getSpectrum(halfCount);
       const lerp = Math.min(1, dt * 14);
       smoothBass += (bass - smoothBass) * lerp;
-      rotPhase += dt * (0.22 + smoothBass * 0.45);
+      rotPhase += dt * (0.24 + smoothBass * 0.5);
 
+      // Keep subtle bass scale pulse on album circle in all styles (including 'none')
       if (circleRef.current) {
-        const scale = 1 + smoothBass * 0.055;
+        const scale = 1 + smoothBass * 0.05;
         circleRef.current.style.transform = `scale(${scale.toFixed(4)})`;
       }
 
-      ctx.clearRect(0, 0, size, size);
-      const cx = size / 2;
-      const cy = size / 2;
-      const baseR = 74 + smoothBass * 3.5;
-      const { accent, secondary } = colors;
+      ctx.clearRect(0, 0, canvasSize, canvasSize);
 
-      // Luminous reactive halo ring
-      const haloGrad = ctx.createRadialGradient(cx, cy, baseR - 10, cx, cy, baseR + 28 + smoothBass * 10);
-      haloGrad.addColorStop(0, `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.18 + smoothBass * 0.24).toFixed(3)})`);
-      haloGrad.addColorStop(0.55, `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.12 + smoothBass * 0.16).toFixed(3)})`);
-      haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.beginPath();
-      ctx.arc(cx, cy, baseR + 28 + smoothBass * 10, 0, Math.PI * 2);
-      ctx.fillStyle = haloGrad;
-      ctx.fill();
+      const style = heroCircleStyleRef.current;
+      if (style !== 'none') {
+        // Symmetrical perceptually-weighted spectrum with 3-tap spatial smoothing
+        for (let b = 0; b < halfCount; b++) {
+          const t = b / (halfCount - 1);
+          const weight = 0.72 + t * 0.63;
+          weightedHalf[b] = Math.min(1, Math.max(0, (rawSpec[b] ?? 0) * weight));
+        }
+        for (let i = 0; i < barCount; i++) {
+          const binIdx = i < halfCount ? i : barCount - 1 - i;
+          mirrored[i] = weightedHalf[binIdx];
+        }
+        const barLerp = Math.min(1, dt * 16);
+        for (let i = 0; i < barCount; i++) {
+          const prev = mirrored[(i - 1 + barCount) % barCount];
+          const curr = mirrored[i];
+          const next = mirrored[(i + 1) % barCount];
+          const spatial = prev * 0.2 + curr * 0.6 + next * 0.2;
+          smoothedBars[i] += (spatial - smoothedBars[i]) * barLerp;
+        }
 
-      // Beat-reactive radial bars
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 2.6;
-      for (let i = 0; i < barCount; i++) {
-        const target = spec[i] ?? 0;
-        smoothedBars[i] += (target - smoothedBars[i]) * Math.min(1, dt * 16);
-        const v = smoothedBars[i];
-        const angle = (i / barCount) * Math.PI * 2 + rotPhase;
-        const barLen = 3.5 + v * 22 + smoothBass * 4;
-        const x1 = cx + Math.cos(angle) * (baseR + 2);
-        const y1 = cy + Math.sin(angle) * (baseR + 2);
-        const x2 = cx + Math.cos(angle) * (baseR + 2 + barLen);
-        const y2 = cy + Math.sin(angle) * (baseR + 2 + barLen);
-        const mix = i / barCount;
-        const r = Math.round(accent[0] * (1 - mix) + secondary[0] * mix);
-        const g = Math.round(accent[1] * (1 - mix) + secondary[1] * mix);
-        const b = Math.round(accent[2] * (1 - mix) + secondary[2] * mix);
-        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${(0.28 + v * 0.65).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
+        const cx = canvasSize / 2;
+        const cy = canvasSize / 2;
+        const baseR = circleRadius + 2 + smoothBass * 2.5;
+        const { accent, secondary } = colors;
+
+        if (style === 'bars') {
+          // Subtle inner halo
+          const haloGrad = ctx.createRadialGradient(cx, cy, baseR - 6, cx, cy, baseR + 24 + smoothBass * 8);
+          haloGrad.addColorStop(0, `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.15 + smoothBass * 0.2).toFixed(3)})`);
+          haloGrad.addColorStop(0.55, `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.09 + smoothBass * 0.12).toFixed(3)})`);
+          haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.beginPath();
+          ctx.arc(cx, cy, baseR + 24 + smoothBass * 8, 0, Math.PI * 2);
+          ctx.fillStyle = haloGrad;
+          ctx.fill();
+
+          // Centered symmetrical radial spectrum bars
+          ctx.lineCap = 'round';
+          ctx.lineWidth = 2.4;
+          for (let i = 0; i < barCount; i++) {
+            const v = smoothedBars[i];
+            const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2;
+            const barLen = 3 + v * 22 + smoothBass * 3.5;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            const x1 = cx + cosA * (baseR + 2);
+            const y1 = cy + sinA * (baseR + 2);
+            const x2 = cx + cosA * (baseR + 2 + barLen);
+            const y2 = cy + sinA * (baseR + 2 + barLen);
+            const mix = (Math.sin(angle * 2 + rotPhase) + 1) * 0.5;
+            const r = Math.round(accent[0] * (1 - mix) + secondary[0] * mix);
+            const g = Math.round(accent[1] * (1 - mix) + secondary[1] * mix);
+            const b = Math.round(accent[2] * (1 - mix) + secondary[2] * mix);
+            ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${(0.3 + v * 0.65).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+          }
+        } else if (style === 'halo') {
+          // Multi-layered luminous beat-reactive plasma/aurora ring
+          const outerR = baseR + 26 + smoothBass * 14;
+          const haloGrad = ctx.createRadialGradient(cx, cy, baseR - 6, cx, cy, outerR);
+          haloGrad.addColorStop(0, `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.24 + smoothBass * 0.3).toFixed(3)})`);
+          haloGrad.addColorStop(0.45, `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.18 + smoothBass * 0.22).toFixed(3)})`);
+          haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.beginPath();
+          ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+          ctx.fillStyle = haloGrad;
+          ctx.fill();
+
+          // Rotating luminous plasma arcs
+          ctx.lineCap = 'round';
+          for (let layer = 0; layer < 3; layer++) {
+            const start = rotPhase * (layer % 2 === 0 ? 1.15 : -0.85) + (layer * Math.PI * 2) / 3;
+            const sweep = Math.PI * (0.7 + smoothBass * 0.35);
+            const ringR = baseR + 4 + layer * 4.5 + smoothBass * (4 + layer * 2);
+            const col = layer % 2 === 0 ? accent : secondary;
+            ctx.lineWidth = 3.2 - layer * 0.6 + smoothBass * 1.5;
+            ctx.strokeStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(0.42 - layer * 0.08 + smoothBass * 0.35).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(cx, cy, ringR, start, start + sweep);
+            ctx.stroke();
+          }
+        } else if (style === 'wave') {
+          // Smooth closed circular audio waveform ring
+          const points: [number, number][] = [];
+          for (let i = 0; i < barCount; i++) {
+            const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2;
+            const amp = 4 + smoothedBars[i] * 20 + smoothBass * 4;
+            const r = baseR + amp;
+            points.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
+          }
+
+          const traceSmoothWave = () => {
+            ctx.beginPath();
+            for (let i = 0; i < barCount; i++) {
+              const curr = points[i];
+              const next = points[(i + 1) % barCount];
+              const midX = (curr[0] + next[0]) * 0.5;
+              const midY = (curr[1] + next[1]) * 0.5;
+              if (i === 0) {
+                const prev = points[barCount - 1];
+                ctx.moveTo((prev[0] + curr[0]) * 0.5, (prev[1] + curr[1]) * 0.5);
+              }
+              ctx.quadraticCurveTo(curr[0], curr[1], midX, midY);
+            }
+            ctx.closePath();
+          };
+
+          // Outer soft glow stroke
+          traceSmoothWave();
+          ctx.lineWidth = 6;
+          ctx.strokeStyle = `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.22 + smoothBass * 0.25).toFixed(3)})`;
+          ctx.stroke();
+
+          // Crisp inner waveform stroke
+          traceSmoothWave();
+          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.62 + smoothBass * 0.32).toFixed(3)})`;
+          ctx.stroke();
+        } else if (style === 'ripple') {
+          // Concentric beat-triggered expanding light rings
+          rippleCooldown = Math.max(0, rippleCooldown - dt);
+          const bassDelta = bass - prevBass;
+          if ((bass > 0.36 && bassDelta > 0.045 && rippleCooldown <= 0) || (ripples.length === 0 && rippleCooldown <= 0)) {
+            ripples.push({
+              radius: baseR + 2,
+              alpha: 0.55 + Math.min(0.35, smoothBass * 0.45),
+              width: 2.2 + smoothBass * 1.4,
+              useSecondary: ripples.length % 2 === 1,
+            });
+            rippleCooldown = 0.26;
+          }
+
+          for (let i = ripples.length - 1; i >= 0; i--) {
+            const rp = ripples[i];
+            rp.radius += dt * (34 + smoothBass * 28);
+            rp.alpha -= dt * 0.68;
+            if (rp.alpha <= 0.01 || rp.radius > canvasSize * 0.5 - 2) {
+              ripples.splice(i, 1);
+              continue;
+            }
+            const col = rp.useSecondary ? secondary : accent;
+            ctx.beginPath();
+            ctx.arc(cx, cy, rp.radius, 0, Math.PI * 2);
+            ctx.lineWidth = rp.width;
+            ctx.strokeStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${rp.alpha.toFixed(3)})`;
+            ctx.stroke();
+          }
+        } else if (style === 'orbit') {
+          // Glowing orbiting light arcs & reactive particles
+          ctx.lineCap = 'round';
+          for (let a = 0; a < 2; a++) {
+            const arcR = baseR + 6 + a * 8 + smoothBass * 4;
+            const start = rotPhase * (a === 0 ? 1.4 : -1.05) + a * Math.PI;
+            const sweep = Math.PI * (0.45 + smoothBass * 0.25);
+            const col = a === 0 ? accent : secondary;
+            ctx.lineWidth = 2.6 - a * 0.5;
+            ctx.strokeStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(0.45 + smoothBass * 0.4).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(cx, cy, arcR, start, start + sweep);
+            ctx.stroke();
+          }
+
+          const particleCount = 10;
+          for (let p = 0; p < particleCount; p++) {
+            const v = smoothedBars[(p * 4) % barCount];
+            const orbitR = baseR + 9 + (p % 3) * 6 + v * 12;
+            const angle = rotPhase * (1.2 + (p % 3) * 0.35) + (p / particleCount) * Math.PI * 2;
+            const px = cx + Math.cos(angle) * orbitR;
+            const py = cy + Math.sin(angle) * orbitR;
+            const dotR = 1.8 + v * 2.4 + smoothBass * 1.1;
+            const col = p % 2 === 0 ? accent : secondary;
+            ctx.beginPath();
+            ctx.arc(px, py, dotR, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(0.45 + v * 0.5).toFixed(3)})`;
+            ctx.fill();
+          }
+        }
       }
+
+      prevBass = bass;
 
       if (document.visibilityState === 'visible') {
         rafId = window.requestAnimationFrame(render);
@@ -405,12 +614,13 @@ export const HomeView: React.FC = () => {
 
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (resizeObserver) resizeObserver.disconnect();
       window.removeEventListener('aether-theme-changed', onThemeChanged);
       document.removeEventListener('visibilitychange', onVis);
       if (circleRef.current) {
         circleRef.current.style.transform = 'scale(1)';
       }
-      ctx.clearRect(0, 0, size, size);
+      ctx.clearRect(0, 0, canvasSize, canvasSize);
     };
   }, [isPlaying, shouldReduceMotion]);
 
@@ -529,14 +739,14 @@ export const HomeView: React.FC = () => {
 
   return (
     <motion.div
-      variants={shouldReduceMotion ? reducedContainer : HOME_STAGGER_CONTAINER}
+      variants={shouldReduceMotion ? reducedContainer : HOME_RETURN_CONTAINER}
       initial="hidden"
       animate="visible"
       className="aether-scroll h-full overflow-y-auto px-2 pt-1 pb-6 space-y-5 min-w-0"
     >
       {/* 1. Overglow Cinematic Hero Banner (Theme-Adaptive + Subtle Specular Sheen) */}
       <motion.section
-        variants={shouldReduceMotion ? reducedItem : HOME_HERO_VARIANTS}
+        variants={shouldReduceMotion ? reducedItem : HOME_RETURN_HERO}
         onPointerMove={handleHeroPointerMove}
         onPointerLeave={handleHeroPointerLeave}
         className="hero-banner @container group relative overflow-hidden rounded-[var(--radius,26px)] border border-white/[0.11] px-7 py-6 min-h-[224px] flex flex-col justify-between transition-[border-color,box-shadow] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
@@ -579,7 +789,7 @@ export const HomeView: React.FC = () => {
                       transition={
                         shouldReduceMotion
                           ? { duration: 0.12 }
-                          : { duration: 0.32, delay: idx * 0.045, ease: APPLE_EASE }
+                          : { duration: 0.56, delay: idx * 0.08, ease: APPLE_EASE }
                       }
                     >
                       {word}
@@ -606,7 +816,7 @@ export const HomeView: React.FC = () => {
               aria-label="Open expanded player"
               initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.92 }}
               animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.28, delay: 0.04, ease: [0.22, 1, 0.36, 1] }}
+              transition={{ duration: 0.46, delay: 0.06, ease: APPLE_EASE }}
               className="relative shrink-0 hidden @[560px]:flex items-center justify-center cursor-pointer rounded-full bg-transparent border-0 p-0 focus:outline-none"
             >
               <div
@@ -619,7 +829,7 @@ export const HomeView: React.FC = () => {
               <canvas
                 ref={circleCanvasRef}
                 aria-hidden="true"
-                className="pointer-events-none absolute h-[216px] w-[216px]"
+                className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
               />
               <div
                 ref={circleRef}
@@ -650,7 +860,7 @@ export const HomeView: React.FC = () => {
           transition={
             shouldReduceMotion
               ? { duration: 0.12, ease: APPLE_EASE }
-              : { duration: 0.28, delay: 0.055, ease: [0.22, 1, 0.36, 1] }
+              : { duration: 0.46, delay: 0.08, ease: APPLE_EASE }
           }
           className="relative z-10 mt-5 flex flex-wrap items-center gap-2.5"
         >
@@ -702,7 +912,7 @@ export const HomeView: React.FC = () => {
 
       {/* 2. Full-Width Horizontal Stats Strip */}
       <motion.section
-        variants={shouldReduceMotion ? reducedItem : HOME_STATS_VARIANTS}
+        variants={shouldReduceMotion ? reducedItem : HOME_RETURN_STATS}
         onClick={() => setActiveView('stats')}
         className="glass-panel cursor-pointer rounded-[var(--radius,26px)] px-6 py-4 flex items-center justify-between gap-4 hover:border-white/15 transition-colors min-w-0"
       >
@@ -741,7 +951,7 @@ export const HomeView: React.FC = () => {
 
       {/* 3. Filter Pills (Crisp white active pill like Overglow) */}
       <motion.div
-        variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
+        variants={shouldReduceMotion ? reducedItem : HOME_RETURN_SECTION}
         className="flex items-center gap-2 pt-1 py-0.5"
       >
         {(
@@ -799,7 +1009,7 @@ export const HomeView: React.FC = () => {
       {/* 4. Quick Picks 3-Column Jump-Back-In Grid */}
       {quickPicks.length > 0 && (
         <motion.div
-          variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
+          variants={shouldReduceMotion ? reducedItem : HOME_RETURN_SECTION}
           className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 py-0.5"
         >
           {quickPicks.map((pl) => {
@@ -837,7 +1047,7 @@ export const HomeView: React.FC = () => {
       {/* Spotify Sign-In Invite when disconnected */}
       {!spotifyStatus?.connected && (
         <motion.section
-          variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
+          variants={shouldReduceMotion ? reducedItem : HOME_RETURN_SECTION}
           className="glass-panel rounded-3xl p-8 text-center space-y-4 border-emerald-400/25"
         >
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/15">
@@ -865,7 +1075,7 @@ export const HomeView: React.FC = () => {
       {/* Recently Played Strip */}
       {recentTracks.length > 0 && (
         <motion.section
-          variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
+          variants={shouldReduceMotion ? reducedItem : HOME_RETURN_SECTION}
           className="space-y-3 -mx-2 px-2 pb-2"
           style={{ contentVisibility: 'auto', containIntrinsicSize: '0 220px' }}
         >
@@ -959,7 +1169,7 @@ export const HomeView: React.FC = () => {
           return (
             <motion.section
               key={`${section.source}-${section.title}-${sIdx}`}
-              variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
+              variants={shouldReduceMotion ? reducedItem : HOME_RETURN_SECTION}
               className="space-y-3.5 -mx-2 px-2 pb-2"
               style={{ contentVisibility: 'auto', containIntrinsicSize: '0 260px' }}
             >

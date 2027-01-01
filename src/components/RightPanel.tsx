@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
   ArrowLeftRight,
@@ -44,7 +44,7 @@ import {
   parseFurigana,
   romanizeCjk,
 } from '../lib/lyricsHelper';
-import { SPRING_SNAPPY } from '../lib/motion';
+import { APPLE_EASE, SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore } from '../store/playerStore';
 import type {
   RightPanelTab,
@@ -384,8 +384,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           }
         }}
       >
+        <AnimatePresence mode="wait" initial={false}>
         {tab === 'queue' && (
-          <div className="space-y-4">
+          <motion.div
+            key="queue"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: APPLE_EASE }}
+            className="space-y-4"
+          >
             {currentTrack && (
               <div className="space-y-1.5">
                 <div className="text-[10.5px] font-bold uppercase tracking-wider text-white/45 px-1">
@@ -469,11 +477,18 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 </div>
               )}
             </div>
-          </div>
+          </motion.div>
         )}
 
         {tab === 'lyrics' && (
-          <div className="space-y-3 lyrics-font-surface">
+          <motion.div
+            key="lyrics"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: APPLE_EASE }}
+            className="space-y-3 lyrics-font-surface"
+          >
             <div className="flex items-center justify-between text-[11px] text-white/55 px-1">
               <span>
                 {isSynced ? 'Synced' : lyrics ? 'Unsynced' : 'No lyrics'}
@@ -708,7 +723,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 })}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {tab === 'details' && (() => {
@@ -735,7 +750,14 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           const bioText = artistDetail?.bio ? stripHtmlTags(artistDetail.bio) : '';
 
           return (
-            <div className="space-y-3.5">
+            <motion.div
+              key="details"
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: APPLE_EASE }}
+              className="space-y-3.5"
+            >
               {!currentTrack ? (
                 <div className="py-12 text-center text-xs text-white/45 space-y-2">
                   <Disc3 className="h-6 w-6 mx-auto text-white/30" />
@@ -998,9 +1020,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   </div>
                 </>
               )}
-            </div>
+            </motion.div>
           );
         })()}
+        </AnimatePresence>
       </div>
     </aside>
   );

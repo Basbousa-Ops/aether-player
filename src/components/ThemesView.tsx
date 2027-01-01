@@ -32,6 +32,7 @@ import {
   ELEMENT_COLOR_DEFS,
   getThemeDots,
   GLASS_PRESETS,
+  HERO_CIRCLE_STYLES,
   HERO_SCENES,
   OVERGLOW_AI_THEME_GUIDE,
   OVERGLOW_SCENES,
@@ -992,6 +993,31 @@ export const ThemesView: React.FC = () => {
                   type="button"
                   title={s.sub}
                   onClick={() => updateGlassPrefs({ heroSceneId: s.id })}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition-colors ${
+                    active
+                      ? 'overglow-btn-active'
+                      : 'border-white/10 bg-white/[0.04] text-white/65 hover:text-white'
+                  }`}
+                >
+                  {s.name}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/[0.07]">
+            <span className="text-[11px] font-semibold text-white/55 mr-1 inline-flex items-center gap-1">
+              <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+              Hero circle:
+            </span>
+            {HERO_CIRCLE_STYLES.map((s) => {
+              const active = (prefs.heroCircleStyle ?? 'bars') === s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  title={s.sub}
+                  onClick={() => updateGlassPrefs({ heroCircleStyle: s.id })}
                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition-colors ${
                     active
                       ? 'overglow-btn-active'

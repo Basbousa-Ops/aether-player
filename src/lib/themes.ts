@@ -879,10 +879,32 @@ export const HERO_SCENES: { id: HeroSceneId; name: string; sub: string }[] = [
 
 const VALID_HERO_SCENES = new Set<HeroSceneId>(HERO_SCENES.map((s) => s.id));
 
+export type HeroCircleStyleId =
+  | 'bars'
+  | 'halo'
+  | 'wave'
+  | 'ripple'
+  | 'orbit'
+  | 'none';
+
+export const HERO_CIRCLE_STYLES: { id: HeroCircleStyleId; name: string; sub: string }[] = [
+  { id: 'bars', name: 'Bars', sub: 'Centered symmetrical radial spectrum bars' },
+  { id: 'halo', name: 'Halo', sub: 'Luminous beat-reactive plasma ring' },
+  { id: 'wave', name: 'Wave', sub: 'Smooth circular audio waveform ring' },
+  { id: 'ripple', name: 'Ripple', sub: 'Concentric beat-triggered light rings' },
+  { id: 'orbit', name: 'Orbit', sub: 'Glowing orbiting light arcs & particles' },
+  { id: 'none', name: 'None', sub: 'Clean circle without outer visualizer' },
+];
+
+const VALID_HERO_CIRCLE_STYLES = new Set<HeroCircleStyleId>(
+  HERO_CIRCLE_STYLES.map((s) => s.id)
+);
+
 export interface GlassPrefs {
   themeId: string;
   sceneId: SceneId;
   heroSceneId: HeroSceneId;
+  heroCircleStyle: HeroCircleStyleId;
   glassAlpha: number; // 20..95
   glassBlur: number; // 0..40
   edgeHighlight: number; // 0..30
@@ -913,6 +935,7 @@ export const DEFAULT_GLASS_PREFS: GlassPrefs = {
   themeId: 'from_song',
   sceneId: 'calm',
   heroSceneId: 'waves',
+  heroCircleStyle: 'bars',
   glassAlpha: 68,
   glassBlur: 28,
   edgeHighlight: 14,
@@ -948,10 +971,17 @@ export function normalizeGlassPrefs(parsed?: Partial<GlassPrefs> | null): GlassP
     ? (parsed.heroSceneId as HeroSceneId)
     : DEFAULT_GLASS_PREFS.heroSceneId;
 
+  const heroCircleStyle: HeroCircleStyleId =
+    typeof parsed.heroCircleStyle === 'string' &&
+    VALID_HERO_CIRCLE_STYLES.has(parsed.heroCircleStyle as HeroCircleStyleId)
+      ? (parsed.heroCircleStyle as HeroCircleStyleId)
+      : DEFAULT_GLASS_PREFS.heroCircleStyle;
+
   return {
     themeId: parsed.themeId || DEFAULT_GLASS_PREFS.themeId,
     sceneId: (parsed.sceneId as SceneId) || DEFAULT_GLASS_PREFS.sceneId,
     heroSceneId,
+    heroCircleStyle,
     glassAlpha: typeof parsed.glassAlpha === 'number' ? parsed.glassAlpha : DEFAULT_GLASS_PREFS.glassAlpha,
     glassBlur: typeof parsed.glassBlur === 'number' ? parsed.glassBlur : DEFAULT_GLASS_PREFS.glassBlur,
     edgeHighlight: typeof parsed.edgeHighlight === 'number' ? parsed.edgeHighlight : DEFAULT_GLASS_PREFS.edgeHighlight,

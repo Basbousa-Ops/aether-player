@@ -277,7 +277,7 @@ export function FluidSelect<T extends string = string>({
   const effectivePlacement = coords?.placement ?? placement;
   const menuVariants = reduceMotion
     ? REDUCED_MOTION_POPOVER_VARIANTS
-    : SELECT_MENU_VARIANTS(effectivePlacement);
+    : SELECT_MENU_VARIANTS(effectivePlacement, align);
 
   const sizeClasses =
     size === 'sm'
@@ -335,7 +335,14 @@ export function FluidSelect<T extends string = string>({
                       : undefined,
                   left: coords.left,
                   minWidth: coords.minWidth,
-                  transformOrigin: coords.placement === 'bottom' ? 'top center' : 'bottom center',
+                  transformOrigin:
+                    coords.placement === 'bottom'
+                      ? align === 'right'
+                        ? 'top right'
+                        : 'top left'
+                      : align === 'right'
+                        ? 'bottom right'
+                        : 'bottom left',
                   zIndex: 9999,
                 }}
                 className={`glass-menu shadow-2xl rounded-[14px] p-1.5 max-h-[260px] overflow-y-auto aether-scroll ${menuClassName}`}
@@ -370,7 +377,7 @@ export function FluidSelect<T extends string = string>({
                         transition={
                           reduceMotion
                             ? { duration: 0 }
-                            : { duration: 0.12, delay: Math.min(idx * 0.015, 0.12), ease: OVERGLOW_EASE }
+                            : { duration: 0.12, delay: 0.05 + Math.min(idx * 0.015, 0.1), ease: OVERGLOW_EASE }
                         }
                         onMouseEnter={() => {
                           if (!opt.disabled) setHighlightedIndex(idx);

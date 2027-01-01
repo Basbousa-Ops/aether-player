@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { animate, type AnimationPlaybackControls } from 'motion/react';
+import { animate, AnimatePresence, motion, type AnimationPlaybackControls } from 'motion/react';
 import { listen } from '@tauri-apps/api/event';
 import { LogicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -40,7 +40,7 @@ import {
   isRealSyncedLyrics,
   resolveLineWords,
 } from '../lib/lyricsHelper';
-import { computeRubberBand, SPRING_SCRUB_CLICK } from '../lib/motion';
+import { APPLE_EASE, computeRubberBand, SPRING_SCRUB_CLICK } from '../lib/motion';
 import type { LyricWord, PlayerSyncState } from '../types/aether';
 import { FluidSlider } from './ui/FluidSlider';
 
@@ -102,6 +102,12 @@ export const MiniplayerApp: React.FC = () => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const programmaticScrollRef = useRef(false);
+  const programmaticScrollTimerRef = useRef<number | null>(null);
+  const expectedScrollTopRef = useRef<number | null>(null);
+  const wheelAccumRef = useRef(0);
+  const wheelResetTimerRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const pointerStartYRef = useRef<number | null>(null);
   const lastActiveIdxRef = useRef(-1);
   const activeIdxRef = useRef(-1);
   const instrumentalGapAfterIdxRef = useRef<number | null>(null);
@@ -505,7 +511,22 @@ export const MiniplayerApp: React.FC = () => {
   useEffect(() => {
     setFreeScrolling(false);
     lastActiveIdxRef.current = -1;
+    expectedScrollTopRef.current = 0;
+    wheelAccumRef.current = 0;
+    touchStartYRef.current = null;
+    pointerStartYRef.current = null;
   }, [syncState?.track?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (programmaticScrollTimerRef.current) {
+        window.clearTimeout(programmaticScrollTimerRef.current);
+      }
+      if (wheelResetTimerRef.current) {
+        window.clearTimeout(wheelResetTimerRef.current);
+      }
+    };
+  }, []);
 
   // Ensure volume drag state clears even if pointer is released outside the slider
   useEffect(() => {
@@ -533,15 +554,103 @@ export const MiniplayerApp: React.FC = () => {
     if (!target || !container) return;
 
     programmaticScrollRef.current = true;
+    wheelAccumRef.current = 0;
     const cRect = container.getBoundingClientRect();
     const tRect = target.getBoundingClientRect();
-    const top =
-      container.scrollTop + (tRect.top - cRect.top) - cRect.height * 0.35;
-    container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-    window.setTimeout(() => {
+    const top = Math.max(
+      0,
+      container.scrollTop + (tRect.top - cRect.top) - cRect.height * 0.35
+    );
+    expectedScrollTopRef.current = top;
+    container.scrollTo({ top, behavior: 'smooth' });
+    if (programmaticScrollTimerRef.current) {
+      window.clearTimeout(programmaticScrollTimerRef.current);
+    }
+    programmaticScrollTimerRef.current = window.setTimeout(() => {
       programmaticScrollRef.current = false;
-    }, 500);
+      programmaticScrollTimerRef.current = null;
+    }, 600);
   }, [activeIdx, isSynced, freeScrolling, lyricsVisible]);
+
+  const resetLyricsScrollIntent = () => {
+    wheelAccumRef.current = 0;
+    if (wheelResetTimerRef.current) {
+      window.clearTimeout(wheelResetTimerRef.current);
+      wheelResetTimerRef.current = null;
+    }
+    touchStartYRef.current = null;
+    pointerStartYRef.current = null;
+  };
+
+  const handleLyricsWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isSynced || freeScrolling) return;
+    if (e.deltaY === 0) return;
+    if (
+      wheelAccumRef.current !== 0 &&
+      Math.sign(e.deltaY) !== Math.sign(wheelAccumRef.current)
+    ) {
+      wheelAccumRef.current = 0;
+    }
+    wheelAccumRef.current += e.deltaY;
+    if (wheelResetTimerRef.current) {
+      window.clearTimeout(wheelResetTimerRef.current);
+    }
+    wheelResetTimerRef.current = window.setTimeout(() => {
+      wheelAccumRef.current = 0;
+      wheelResetTimerRef.current = null;
+    }, 400);
+    if (Math.abs(wheelAccumRef.current) >= 56) {
+      setFreeScrolling(true);
+      resetLyricsScrollIntent();
+    }
+  };
+
+  const handleLyricsTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleLyricsTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isSynced || freeScrolling || touchStartYRef.current === null) return;
+    const currentY = e.touches[0]?.clientY;
+    if (typeof currentY === 'number' && Math.abs(currentY - touchStartYRef.current) >= 56) {
+      setFreeScrolling(true);
+      touchStartYRef.current = null;
+    }
+  };
+
+  const handleLyricsTouchEnd = () => {
+    touchStartYRef.current = null;
+  };
+
+  const handleLyricsPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    pointerStartYRef.current = e.clientY;
+  };
+
+  const handleLyricsPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isSynced || freeScrolling || pointerStartYRef.current === null) return;
+    if ((e.buttons & 1) === 0 && e.pointerType === 'mouse') return;
+    if (Math.abs(e.clientY - pointerStartYRef.current) >= 56) {
+      setFreeScrolling(true);
+      pointerStartYRef.current = null;
+    }
+  };
+
+  const handleLyricsPointerUp = () => {
+    pointerStartYRef.current = null;
+  };
+
+  const handleLyricsScroll = () => {
+    if (programmaticScrollRef.current) return;
+    if (!isSynced || freeScrolling) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const refTop = expectedScrollTopRef.current;
+    if (refTop !== null && Math.abs(container.scrollTop - refTop) >= 64) {
+      setFreeScrolling(true);
+      resetLyricsScrollIntent();
+    }
+  };
 
   const handleRootPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -896,9 +1005,16 @@ export const MiniplayerApp: React.FC = () => {
           {isSynced && lyrics ? (
             <div
               ref={scrollRef}
-              onScroll={() => {
-                if (!programmaticScrollRef.current) setFreeScrolling(true);
-              }}
+              onWheel={handleLyricsWheel}
+              onTouchStart={handleLyricsTouchStart}
+              onTouchMove={handleLyricsTouchMove}
+              onTouchEnd={handleLyricsTouchEnd}
+              onTouchCancel={handleLyricsTouchEnd}
+              onPointerDown={handleLyricsPointerDown}
+              onPointerMove={handleLyricsPointerMove}
+              onPointerUp={handleLyricsPointerUp}
+              onPointerCancel={handleLyricsPointerUp}
+              onScroll={handleLyricsScroll}
               className="aether-scroll h-full overflow-y-auto px-5 py-12 space-y-4"
             >
               {instrumentalGapAfterIdx === -1 && (
@@ -1043,22 +1159,29 @@ export const MiniplayerApp: React.FC = () => {
             </div>
           )}
 
-          {freeScrolling && isSynced && (
-            <button
-              type="button"
-              data-no-drag
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                setFreeScrolling(false);
-                lastActiveIdxRef.current = -1;
-              }}
-              className="accent-glow-btn absolute bottom-[78px] right-3 z-40 flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-xl"
-            >
-              <Sparkles className="h-3 w-3" />
-              Resume sync
-            </button>
-          )}
+          <AnimatePresence>
+            {freeScrolling && isSynced && (
+              <motion.button
+                type="button"
+                data-no-drag
+                initial={{ opacity: 0, scale: 0.94, y: 6 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.94, y: 6 }}
+                transition={{ duration: 0.18, ease: APPLE_EASE }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  resetLyricsScrollIntent();
+                  setFreeScrolling(false);
+                  lastActiveIdxRef.current = -1;
+                }}
+                className="accent-glow-btn absolute bottom-[78px] right-3 z-40 flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-xl"
+              >
+                <Sparkles className="h-3 w-3" />
+                Resume sync
+              </motion.button>
+            )}
+          </AnimatePresence>
         </div>
 
         {/* Hover-Revealed Bottom Transport Bar */}
@@ -1813,20 +1936,32 @@ export const MiniplayerApp: React.FC = () => {
       </div>
 
       {/* Expandable Frosted-Glass Synced Lyrics Drawer (320x440) */}
-      {lyricsOpen && (
-        <div
-          data-no-drag
-          className="relative z-10 flex-1 min-h-0 overflow-hidden border-t border-white/12 bg-black/45 backdrop-blur-xl"
-        >
+      <AnimatePresence>
+        {lyricsOpen && (
+          <motion.div
+            data-no-drag
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.2, ease: APPLE_EASE }}
+            className="relative z-10 flex-1 min-h-0 overflow-hidden border-t border-white/12 bg-black/45 backdrop-blur-xl"
+          >
           <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-black/50 to-transparent" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-8 bg-gradient-to-t from-black/60 to-transparent" />
 
           {isSynced && lyrics ? (
             <div
               ref={scrollRef}
-              onScroll={() => {
-                if (!programmaticScrollRef.current) setFreeScrolling(true);
-              }}
+              onWheel={handleLyricsWheel}
+              onTouchStart={handleLyricsTouchStart}
+              onTouchMove={handleLyricsTouchMove}
+              onTouchEnd={handleLyricsTouchEnd}
+              onTouchCancel={handleLyricsTouchEnd}
+              onPointerDown={handleLyricsPointerDown}
+              onPointerMove={handleLyricsPointerMove}
+              onPointerUp={handleLyricsPointerUp}
+              onPointerCancel={handleLyricsPointerUp}
+              onScroll={handleLyricsScroll}
               className="aether-scroll h-full overflow-y-auto px-4 py-7 space-y-3"
             >
               {lyrics.lines.map((line, idx) => {
@@ -1929,21 +2064,29 @@ export const MiniplayerApp: React.FC = () => {
             </div>
           )}
 
-          {freeScrolling && isSynced && (
-            <button
-              type="button"
-              onClick={() => {
-                setFreeScrolling(false);
-                lastActiveIdxRef.current = -1;
-              }}
-              className="accent-glow-btn absolute bottom-3 right-3 z-20 flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-xl"
-            >
-              <Sparkles className="h-3 w-3" />
-              Resume sync
-            </button>
-          )}
-        </div>
+          <AnimatePresence>
+            {freeScrolling && isSynced && (
+              <motion.button
+                type="button"
+                initial={{ opacity: 0, scale: 0.94, y: 6 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.94, y: 6 }}
+                transition={{ duration: 0.18, ease: APPLE_EASE }}
+                onClick={() => {
+                  resetLyricsScrollIntent();
+                  setFreeScrolling(false);
+                  lastActiveIdxRef.current = -1;
+                }}
+                className="accent-glow-btn absolute bottom-3 right-3 z-20 flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-xl"
+              >
+                <Sparkles className="h-3 w-3" />
+                Resume sync
+              </motion.button>
+            )}
+          </AnimatePresence>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 };

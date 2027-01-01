@@ -23,10 +23,24 @@ export const SPRING_PANEL = {
 
 export const SPRING_DROPLET = {
   type: 'spring',
-  stiffness: 360,
-  damping: 28,
-  mass: 0.85,
+  stiffness: 300,
+  damping: 26,
+  mass: 0.9,
 } as const;
+
+function resolveDropletClipOrigin(origin: string): string {
+  const x = origin.includes('left')
+    ? '10%'
+    : origin.includes('right')
+      ? '90%'
+      : '50%';
+  const y = origin.includes('top')
+    ? '10%'
+    : origin.includes('bottom')
+      ? '90%'
+      : '50%';
+  return `${x} ${y}`;
+}
 
 export const RIGHT_PANEL_TRANSITION = {
   duration: 0.3,
@@ -75,29 +89,53 @@ export const SELECT_CHEVRON_TRANSITION = {
   ease: APPLE_EASE,
 } as const;
 
+export const DROPLET_CONTENT_VARIANTS = {
+  initial: { opacity: 0 },
+  animate: {
+    opacity: 1,
+    transition: { duration: 0.16, delay: 0.05, ease: OVERGLOW_EASE },
+  },
+  exit: {
+    opacity: 0,
+    transition: { duration: 0.08, ease: APPLE_EASE },
+  },
+} as const;
+
 export function POPOVER_VARIANTS(
-  _origin: string,
+  origin = 'bottom right',
   offset?: { x?: number; y?: number },
 ) {
-  const x = offset?.x ?? 0;
-  const y = offset?.y ?? 8;
+  const defaultX = origin.includes('left') ? -8 : origin.includes('right') ? 8 : 0;
+  const defaultY = origin.includes('top') ? -8 : origin.includes('bottom') ? 8 : 0;
+  const x = offset?.x ?? defaultX;
+  const y = offset?.y ?? defaultY;
+  const clipOrigin = resolveDropletClipOrigin(origin);
   return {
-    initial: { opacity: 0, scale: 0.92, x, y },
+    initial: {
+      opacity: 0,
+      scale: 0.72,
+      x,
+      y,
+      clipPath: `circle(6% at ${clipOrigin})`,
+    },
     animate: {
       opacity: 1,
       scale: 1,
       x: 0,
       y: 0,
-      transition: POPOVER_TRANSITION,
+      clipPath: `circle(150% at ${clipOrigin})`,
+      transition: SPRING_DROPLET,
+      transitionEnd: { clipPath: 'none' },
     },
     exit: {
       opacity: 0,
-      scale: 0.92,
+      scale: 0.72,
       x,
       y,
-      transition: POPOVER_EXIT_TRANSITION,
+      clipPath: [`circle(150% at ${clipOrigin})`, `circle(6% at ${clipOrigin})`],
+      transition: { duration: 0.2, ease: APPLE_EASE },
     },
-  } as const;
+  };
 }
 
 export function SUBMENU_VARIANTS(
@@ -106,9 +144,10 @@ export function SUBMENU_VARIANTS(
   duration?: number,
 ) {
   const opensRight = origin.includes('left');
-  const enterX = offset?.x ?? (opensRight ? -18 : 18);
-  const exitX = offset?.x ?? (opensRight ? -14 : 14);
+  const enterX = offset?.x ?? (opensRight ? -14 : 14);
+  const exitX = offset?.x ?? (opensRight ? -12 : 12);
   const y = offset?.y ?? 0;
+  const clipOrigin = resolveDropletClipOrigin(origin);
   const enterTransition =
     duration !== undefined
       ? { duration, ease: OVERGLOW_EASE }
@@ -116,28 +155,29 @@ export function SUBMENU_VARIANTS(
   return {
     initial: {
       opacity: 0,
-      scale: 0.2,
-      borderRadius: 9999,
+      scale: 0.72,
       x: enterX,
       y,
+      clipPath: `circle(6% at ${clipOrigin})`,
     },
     animate: {
       opacity: 1,
       scale: 1,
-      borderRadius: 16,
       x: 0,
       y: 0,
+      clipPath: `circle(150% at ${clipOrigin})`,
       transition: enterTransition,
+      transitionEnd: { clipPath: 'none' },
     },
     exit: {
       opacity: 0,
-      scale: 0.22,
-      borderRadius: 9999,
+      scale: 0.72,
       x: exitX,
       y,
-      transition: { duration: 0.18, ease: APPLE_EASE },
+      clipPath: [`circle(150% at ${clipOrigin})`, `circle(6% at ${clipOrigin})`],
+      transition: { duration: 0.2, ease: APPLE_EASE },
     },
-  } as const;
+  };
 }
 
 export const REDUCED_MOTION_POPOVER_VARIANTS = {
@@ -146,23 +186,41 @@ export const REDUCED_MOTION_POPOVER_VARIANTS = {
   exit: { opacity: 0, transition: { duration: 0.1, ease: APPLE_EASE } },
 } as const;
 
-export function SELECT_MENU_VARIANTS(placement: 'bottom' | 'top' = 'bottom') {
-  const y = placement === 'bottom' ? -4 : 4;
+export function SELECT_MENU_VARIANTS(
+  placement: 'bottom' | 'top' = 'bottom',
+  align: 'left' | 'right' = 'left',
+) {
+  const clipOrigin =
+    placement === 'bottom'
+      ? align === 'right'
+        ? '90% 10%'
+        : '10% 10%'
+      : align === 'right'
+        ? '90% 90%'
+        : '10% 90%';
   return {
-    initial: { opacity: 0, scaleY: 0.94, y },
+    initial: {
+      opacity: 0,
+      scale: 0.72,
+      y: placement === 'bottom' ? -8 : 8,
+      clipPath: `circle(6% at ${clipOrigin})`,
+    },
     animate: {
       opacity: 1,
-      scaleY: 1,
+      scale: 1,
       y: 0,
-      transition: SELECT_MENU_TRANSITION,
+      clipPath: `circle(150% at ${clipOrigin})`,
+      transition: SPRING_DROPLET,
+      transitionEnd: { clipPath: 'none' },
     },
     exit: {
       opacity: 0,
-      scaleY: 0.94,
-      y,
-      transition: { duration: 0.14, ease: OVERGLOW_EASE },
+      scale: 0.72,
+      y: placement === 'bottom' ? -6 : 6,
+      clipPath: [`circle(150% at ${clipOrigin})`, `circle(6% at ${clipOrigin})`],
+      transition: { duration: 0.18, ease: APPLE_EASE },
     },
-  } as const;
+  };
 }
 
 export const HOME_STAGGER_CONTAINER = {
