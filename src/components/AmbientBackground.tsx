@@ -164,6 +164,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
   const blurCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const animStateRef = useRef({
     t: 0,
+    velocity: 0.28,
     energy: 0.08,
     playFactor: 0,
     ar: 139,
@@ -319,6 +320,12 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     if (prefs.windowStyle === 'spotify' && activeTheme.id === 'from_song') {
       backgroundColor = '#121212';
       backgroundImage = 'linear-gradient(180deg, #181818 0%, #121212 42%, #0a0a0a 100%)';
+    } else if (prefs.windowStyle === 'youtube_music' && activeTheme.id === 'from_song') {
+      backgroundColor = '#030303';
+      backgroundImage = 'linear-gradient(180deg, #0f0f0f 0%, #030303 100%)';
+    } else if (prefs.windowStyle === 'soundcloud' && activeTheme.id === 'from_song') {
+      backgroundColor = '#111111';
+      backgroundImage = 'linear-gradient(180deg, #181818 0%, #111111 100%)';
     } else {
       backgroundColor = activeTheme.bgBottom;
       backgroundImage = [
@@ -375,16 +382,17 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
         state.sg = cfg.sg;
         state.sb = cfg.sb;
         state.playFactor = cfg.isPlaying ? 1 : 0;
+        state.velocity = 0.28 + state.playFactor * 0.58 + state.energy * 1.15;
         state.rgbInit = true;
       }
 
-      // Smoothly ease play/pause state, audio energy, and accent/secondary colors
+      // Smoothly ease play/pause state, audio energy, velocity, and accent/secondary colors
       const targetPlay = cfg.isPlaying ? 1 : 0;
-      const playLerp = 1 - Math.exp(-dtSec * 2.4);
+      const playLerp = 1 - Math.exp(-dtSec * 1.6);
       state.playFactor += (targetPlay - state.playFactor) * playLerp;
 
       const rawEnergy = cfg.isPlaying && audioEngine.getBassEnergy ? audioEngine.getBassEnergy() : 0.06;
-      const energyLerp = 1 - Math.exp(-dtSec * (cfg.isPlaying ? 6.5 : 2.2));
+      const energyLerp = 1 - Math.exp(-dtSec * (cfg.isPlaying ? 5.5 : 1.8));
       state.energy += (rawEnergy - state.energy) * energyLerp;
 
       const colorLerp = 1 - Math.exp(-dtSec * 3.0);
@@ -403,8 +411,11 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       const sb = Math.round(state.sb);
       const energy = state.energy;
 
-      // Continuous time advance: glides smoothly between gentle idle drift (paused) and lively motion (playing)
-      state.t += dtSec * (0.28 + state.playFactor * 0.58 + energy * 1.15);
+      // Smooth velocity coasting: glides organically between gentle idle drift (paused) and lively motion (playing)
+      const targetVelocity = 0.28 + state.playFactor * 0.58 + energy * 1.15;
+      const velocityLerp = 1 - Math.exp(-dtSec * 2.2);
+      state.velocity += (targetVelocity - state.velocity) * velocityLerp;
+      state.t += dtSec * state.velocity;
       const t = state.t;
 
       ctx.clearRect(0, 0, w, h);
@@ -887,7 +898,9 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
           ? 90
           : cfg.frameRateLimit === 'adaptive'
             ? cfg.autoPerformance && !cfg.isPlaying
-              ? 24
+              ? state.playFactor > 0.03
+                ? 24 + 36 * state.playFactor
+                : 24
               : 60
             : 60;
       const minFrameMs = 1000 / targetFps;

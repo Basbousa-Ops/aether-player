@@ -602,6 +602,308 @@ button.accent-glow-btn[title*="Pause"] svg.lucide {
     0 0 50px -16px color-mix(in srgb, var(--accent) 46%, transparent);
 }
 
+/* ---------- Apple Music Frosted Vibrancy Window Style ---------- */
+[data-window-style="apple_music"]:not([data-custom-accent="true"]) body {
+  --accent: #FA243C;
+  --aether-accent: #FA243C;
+  --aether-secondary: #FF5E7E;
+  --button-active-color: #ffffff;
+  --play-color: #ffffff;
+}
+
+[data-window-style="apple_music"]:not([data-custom-panels="true"]) body {
+  --surface-bg: rgba(28, 28, 32, 0.62);
+  --glass-bg: rgba(28, 28, 32, 0.62);
+  --glass-bg-soft: rgba(38, 38, 44, 0.52);
+  --glass-bg-strong: rgba(20, 20, 24, 0.78);
+  --surface-border: rgba(255, 255, 255, 0.16);
+  --glass-border: rgba(255, 255, 255, 0.16);
+  --glass-border-hover: rgba(255, 255, 255, 0.26);
+  --blur: 26px;
+  --glass-blur: 26px;
+  --glass-sat: 195%;
+  --radius: 16px;
+  --glass-radius: 16px;
+}
+
+[data-window-style="apple_music"]:not([data-custom-buttons="true"]) body {
+  --button-bg: rgba(255, 255, 255, 0.10);
+}
+
+[data-window-style="apple_music"] .glass-panel {
+  border-radius: 16px;
+  background: var(--surface-bg);
+  backdrop-filter: blur(26px) saturate(195%);
+  -webkit-backdrop-filter: blur(26px) saturate(195%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.30),
+    0 14px 36px -12px rgba(0, 0, 0, 0.58);
+}
+
+[data-window-style="apple_music"] .glass-dock {
+  border-radius: 16px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(26px) saturate(195%);
+  -webkit-backdrop-filter: blur(26px) saturate(195%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 18px 44px -12px rgba(0, 0, 0, 0.68);
+}
+
+[data-window-style="apple_music"] .glass-card {
+  border-radius: 12px;
+  background: var(--glass-bg-soft);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 10px 28px -10px rgba(0, 0, 0, 0.48);
+}
+
+[data-window-style="apple_music"] .glass-card:hover {
+  background: color-mix(in srgb, var(--glass-bg-soft) 84%, white 16%);
+  border-color: rgba(255, 255, 255, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 14px 34px -10px rgba(0, 0, 0, 0.56),
+    0 0 28px -14px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+[data-window-style="apple_music"] .glass-pill {
+  background: var(--button-bg, rgba(255, 255, 255, 0.10));
+  color: var(--button-color, var(--text));
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20);
+}
+
+[data-window-style="apple_music"] .glass-pill:hover {
+  background: color-mix(in srgb, var(--button-bg, rgba(255, 255, 255, 0.10)) 82%, white 18%);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+[data-window-style="apple_music"] .glass-modal {
+  border-radius: 16px;
+  background: rgba(26, 26, 30, 0.84);
+  backdrop-filter: blur(26px) saturate(195%);
+  -webkit-backdrop-filter: blur(26px) saturate(195%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 24px 64px -14px rgba(0, 0, 0, 0.78);
+}
+
+[data-window-style="apple_music"] .hero-banner {
+  border-radius: 16px;
+}
+
+/* ---------- YouTube Music Deep Dark Window Style ---------- */
+[data-window-style="youtube_music"]:not([data-custom-accent="true"]) body {
+  --accent: #FF0033;
+  --aether-accent: #FF0033;
+  --aether-secondary: #FF4E6E;
+  --button-active-color: #ffffff;
+  --play-color: #ffffff;
+}
+
+[data-window-style="youtube_music"]:not([data-custom-panels="true"]) body {
+  --surface-bg: #0f0f0f;
+  --glass-bg: #0f0f0f;
+  --glass-bg-soft: #1c1c1c;
+  --glass-bg-strong: #030303;
+  --surface-border: rgba(255, 255, 255, 0.10);
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --glass-border-hover: rgba(255, 255, 255, 0.20);
+  --blur: 0px;
+  --glass-blur: 0px;
+  --radius: 12px;
+  --glass-radius: 12px;
+  --refraction: 0;
+  --edge-light: 0;
+}
+
+[data-window-style="youtube_music"]:not([data-custom-buttons="true"]) body {
+  --button-bg: #212121;
+}
+
+[data-window-style="youtube_music"] .glass-panel {
+  border-radius: 12px;
+  background: var(--surface-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--surface-border);
+  box-shadow: none;
+}
+
+[data-window-style="youtube_music"] .glass-dock {
+  border-radius: 12px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--surface-border);
+  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.65);
+}
+
+[data-window-style="youtube_music"] .glass-card {
+  border-radius: 8px;
+  background: var(--glass-bg-soft);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--surface-border);
+  box-shadow: none;
+}
+
+[data-window-style="youtube_music"] .glass-card:hover {
+  background: #212121;
+  border-color: rgba(255, 255, 255, 0.20);
+  translate: none;
+  box-shadow: none;
+}
+
+[data-window-style="youtube_music"] .glass-pill {
+  background: var(--button-bg, #212121);
+  color: var(--button-color, var(--text));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+}
+
+[data-window-style="youtube_music"] .glass-pill:hover {
+  background: color-mix(in srgb, var(--button-bg, #212121) 84%, white 16%);
+  border-color: rgba(255, 255, 255, 0.22);
+  translate: none;
+  box-shadow: none;
+}
+
+[data-window-style="youtube_music"] .glass-modal {
+  border-radius: 12px;
+  background: #1c1c1c;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78);
+}
+
+[data-window-style="youtube_music"] .hero-banner {
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+[data-window-style="youtube_music"] .glass-panel::before,
+[data-window-style="youtube_music"] .glass-card::before,
+[data-window-style="youtube_music"] .glass-pill::before,
+[data-window-style="youtube_music"] .glass-dock::before,
+[data-window-style="youtube_music"] .hero-banner::before,
+[data-window-style="youtube_music"] .hero-banner::after {
+  display: none;
+}
+
+/* ---------- SoundCloud Dark Studio Window Style ---------- */
+[data-window-style="soundcloud"]:not([data-custom-accent="true"]) body {
+  --accent: #FF5500;
+  --aether-accent: #FF5500;
+  --aether-secondary: #FF7700;
+  --button-active-color: #ffffff;
+  --play-color: #ffffff;
+}
+
+[data-window-style="soundcloud"]:not([data-custom-panels="true"]) body {
+  --surface-bg: #111111;
+  --glass-bg: #111111;
+  --glass-bg-soft: #181818;
+  --glass-bg-strong: #0c0c0c;
+  --surface-border: #2b2b2b;
+  --glass-border: #2b2b2b;
+  --glass-border-hover: #3f3f3f;
+  --blur: 0px;
+  --glass-blur: 0px;
+  --radius: 6px;
+  --glass-radius: 6px;
+  --refraction: 0;
+  --edge-light: 0;
+}
+
+[data-window-style="soundcloud"]:not([data-custom-buttons="true"]) body {
+  --button-bg: #222222;
+}
+
+[data-window-style="soundcloud"] .glass-panel {
+  border-radius: 6px;
+  background: var(--surface-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #2b2b2b;
+  box-shadow: none;
+}
+
+[data-window-style="soundcloud"] .glass-dock {
+  border-radius: 6px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #333333;
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.60);
+}
+
+[data-window-style="soundcloud"] .glass-card {
+  border-radius: 4px;
+  background: var(--glass-bg-soft);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #2b2b2b;
+  box-shadow: none;
+}
+
+[data-window-style="soundcloud"] .glass-card:hover {
+  background: #222222;
+  border-color: #3f3f3f;
+  translate: none;
+  box-shadow: none;
+}
+
+[data-window-style="soundcloud"] .glass-pill {
+  background: var(--button-bg, #222222);
+  color: var(--button-color, var(--text));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #333333;
+  box-shadow: none;
+}
+
+[data-window-style="soundcloud"] .glass-pill:hover {
+  background: color-mix(in srgb, var(--button-bg, #222222) 84%, white 16%);
+  border-color: #484848;
+  translate: none;
+  box-shadow: none;
+}
+
+[data-window-style="soundcloud"] .glass-modal {
+  border-radius: 6px;
+  background: #181818;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #333333;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.75);
+}
+
+[data-window-style="soundcloud"] .hero-banner {
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+[data-window-style="soundcloud"] .glass-panel::before,
+[data-window-style="soundcloud"] .glass-card::before,
+[data-window-style="soundcloud"] .glass-pill::before,
+[data-window-style="soundcloud"] .glass-dock::before,
+[data-window-style="soundcloud"] .hero-banner::before,
+[data-window-style="soundcloud"] .hero-banner::after {
+  display: none;
+}
+
 @keyframes overglowViewEnter {
   from {
     opacity: 0;

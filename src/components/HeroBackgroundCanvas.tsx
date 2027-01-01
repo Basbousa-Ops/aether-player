@@ -72,6 +72,14 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const animStateRef = useRef({
+    elapsed: 0,
+    velocity: 0.35,
+    playFactor: 0,
+    energy: 0,
+    initialized: false,
+    smoothedBars: new Float32Array(32),
+  });
 
   useEffect(() => {
     if (sceneId === 'none') return;
@@ -127,9 +135,8 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
 
     let rafId: number | null = null;
     let lastTime = performance.now();
-    let elapsed = 0;
-    let smoothBass = 0;
     let lastColorPoll = 0;
+    const state = animStateRef.current;
 
     const drawFrame = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
@@ -140,13 +147,27 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
         colors = readThemeRgb();
       }
 
+      if (!state.initialized) {
+        state.playFactor = isPlayingRef.current ? 1 : 0;
+        state.velocity = 0.35 + state.playFactor * 0.65 + state.energy * 0.9;
+        state.initialized = true;
+      }
+
+      const targetPlay = isPlayingRef.current ? 1 : 0;
+      state.playFactor += (targetPlay - state.playFactor) * (1 - Math.exp(-dt * 1.6));
+
       const targetBass = isPlayingRef.current ? audioEngine.getBassEnergy() : 0;
-      smoothBass += (targetBass - smoothBass) * Math.min(1, dt * 8);
-      const energy = smoothBass;
+      const energyRate = isPlayingRef.current ? 6.0 : 1.8;
+      state.energy += (targetBass - state.energy) * (1 - Math.exp(-dt * energyRate));
+      const energy = state.energy;
+
+      const targetVelocity = 0.35 + state.playFactor * 0.65 + energy * 0.9;
+      state.velocity += (targetVelocity - state.velocity) * (1 - Math.exp(-dt * 2.2));
 
       if (!reduceMotion) {
-        elapsed += dt * (1 + energy * 0.9);
+        state.elapsed += dt * state.velocity;
       }
+      const elapsed = state.elapsed;
 
       ctx.clearRect(0, 0, width, height);
       const { accent, secondary } = colors;
@@ -296,13 +317,18 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
       } else if (sceneId === 'bars') {
         const count = 32;
         const spectrum = isPlayingRef.current ? audioEngine.getSpectrum(count) : null;
+        const smoothedBars = state.smoothedBars;
+        const barLerp = 1 - Math.exp(-dt * (isPlayingRef.current ? 10 : 3.2));
         const gap = 4;
         const totalW = width * 0.72;
         const startX = width - totalW - 24;
         const barW = Math.max(2, (totalW - gap * (count - 1)) / count);
         for (let i = 0; i < count; i++) {
           const idle = 0.12 + 0.1 * Math.sin(elapsed * 1.4 + i * 0.42);
-          const val = spectrum ? Math.max(idle * 0.6, spectrum[i] * 0.85) : idle;
+          const live = spectrum ? Math.max(idle * 0.6, spectrum[i] * 0.85) : idle;
+          const targetVal = idle + (live - idle) * state.playFactor;
+          smoothedBars[i] += (targetVal - smoothedBars[i]) * barLerp;
+          const val = smoothedBars[i];
           const h = Math.max(4, val * height * 0.55);
           const x = startX + i * (barW + gap);
           const y = height - h;

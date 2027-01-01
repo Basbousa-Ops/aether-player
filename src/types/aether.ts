@@ -241,7 +241,14 @@ export type CinemaStyle =
   | 'winter-forest'
   | 'deep-water';
 
-export type WindowStyleId = 'liquid-glass' | 'spotify' | 'obsidian-cyan' | string;
+export type BuiltInWindowStyleId =
+  | 'liquid-glass'
+  | 'spotify'
+  | 'obsidian-cyan'
+  | 'apple_music'
+  | 'youtube_music'
+  | 'soundcloud';
+export type WindowStyleId = BuiltInWindowStyleId | string;
 export type WindowBackgroundMode = 'music' | 'theme';
 export type ElementColorKey =
   | 'accent'
@@ -263,7 +270,7 @@ export interface CustomWindowTheme {
   name: string;
   author: string;
   description: string;
-  base: 'liquid-glass' | 'spotify' | 'obsidian-cyan';
+  base: BuiltInWindowStyleId;
   colors: [string, string, string, string, string];
   accent: string;
   secondary: string;

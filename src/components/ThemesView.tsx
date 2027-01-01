@@ -37,19 +37,20 @@ import {
   OVERGLOW_AI_THEME_GUIDE,
   OVERGLOW_SCENES,
   OVERGLOW_THEMES,
+  type BuiltInWindowStyleId,
   type CustomWindowTheme,
   type OverglowTheme,
 } from '../lib/themes';
 import { usePlayerStore } from '../store/playerStore';
 
 interface BuiltInWindowStyleDef {
-  id: 'liquid-glass' | 'spotify' | 'obsidian-cyan';
+  id: BuiltInWindowStyleId;
   name: string;
   author: string;
   description: string;
   official: boolean;
   colors: [string, string, string, string, string];
-  base: 'liquid-glass' | 'spotify' | 'obsidian-cyan';
+  base: BuiltInWindowStyleId;
 }
 
 const BUILTIN_WINDOW_STYLES: BuiltInWindowStyleDef[] = [
@@ -80,6 +81,33 @@ const BUILTIN_WINDOW_STYLES: BuiltInWindowStyleDef[] = [
     colors: ['#38e8ff', '#3b82f6', '#0ea5e9', '#0e1624', '#06090f'],
     base: 'obsidian-cyan',
   },
+  {
+    id: 'apple_music',
+    name: 'Apple Music',
+    author: 'Overglow',
+    description: 'Translucent macOS/iOS frosted glass vibrancy, #FA243C rose-red accent, soft specular borders.',
+    official: true,
+    colors: ['#FA243C', '#FF5E7E', '#3a2229', '#1c1820', '#0e0c12'],
+    base: 'apple_music',
+  },
+  {
+    id: 'youtube_music',
+    name: 'YouTube Music',
+    author: 'Overglow',
+    description: 'Deep #030303 & #0f0f0f canvas, #1c1c1c elevated surfaces, #FF0033 signature red accent.',
+    official: true,
+    colors: ['#FF0033', '#FF4E6E', '#212121', '#1c1c1c', '#030303'],
+    base: 'youtube_music',
+  },
+  {
+    id: 'soundcloud',
+    name: 'SoundCloud',
+    author: 'Overglow',
+    description: 'Dark studio #111111 & #181818 surfaces, #FF5500 orange accent, crisp studio borders.',
+    official: true,
+    colors: ['#FF5500', '#FF7700', '#2b2b2b', '#181818', '#111111'],
+    base: 'soundcloud',
+  },
 ];
 
 function hexToRgbTriplet(hex: string): string {
@@ -100,7 +128,7 @@ function hexToRgbTriplet(hex: string): string {
 }
 
 const MiniWindowMockup: React.FC<{
-  base: 'liquid-glass' | 'spotify' | 'obsidian-cyan';
+  base: BuiltInWindowStyleId;
   accent: string;
   secondary: string;
   bgTop: string;
@@ -126,29 +154,73 @@ const MiniWindowMockup: React.FC<{
 }) => {
   const isSpotify = base === 'spotify';
   const isObsidian = base === 'obsidian-cyan';
+  const isAppleMusic = base === 'apple_music';
+  const isYouTubeMusic = base === 'youtube_music';
+  const isSoundCloud = base === 'soundcloud';
+  const isFlatDark = isSpotify || isYouTubeMusic || isSoundCloud;
 
   const panelBg = isSpotify
     ? '#121212'
-    : surfaceHex
-      ? `${surfaceHex}cc`
-      : isObsidian
-        ? 'rgba(8, 13, 24, 0.78)'
-        : 'rgba(255, 255, 255, 0.08)';
+    : isYouTubeMusic
+      ? '#0f0f0f'
+      : isSoundCloud
+        ? '#111111'
+        : surfaceHex
+          ? `${surfaceHex}cc`
+          : isObsidian
+            ? 'rgba(8, 13, 24, 0.78)'
+            : isAppleMusic
+              ? 'rgba(28, 28, 32, 0.64)'
+              : 'rgba(255, 255, 255, 0.08)';
 
   const cardBg = isSpotify
     ? '#181818'
-    : isObsidian
-      ? 'rgba(13, 22, 40, 0.72)'
-      : 'rgba(255, 255, 255, 0.06)';
+    : isYouTubeMusic
+      ? '#1c1c1c'
+      : isSoundCloud
+        ? '#181818'
+        : isObsidian
+          ? 'rgba(13, 22, 40, 0.72)'
+          : isAppleMusic
+            ? 'rgba(42, 42, 48, 0.56)'
+            : 'rgba(255, 255, 255, 0.06)';
 
   const borderColor = isSpotify
     ? '#2a2a2a'
-    : isObsidian
-      ? `${accent}48`
-      : 'rgba(255, 255, 255, 0.16)';
+    : isYouTubeMusic
+      ? 'rgba(255, 255, 255, 0.12)'
+      : isSoundCloud
+        ? '#2b2b2b'
+        : isObsidian
+          ? `${accent}48`
+          : 'rgba(255, 255, 255, 0.16)';
 
-  const radiusClass = isSpotify ? 'rounded-md' : 'rounded-xl';
-  const innerRadius = isSpotify ? 'rounded' : 'rounded-lg';
+  const radiusClass = isSoundCloud
+    ? 'rounded'
+    : isSpotify || isYouTubeMusic
+      ? 'rounded-md'
+      : isAppleMusic
+        ? 'rounded-2xl'
+        : 'rounded-xl';
+  const innerRadius = isSoundCloud
+    ? 'rounded-sm'
+    : isSpotify || isYouTubeMusic
+      ? 'rounded'
+      : 'rounded-lg';
+  const outerBg = isSpotify
+    ? '#0a0a0a'
+    : isYouTubeMusic
+      ? '#030303'
+      : isSoundCloud
+        ? '#0c0c0c'
+        : `linear-gradient(145deg, ${bgTop}, ${bgBottom})`;
+  const dockBg = isSpotify
+    ? '#0f0f0f'
+    : isYouTubeMusic
+      ? '#030303'
+      : isSoundCloud
+        ? '#0c0c0c'
+        : panelBg;
 
   return (
     <div
@@ -156,24 +228,24 @@ const MiniWindowMockup: React.FC<{
         compact ? 'h-24 p-2' : 'h-36 p-2.5'
       }`}
       style={{
-        background: isSpotify
-          ? '#0a0a0a'
-          : `linear-gradient(145deg, ${bgTop}, ${bgBottom})`,
+        background: outerBg,
         borderColor,
         boxShadow: isObsidian
           ? `0 0 24px -8px ${accent}55, inset 0 1px 0 ${accent}40`
-          : isSpotify
-            ? 'none'
-            : 'inset 0 1px 0 rgba(255,255,255,0.16)',
+          : isAppleMusic
+            ? `0 0 22px -10px ${accent}48, inset 0 1px 0 rgba(255,255,255,0.22)`
+            : isFlatDark
+              ? 'none'
+              : 'inset 0 1px 0 rgba(255,255,255,0.16)',
       }}
     >
-      {!isSpotify && (
+      {!isFlatDark && (
         <div
           className="pointer-events-none absolute -top-6 -left-6 h-20 w-20 rounded-full blur-xl opacity-45"
           style={{ background: accent }}
         />
       )}
-      {!isSpotify && (
+      {!isFlatDark && (
         <div
           className="pointer-events-none absolute -bottom-6 -right-4 h-20 w-20 rounded-full blur-xl opacity-35"
           style={{ background: secondary }}
@@ -264,7 +336,7 @@ const MiniWindowMockup: React.FC<{
             compact ? 'h-5' : 'h-7'
           } ${innerRadius}`}
           style={{
-            background: isSpotify ? '#0f0f0f' : panelBg,
+            background: dockBg,
             borderColor,
           }}
         >
@@ -367,7 +439,7 @@ export const ThemesView: React.FC = () => {
   const [nwName, setNwName] = useState('');
   const [nwAuthor, setNwAuthor] = useState('You');
   const [nwDesc, setNwDesc] = useState('Custom Overglow window theme');
-  const [nwBase, setNwBase] = useState<'liquid-glass' | 'spotify' | 'obsidian-cyan'>('liquid-glass');
+  const [nwBase, setNwBase] = useState<BuiltInWindowStyleId>('liquid-glass');
   const [nwAccent, setNwAccent] = useState('#38e8ff');
   const [nwSecondary, setNwSecondary] = useState('#a78bfa');
   const [nwBgTop, setNwBgTop] = useState('#0e1624');
@@ -656,7 +728,9 @@ export const ThemesView: React.FC = () => {
         className="hero-banner glass-panel p-5 sm:p-6"
         style={{
           backgroundImage:
-            activeWindowTheme.base === 'spotify'
+            activeWindowTheme.base === 'spotify' ||
+            activeWindowTheme.base === 'youtube_music' ||
+            activeWindowTheme.base === 'soundcloud'
               ? undefined
               : `radial-gradient(ellipse 68% 85% at 15% 15%, ${effectiveAccent}2b 0%, transparent 62%), radial-gradient(ellipse 60% 70% at 88% 80%, ${effectiveSecondary}24 0%, transparent 62%)`,
         }}
@@ -1585,7 +1659,14 @@ export const ThemesView: React.FC = () => {
                 Base style
               </label>
               <div className="grid grid-cols-3 gap-2">
-                {(['liquid-glass', 'spotify', 'obsidian-cyan'] as const).map((b) => (
+                {([
+                  'liquid-glass',
+                  'spotify',
+                  'obsidian-cyan',
+                  'apple_music',
+                  'youtube_music',
+                  'soundcloud',
+                ] as const).map((b) => (
                   <button
                     key={b}
                     type="button"
@@ -1596,7 +1677,7 @@ export const ThemesView: React.FC = () => {
                         : 'border-white/10 bg-white/[0.04] text-white/75 hover:text-white'
                     }`}
                   >
-                    {b.replace('-', ' ')}
+                    {b.replace(/[-_]/g, ' ')}
                   </button>
                 ))}
               </div>

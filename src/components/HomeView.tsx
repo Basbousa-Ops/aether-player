@@ -273,10 +273,29 @@ export const HomeView: React.FC = () => {
     build7DayBars(readDailyListeningLedger())
   );
   const heroRafRef = useRef<number | null>(null);
+  const heroBannerRef = useRef<HTMLElement | null>(null);
   const circleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const circleRef = useRef<HTMLDivElement | null>(null);
+  const heroHaloRef = useRef<HTMLDivElement | null>(null);
   const heroCircleStyleRef = useRef<HeroCircleStyleId>(heroCircleStyle);
   heroCircleStyleRef.current = heroCircleStyle;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+
+  const vizStateRef = useRef({
+    activityFactor: 0,
+    beatPulse: 0,
+    smoothBass: 0,
+    prevBass: 0,
+    rotPhase: 0,
+    rippleCooldown: 0,
+    ripples: [] as { radius: number; alpha: number; width: number; useSecondary: boolean }[],
+    smoothedBars: new Float32Array(48),
+  });
+  const wakeVizRef = useRef<(() => void) | null>(null);
+
+  const heroTrack = currentTrack || favorites[0] || null;
+  const hasHeroTrack = Boolean(heroTrack);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -299,12 +318,20 @@ export const HomeView: React.FC = () => {
     };
   }, []);
 
-  // Beat-reactive hero circle visualizer (6 styles) + subtle scale pulse ONLY when playing
+  // Beat-reactive hero circle visualizer (6 styles) with smooth bloom-in on play, smooth fade-out on pause, and 360-degree uniform symmetry
   useEffect(() => {
     const canvas = circleCanvasRef.current;
     const circleEl = circleRef.current;
+    const state = vizStateRef.current;
 
-    if (!isPlaying || shouldReduceMotion || !canvas) {
+    if (shouldReduceMotion || !hasHeroTrack || !canvas) {
+      wakeVizRef.current = null;
+      state.activityFactor = 0;
+      state.beatPulse = 0;
+      state.smoothBass = 0;
+      state.prevBass = 0;
+      state.ripples.length = 0;
+      state.smoothedBars.fill(0);
       if (circleEl) {
         circleEl.style.transform = 'scale(1)';
       }
@@ -320,28 +347,40 @@ export const HomeView: React.FC = () => {
 
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     let circleRadius = 72;
-    let canvasSize = Math.ceil(circleRadius * 2 + 88);
+    let maxOuterRadius = 104;
+    let canvasSize = maxOuterRadius * 2;
 
     const syncCanvasMetrics = () => {
       const el = circleRef.current;
-      const measured = el && el.offsetWidth > 0 ? el.offsetWidth / 2 : 72;
-      circleRadius = measured;
-      canvasSize = Math.ceil(circleRadius * 2 + 88);
+      const bannerEl = heroBannerRef.current;
+      const measuredCircle = el && el.offsetWidth > 0 ? el.offsetWidth / 2 : 72;
+      const bannerHeight = bannerEl && bannerEl.clientHeight > 0 ? bannerEl.clientHeight : 224;
+      circleRadius = measuredCircle;
+      maxOuterRadius = Math.max(circleRadius + 14, Math.floor(bannerHeight / 2 - 8));
+      canvasSize = Math.max(Math.ceil(circleRadius * 2 + 28), Math.floor(maxOuterRadius * 2));
       canvas.style.width = `${canvasSize}px`;
       canvas.style.height = `${canvasSize}px`;
       canvas.width = Math.round(canvasSize * dpr);
       canvas.height = Math.round(canvasSize * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const haloEl = heroHaloRef.current;
+      if (haloEl) {
+        const haloDia = Math.min(Math.round(maxOuterRadius * 2), Math.round(circleRadius * 2 + 44));
+        haloEl.style.width = `${haloDia}px`;
+        haloEl.style.height = `${haloDia}px`;
+      }
     };
 
     syncCanvasMetrics();
 
     let resizeObserver: ResizeObserver | null = null;
-    if (circleEl && typeof ResizeObserver !== 'undefined') {
+    if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
         syncCanvasMetrics();
       });
-      resizeObserver.observe(circleEl);
+      if (circleEl) resizeObserver.observe(circleEl);
+      if (heroBannerRef.current) resizeObserver.observe(heroBannerRef.current);
     }
 
     const parseRgb = (val: string, fallback: [number, number, number]): [number, number, number] => {
@@ -375,31 +414,72 @@ export const HomeView: React.FC = () => {
     window.addEventListener('aether-theme-changed', onThemeChanged);
 
     const barCount = 48;
-    const halfCount = barCount / 2;
-    const weightedHalf = new Float32Array(halfCount);
-    const mirrored = new Float32Array(barCount);
-    const smoothedBars = new Float32Array(barCount);
-    let smoothBass = 0;
-    let prevBass = 0;
+    const halfCount = 24;
+    const quadCount = barCount / 4; // 12 bars per 90-deg quadrant for uniform 360-deg symmetry
+    const halfQuad = quadCount / 2; // 6 mirrored bins per half-quadrant
+    const activeBands = new Float32Array(halfQuad);
+    const symmetricTarget = new Float32Array(barCount);
     let rafId: number | null = null;
     let lastTime = performance.now();
-    let rotPhase = 0;
-    let rippleCooldown = 0;
-    const ripples: { radius: number; alpha: number; width: number; useSecondary: boolean }[] = [];
 
     const render = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
-      const bass = audioEngine.getBassEnergy();
-      const rawSpec = audioEngine.getSpectrum(halfCount);
-      const lerp = Math.min(1, dt * 14);
-      smoothBass += (bass - smoothBass) * lerp;
-      rotPhase += dt * (0.24 + smoothBass * 0.5);
+      const playing = isPlayingRef.current;
+      if (playing) {
+        state.activityFactor += (1 - state.activityFactor) * (1 - Math.exp(-dt * 4.5));
+      } else {
+        state.activityFactor += (0 - state.activityFactor) * (1 - Math.exp(-dt * 3.0));
+      }
 
-      // Keep subtle bass scale pulse on album circle in all styles (including 'none')
+      const act = state.activityFactor;
+
+      if (!playing && act < 0.005) {
+        state.activityFactor = 0;
+        state.beatPulse = 0;
+        state.smoothBass = 0;
+        state.prevBass = 0;
+        state.ripples.length = 0;
+        state.smoothedBars.fill(0);
+        if (circleRef.current) {
+          circleRef.current.style.transform = 'scale(1)';
+        }
+        ctx.clearRect(0, 0, canvasSize, canvasSize);
+        rafId = null;
+        return;
+      }
+
+      let rawSpec: Float32Array | number[] | null = null;
+      let targetBass = 0;
+      let bassDelta = 0;
+      if (playing) {
+        const bass = audioEngine.getBassEnergy();
+        rawSpec = audioEngine.getSpectrum(halfCount);
+        const lowBinsAvg =
+          ((rawSpec[0] ?? 0) + (rawSpec[1] ?? 0) + (rawSpec[2] ?? 0) + (rawSpec[3] ?? 0)) * 0.25;
+        targetBass = Math.min(1, bass * 0.62 + lowBinsAvg * 0.48);
+        bassDelta = targetBass - state.prevBass;
+        const kickDelta = Math.max(0, bassDelta);
+        const kickTarget = Math.min(1, targetBass * 0.85 + kickDelta * 2.4);
+        const pulseAlpha = kickTarget > state.beatPulse ? 1 - Math.exp(-dt * 22) : 1 - Math.exp(-dt * 8);
+        state.beatPulse += (kickTarget - state.beatPulse) * pulseAlpha;
+        state.smoothBass += (targetBass - state.smoothBass) * (1 - Math.exp(-dt * 14));
+        state.prevBass = targetBass;
+      } else {
+        state.beatPulse += (0 - state.beatPulse) * (1 - Math.exp(-dt * 8));
+        state.smoothBass += (0 - state.smoothBass) * (1 - Math.exp(-dt * 6));
+        state.prevBass = 0;
+      }
+
+      const smoothBass = state.smoothBass;
+      const beatPulse = state.beatPulse;
+      state.rotPhase += dt * (0.22 + smoothBass * 0.55) * Math.max(0.15, act);
+      const rotPhase = state.rotPhase;
+
+      // Beat-reactive bass scale pulse on album circle in all styles (including 'none')
       if (circleRef.current) {
-        const scale = 1 + smoothBass * 0.05;
+        const scale = 1 + beatPulse * 0.065 * act;
         circleRef.current.style.transform = `scale(${scale.toFixed(4)})`;
       }
 
@@ -407,54 +487,71 @@ export const HomeView: React.FC = () => {
 
       const style = heroCircleStyleRef.current;
       if (style !== 'none') {
-        // Symmetrical perceptually-weighted spectrum with 3-tap spatial smoothing
-        for (let b = 0; b < halfCount; b++) {
-          const t = b / (halfCount - 1);
-          const weight = 0.72 + t * 0.63;
-          weightedHalf[b] = Math.min(1, Math.max(0, (rawSpec[b] ?? 0) * weight));
+        // Build 4-fold radially symmetric spectrum from active low/mid FFT bins (uniform 360-deg reactivity)
+        if (playing && rawSpec) {
+          for (let b = 0; b < halfQuad; b++) {
+            const binA = b * 2;
+            const binB = binA + 1;
+            const raw = ((rawSpec[binA] ?? 0) * 0.6 + (rawSpec[binB] ?? 0) * 0.4);
+            const weight = 0.82 + (b / (halfQuad - 1)) * 0.36;
+            activeBands[b] = Math.min(1, Math.max(0, raw * weight));
+          }
+          for (let i = 0; i < barCount; i++) {
+            const qIdx = i % quadCount;
+            const bandIdx = qIdx < halfQuad ? qIdx : quadCount - 1 - qIdx;
+            symmetricTarget[i] = activeBands[bandIdx];
+          }
+        } else {
+          symmetricTarget.fill(0);
         }
+
+        const barLerp = 1 - Math.exp(-dt * (playing ? 16 : 6));
+        const smoothedBars = state.smoothedBars;
         for (let i = 0; i < barCount; i++) {
-          const binIdx = i < halfCount ? i : barCount - 1 - i;
-          mirrored[i] = weightedHalf[binIdx];
-        }
-        const barLerp = Math.min(1, dt * 16);
-        for (let i = 0; i < barCount; i++) {
-          const prev = mirrored[(i - 1 + barCount) % barCount];
-          const curr = mirrored[i];
-          const next = mirrored[(i + 1) % barCount];
-          const spatial = prev * 0.2 + curr * 0.6 + next * 0.2;
+          const prev = symmetricTarget[(i - 1 + barCount) % barCount];
+          const curr = symmetricTarget[i];
+          const next = symmetricTarget[(i + 1) % barCount];
+          const spatial = prev * 0.25 + curr * 0.5 + next * 0.25;
           smoothedBars[i] += (spatial - smoothedBars[i]) * barLerp;
         }
 
         const cx = canvasSize / 2;
         const cy = canvasSize / 2;
-        const baseR = circleRadius + 2 + smoothBass * 2.5;
+        const scaledCircleR = circleRadius * (1 + beatPulse * 0.065 * act);
+        const baseR = scaledCircleR + 2;
+        const availReach = Math.max(10, maxOuterRadius - baseR - 2);
         const { accent, secondary } = colors;
 
+        ctx.save();
+        ctx.globalAlpha = act;
+
         if (style === 'bars') {
-          // Subtle inner halo
-          const haloGrad = ctx.createRadialGradient(cx, cy, baseR - 6, cx, cy, baseR + 24 + smoothBass * 8);
-          haloGrad.addColorStop(0, `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.15 + smoothBass * 0.2).toFixed(3)})`);
+          // Subtle 360-degree inner halo bounded by maxOuterRadius
+          const haloOuterR = Math.min(maxOuterRadius, baseR + availReach * (0.72 + smoothBass * 0.22));
+          const haloGrad = ctx.createRadialGradient(cx, cy, Math.max(1, baseR - 6), cx, cy, haloOuterR);
+          haloGrad.addColorStop(0, `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.16 + smoothBass * 0.2).toFixed(3)})`);
           haloGrad.addColorStop(0.55, `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.09 + smoothBass * 0.12).toFixed(3)})`);
           haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
           ctx.beginPath();
-          ctx.arc(cx, cy, baseR + 24 + smoothBass * 8, 0, Math.PI * 2);
+          ctx.arc(cx, cy, haloOuterR, 0, Math.PI * 2);
           ctx.fillStyle = haloGrad;
           ctx.fill();
 
-          // Centered symmetrical radial spectrum bars
+          // 360-degree 4-fold symmetric radial spectrum bars
           ctx.lineCap = 'round';
           ctx.lineWidth = 2.4;
+          const maxBarLen = Math.max(6, availReach - 2);
           for (let i = 0; i < barCount; i++) {
             const v = smoothedBars[i];
             const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2;
-            const barLen = 3 + v * 22 + smoothBass * 3.5;
+            const rawLen = (3 + v * 22 + smoothBass * 3.5) * act;
+            const barLen = Math.min(maxBarLen, rawLen);
             const cosA = Math.cos(angle);
             const sinA = Math.sin(angle);
-            const x1 = cx + cosA * (baseR + 2);
-            const y1 = cy + sinA * (baseR + 2);
-            const x2 = cx + cosA * (baseR + 2 + barLen);
-            const y2 = cy + sinA * (baseR + 2 + barLen);
+            const x1 = cx + cosA * (baseR + 1.5);
+            const y1 = cy + sinA * (baseR + 1.5);
+            const x2 = cx + cosA * (baseR + 1.5 + barLen);
+            const y2 = cy + sinA * (baseR + 1.5 + barLen);
             const mix = (Math.sin(angle * 2 + rotPhase) + 1) * 0.5;
             const r = Math.round(accent[0] * (1 - mix) + secondary[0] * mix);
             const g = Math.round(accent[1] * (1 - mix) + secondary[1] * mix);
@@ -466,9 +563,9 @@ export const HomeView: React.FC = () => {
             ctx.stroke();
           }
         } else if (style === 'halo') {
-          // Multi-layered luminous beat-reactive plasma/aurora ring
-          const outerR = baseR + 26 + smoothBass * 14;
-          const haloGrad = ctx.createRadialGradient(cx, cy, baseR - 6, cx, cy, outerR);
+          // Multi-layered 360-degree luminous beat-reactive plasma/aurora ring
+          const outerR = Math.min(maxOuterRadius, baseR + availReach * (0.75 + smoothBass * 0.25));
+          const haloGrad = ctx.createRadialGradient(cx, cy, Math.max(1, baseR - 6), cx, cy, outerR);
           haloGrad.addColorStop(0, `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.24 + smoothBass * 0.3).toFixed(3)})`);
           haloGrad.addColorStop(0.45, `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.18 + smoothBass * 0.22).toFixed(3)})`);
           haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -477,25 +574,36 @@ export const HomeView: React.FC = () => {
           ctx.fillStyle = haloGrad;
           ctx.fill();
 
-          // Rotating luminous plasma arcs
+          // Uniform 360-degree luminous base ring
+          const baseRingR = Math.min(maxOuterRadius - 3, baseR + Math.min(6, availReach * 0.22) + smoothBass * 2.5);
+          ctx.lineWidth = 2.0 + smoothBass * 1.2;
+          ctx.strokeStyle = `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.28 + smoothBass * 0.28).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(cx, cy, baseRingR, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // 3 evenly-spaced rotating luminous plasma arcs (120-deg symmetry)
           ctx.lineCap = 'round';
           for (let layer = 0; layer < 3; layer++) {
             const start = rotPhase * (layer % 2 === 0 ? 1.15 : -0.85) + (layer * Math.PI * 2) / 3;
-            const sweep = Math.PI * (0.7 + smoothBass * 0.35);
-            const ringR = baseR + 4 + layer * 4.5 + smoothBass * (4 + layer * 2);
+            const sweep = Math.PI * (0.72 + smoothBass * 0.32);
+            const ringOffset = Math.min(availReach - 3, 4 + layer * (availReach * 0.22) + smoothBass * (3 + layer * 1.2));
+            const ringR = baseR + ringOffset;
             const col = layer % 2 === 0 ? accent : secondary;
-            ctx.lineWidth = 3.2 - layer * 0.6 + smoothBass * 1.5;
-            ctx.strokeStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(0.42 - layer * 0.08 + smoothBass * 0.35).toFixed(3)})`;
+            ctx.lineWidth = 3.0 - layer * 0.5 + smoothBass * 1.4;
+            ctx.strokeStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(0.42 - layer * 0.06 + smoothBass * 0.35).toFixed(3)})`;
             ctx.beginPath();
             ctx.arc(cx, cy, ringR, start, start + sweep);
             ctx.stroke();
           }
         } else if (style === 'wave') {
-          // Smooth closed circular audio waveform ring
+          // Smooth closed 360-degree 4-fold symmetric circular audio waveform ring
           const points: [number, number][] = [];
+          const maxWaveAmp = Math.max(6, availReach - 4);
           for (let i = 0; i < barCount; i++) {
             const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2;
-            const amp = 4 + smoothedBars[i] * 20 + smoothBass * 4;
+            const shimmer = Math.sin(angle * 4 + rotPhase * 2.2) * (1.2 + smoothBass * 2.0);
+            const amp = Math.min(maxWaveAmp, Math.max(1, (3.5 + smoothedBars[i] * 18 + smoothBass * 4 + shimmer) * act));
             const r = baseR + amp;
             points.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
           }
@@ -518,7 +626,7 @@ export const HomeView: React.FC = () => {
 
           // Outer soft glow stroke
           traceSmoothWave();
-          ctx.lineWidth = 6;
+          ctx.lineWidth = 5.5;
           ctx.strokeStyle = `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.22 + smoothBass * 0.25).toFixed(3)})`;
           ctx.stroke();
 
@@ -528,25 +636,30 @@ export const HomeView: React.FC = () => {
           ctx.strokeStyle = `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.62 + smoothBass * 0.32).toFixed(3)})`;
           ctx.stroke();
         } else if (style === 'ripple') {
-          // Concentric beat-triggered expanding light rings
-          rippleCooldown = Math.max(0, rippleCooldown - dt);
-          const bassDelta = bass - prevBass;
-          if ((bass > 0.36 && bassDelta > 0.045 && rippleCooldown <= 0) || (ripples.length === 0 && rippleCooldown <= 0)) {
-            ripples.push({
-              radius: baseR + 2,
-              alpha: 0.55 + Math.min(0.35, smoothBass * 0.45),
-              width: 2.2 + smoothBass * 1.4,
-              useSecondary: ripples.length % 2 === 1,
-            });
-            rippleCooldown = 0.26;
+          // Concentric 360-degree beat-triggered expanding light rings
+          state.rippleCooldown = Math.max(0, state.rippleCooldown - dt);
+          if (playing) {
+            if (
+              (targetBass > 0.34 && bassDelta > 0.035 && state.rippleCooldown <= 0) ||
+              (state.ripples.length === 0 && state.rippleCooldown <= 0)
+            ) {
+              state.ripples.push({
+                radius: baseR + 2,
+                alpha: 0.55 + Math.min(0.35, smoothBass * 0.45),
+                width: 2.2 + smoothBass * 1.4,
+                useSecondary: state.ripples.length % 2 === 1,
+              });
+              state.rippleCooldown = 0.26;
+            }
           }
 
-          for (let i = ripples.length - 1; i >= 0; i--) {
-            const rp = ripples[i];
-            rp.radius += dt * (34 + smoothBass * 28);
-            rp.alpha -= dt * 0.68;
-            if (rp.alpha <= 0.01 || rp.radius > canvasSize * 0.5 - 2) {
-              ripples.splice(i, 1);
+          const maxRippleR = maxOuterRadius - 2;
+          for (let i = state.ripples.length - 1; i >= 0; i--) {
+            const rp = state.ripples[i];
+            rp.radius += dt * (28 + smoothBass * 26);
+            rp.alpha -= dt * (playing ? 0.68 : 0.95);
+            if (rp.alpha <= 0.01 || rp.radius > maxRippleR) {
+              state.ripples.splice(i, 1);
               continue;
             }
             const col = rp.useSecondary ? secondary : accent;
@@ -557,12 +670,13 @@ export const HomeView: React.FC = () => {
             ctx.stroke();
           }
         } else if (style === 'orbit') {
-          // Glowing orbiting light arcs & reactive particles
+          // Symmetrical 360-degree orbiting light arcs & reactive particles
           ctx.lineCap = 'round';
           for (let a = 0; a < 2; a++) {
-            const arcR = baseR + 6 + a * 8 + smoothBass * 4;
+            const arcOffset = Math.min(availReach - 4, 5 + a * (availReach * 0.34) + smoothBass * 3.5);
+            const arcR = baseR + arcOffset;
             const start = rotPhase * (a === 0 ? 1.4 : -1.05) + a * Math.PI;
-            const sweep = Math.PI * (0.45 + smoothBass * 0.25);
+            const sweep = Math.PI * (0.48 + smoothBass * 0.25);
             const col = a === 0 ? accent : secondary;
             ctx.lineWidth = 2.6 - a * 0.5;
             ctx.strokeStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(0.45 + smoothBass * 0.4).toFixed(3)})`;
@@ -571,14 +685,15 @@ export const HomeView: React.FC = () => {
             ctx.stroke();
           }
 
-          const particleCount = 10;
+          const particleCount = 12;
+          const maxOrbitR = maxOuterRadius - 4;
           for (let p = 0; p < particleCount; p++) {
             const v = smoothedBars[(p * 4) % barCount];
-            const orbitR = baseR + 9 + (p % 3) * 6 + v * 12;
-            const angle = rotPhase * (1.2 + (p % 3) * 0.35) + (p / particleCount) * Math.PI * 2;
+            const orbitR = Math.min(maxOrbitR, baseR + 6 + (p % 3) * (availReach * 0.2) + v * (availReach * 0.38) * act);
+            const angle = rotPhase * (1.15 + (p % 3) * 0.25) + (p / particleCount) * Math.PI * 2;
             const px = cx + Math.cos(angle) * orbitR;
             const py = cy + Math.sin(angle) * orbitR;
-            const dotR = 1.8 + v * 2.4 + smoothBass * 1.1;
+            const dotR = (1.8 + v * 2.2 + smoothBass * 1.0) * Math.max(0.35, act);
             const col = p % 2 === 0 ? accent : secondary;
             ctx.beginPath();
             ctx.arc(px, py, dotR, 0, Math.PI * 2);
@@ -586,9 +701,9 @@ export const HomeView: React.FC = () => {
             ctx.fill();
           }
         }
-      }
 
-      prevBass = bass;
+        ctx.restore();
+      }
 
       if (document.visibilityState === 'visible') {
         rafId = window.requestAnimationFrame(render);
@@ -597,22 +712,32 @@ export const HomeView: React.FC = () => {
       }
     };
 
+    const startLoop = () => {
+      if (rafId !== null || document.visibilityState !== 'visible') return;
+      lastTime = performance.now();
+      rafId = window.requestAnimationFrame(render);
+    };
+
+    wakeVizRef.current = startLoop;
+
     const onVis = () => {
       if (document.visibilityState === 'hidden') {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
-      } else if (rafId === null) {
-        lastTime = performance.now();
-        rafId = window.requestAnimationFrame(render);
+      } else if (rafId === null && (isPlayingRef.current || state.activityFactor >= 0.005)) {
+        startLoop();
       }
     };
 
     document.addEventListener('visibilitychange', onVis);
-    rafId = window.requestAnimationFrame(render);
+    if (isPlayingRef.current || state.activityFactor >= 0.005) {
+      startLoop();
+    }
 
     return () => {
+      wakeVizRef.current = null;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (resizeObserver) resizeObserver.disconnect();
       window.removeEventListener('aether-theme-changed', onThemeChanged);
@@ -622,13 +747,18 @@ export const HomeView: React.FC = () => {
       }
       ctx.clearRect(0, 0, canvasSize, canvasSize);
     };
+  }, [shouldReduceMotion, hasHeroTrack]);
+
+  // Wake the hero visualizer loop when playback resumes after settling
+  useEffect(() => {
+    if (isPlaying && !shouldReduceMotion) {
+      wakeVizRef.current?.();
+    }
   }, [isPlaying, shouldReduceMotion]);
 
   const displayName = spotifyStatus?.display_name || null;
   const firstName = displayName ? displayName.trim().split(/\s+/)[0] : null;
   const anyConnected = Boolean(spotifyStatus?.connected);
-
-  const heroTrack = currentTrack || favorites[0] || null;
   const proxiedHeroArt = heroTrack ? getThumbnailUrl(heroTrack.artwork_url, proxyPort, 'hero') : null;
   const rawHeroArt = heroTrack?.artwork_url || null;
   const heroArtSrc =
@@ -746,10 +876,11 @@ export const HomeView: React.FC = () => {
     >
       {/* 1. Overglow Cinematic Hero Banner (Theme-Adaptive + Subtle Specular Sheen) */}
       <motion.section
+        ref={heroBannerRef}
         variants={shouldReduceMotion ? reducedItem : HOME_RETURN_HERO}
         onPointerMove={handleHeroPointerMove}
         onPointerLeave={handleHeroPointerLeave}
-        className="hero-banner @container group relative overflow-hidden rounded-[var(--radius,26px)] border border-white/[0.11] px-7 py-6 min-h-[224px] flex flex-col justify-between transition-[border-color,box-shadow] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
+        className="hero-banner @container group relative overflow-hidden rounded-[var(--radius,26px)] border border-white/[0.11] px-7 py-6 min-h-[224px] flex items-center justify-between gap-6 transition-[border-color,box-shadow] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
         style={{
           background:
             'radial-gradient(ellipse 68% 85% at 88% 18%, color-mix(in srgb, var(--accent, var(--aether-accent)) 30%, transparent) 0%, transparent 64%), radial-gradient(ellipse 56% 78% at 14% 92%, color-mix(in srgb, var(--aether-secondary) 24%, transparent) 0%, transparent 62%), linear-gradient(125deg, rgba(16,15,24,0.86) 0%, color-mix(in srgb, var(--accent, var(--aether-accent)) 20%, rgba(18,16,28,0.88)) 100%)',
@@ -765,9 +896,9 @@ export const HomeView: React.FC = () => {
           reduceMotion={shouldReduceMotion}
         />
 
-        {/* Tier 1: Main Hero Header (Greeting, Title, Artist, Circular Album Art) */}
-        <div className="relative z-10 flex items-center justify-between gap-5 min-w-0">
-          <div className="min-w-0 flex-1 space-y-1.5">
+        {/* Left Column: Greeting, Title, Artist + Action Row */}
+        <div className="relative z-10 min-w-0 flex-1 flex flex-col justify-between self-stretch">
+          <div className="min-w-0 space-y-1.5">
             <h1 className="text-2xl sm:text-3xl xl:text-[34px] font-extrabold tracking-tight text-white leading-tight break-words">
               <AnimatePresence mode="wait">
                 <motion.span key={fullGreeting} className="inline-block">
@@ -808,62 +939,17 @@ export const HomeView: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Glowing Circular Album Art (calm when paused, beat-reactive when playing, clean click-to-expand) */}
-          {heroTrack && (
-            <motion.button
-              type="button"
-              onClick={() => setActiveView(activeView === 'expanded' ? 'home' : 'expanded')}
-              aria-label="Open expanded player"
-              initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.92 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.46, delay: 0.06, ease: APPLE_EASE }}
-              className="relative shrink-0 hidden @[560px]:flex items-center justify-center cursor-pointer rounded-full bg-transparent border-0 p-0 focus:outline-none"
-            >
-              <div
-                className="hero-halo pointer-events-none absolute h-40 w-40 lg:h-44 lg:w-44 rounded-full opacity-70"
-                style={{
-                  background:
-                    'radial-gradient(circle, color-mix(in srgb, var(--accent, var(--aether-accent)) 38%, transparent) 0%, color-mix(in srgb, var(--aether-secondary) 22%, transparent) 48%, transparent 72%)',
-                }}
-              />
-              <canvas
-                ref={circleCanvasRef}
-                aria-hidden="true"
-                className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
-              />
-              <div
-                ref={circleRef}
-                className="relative h-28 w-28 lg:h-36 lg:w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl will-change-transform"
-              >
-                {heroArtSrc && artFallbackStage < 2 ? (
-                  <img
-                    src={heroArtSrc}
-                    alt=""
-                    onError={handleHeroArtError}
-                    className="h-full w-full rounded-full object-cover"
-                    decoding="async"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br from-white/15 via-white/[0.07] to-black/40">
-                    <Music className="h-10 w-10 lg:h-12 lg:w-12 text-white/65" />
-                  </div>
-                )}
-              </div>
-            </motion.button>
-          )}
-        </div>
-
-        {/* Tier 2: Action Row ([ Play ] [ Surprise me ] [ ♥ ] [ ★ Afterglow ]) */}
-        <motion.div
-          initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={
-            shouldReduceMotion
-              ? { duration: 0.12, ease: APPLE_EASE }
-              : { duration: 0.46, delay: 0.08, ease: APPLE_EASE }
-          }
-          className="relative z-10 mt-5 flex flex-wrap items-center gap-2.5"
-        >
+          {/* Tier 2: Action Row ([ Play ] [ Surprise me ] [ ♥ ] [ ★ Afterglow ]) */}
+          <motion.div
+            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={
+              shouldReduceMotion
+                ? { duration: 0.12, ease: APPLE_EASE }
+                : { duration: 0.46, delay: 0.08, ease: APPLE_EASE }
+            }
+            className="mt-5 flex flex-wrap items-center gap-2.5"
+          >
           <button
             type="button"
             onClick={() => {
@@ -899,15 +985,63 @@ export const HomeView: React.FC = () => {
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setActiveView('stats')}
-            className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.97]"
-          >
-            <Star className="h-4 w-4 fill-white/80 text-white/80" />
-            <span>Afterglow</span>
-          </button>
-        </motion.div>
+            <button
+              type="button"
+              onClick={() => setActiveView('stats')}
+              className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.97]"
+            >
+              <Star className="h-4 w-4 fill-white/80 text-white/80" />
+              <span>Afterglow</span>
+            </button>
+          </motion.div>
+        </div>
+
+        {/* Right Column: Vertically Centered Full-Height Glowing Circular Album Art */}
+        {heroTrack && (
+          <div className="relative z-10 shrink-0 hidden @[560px]:flex items-center justify-center self-stretch pr-2">
+            <motion.button
+              type="button"
+              onClick={() => setActiveView(activeView === 'expanded' ? 'home' : 'expanded')}
+              aria-label="Open expanded player"
+              initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.92 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.46, delay: 0.06, ease: APPLE_EASE }}
+              className="relative flex items-center justify-center cursor-pointer rounded-full bg-transparent border-0 p-0 focus:outline-none"
+            >
+              <div
+                ref={heroHaloRef}
+                className="hero-halo pointer-events-none absolute h-40 w-40 lg:h-44 lg:w-44 rounded-full opacity-70"
+                style={{
+                  background:
+                    'radial-gradient(circle, color-mix(in srgb, var(--accent, var(--aether-accent)) 38%, transparent) 0%, color-mix(in srgb, var(--aether-secondary) 22%, transparent) 48%, transparent 72%)',
+                }}
+              />
+              <canvas
+                ref={circleCanvasRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+              />
+              <div
+                ref={circleRef}
+                className="relative h-28 w-28 lg:h-36 lg:w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl will-change-transform"
+              >
+                {heroArtSrc && artFallbackStage < 2 ? (
+                  <img
+                    src={heroArtSrc}
+                    alt=""
+                    onError={handleHeroArtError}
+                    className="h-full w-full rounded-full object-cover"
+                    decoding="async"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br from-white/15 via-white/[0.07] to-black/40">
+                    <Music className="h-10 w-10 lg:h-12 lg:w-12 text-white/65" />
+                  </div>
+                )}
+              </div>
+            </motion.button>
+          </div>
+        )}
       </motion.section>
 
       {/* 2. Full-Width Horizontal Stats Strip */}

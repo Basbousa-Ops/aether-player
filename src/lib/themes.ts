@@ -1,4 +1,5 @@
 import type {
+  BuiltInWindowStyleId,
   CustomWindowTheme,
   ElementColorKey,
   ElementColors,
@@ -8,6 +9,7 @@ import type {
 } from '../types/aether';
 
 export type {
+  BuiltInWindowStyleId,
   CustomWindowTheme,
   ElementColorKey,
   ElementColors,
@@ -927,6 +929,9 @@ export const DEFAULT_INSTALLED_THEME_IDS = [
   'liquid-glass',
   'spotify',
   'obsidian-cyan',
+  'apple_music',
+  'youtube_music',
+  'soundcloud',
   'from_song',
   'default',
 ];
@@ -1110,6 +1115,11 @@ export function applyGlassPrefsToDom(prefs: GlassPrefs): void {
 
   // Apply 12 Element Color overrides last so they always win over base palette tokens
   const ec = prefs.elementColors ?? {};
+  if (theme.id !== 'from_song' || Boolean(prefs.accentOverride) || Boolean(ec.accent)) {
+    root.setAttribute('data-custom-accent', 'true');
+  } else {
+    root.removeAttribute('data-custom-accent');
+  }
   if (ec.accent) {
     root.style.setProperty('--accent', ec.accent);
     root.style.setProperty('--aether-accent', ec.accent);
@@ -1192,7 +1202,7 @@ export const OVERGLOW_AI_THEME_GUIDE = `/* =====================================
 @name: Midnight Neon
 @author: Your Name
 @description: Crisp deep glass with neon cyan & magenta highlights
-@base: liquid-glass   (options: liquid-glass | spotify | obsidian-cyan)
+@base: liquid-glass   (options: liquid-glass | spotify | obsidian-cyan | apple_music | youtube_music | soundcloud)
 @colors: #38e8ff, #f472b6, #a78bfa, #0e1624, #06090f
 */
 
@@ -1222,10 +1232,13 @@ export const OVERGLOW_AI_THEME_GUIDE = `/* =====================================
 }
 `;
 
-function normalizeThemeBase(raw?: string | null): 'liquid-glass' | 'spotify' | 'obsidian-cyan' {
+function normalizeThemeBase(raw?: string | null): BuiltInWindowStyleId {
   const cleaned = (raw ?? '').trim().toLowerCase().replace(/[_\s]+/g, '-');
   if (cleaned === 'spotify') return 'spotify';
   if (cleaned === 'obsidian-cyan') return 'obsidian-cyan';
+  if (cleaned === 'apple-music') return 'apple_music';
+  if (cleaned === 'youtube-music') return 'youtube_music';
+  if (cleaned === 'soundcloud') return 'soundcloud';
   return 'liquid-glass';
 }
 
@@ -1306,7 +1319,13 @@ export function parseOverglowThemeCss(
       ? ['#1ed760', '#1db954', '#282828', '#181818', '#121212']
       : base === 'obsidian-cyan'
         ? ['#38e8ff', '#3b82f6', '#0ea5e9', '#0e1624', '#06090f']
-        : ['#c0adff', '#7c6cff', '#38bdf8', '#161322', '#0a0810'];
+        : base === 'apple_music'
+          ? ['#FA243C', '#FF5E7E', '#3a2229', '#1c1820', '#0e0c12']
+          : base === 'youtube_music'
+            ? ['#FF0033', '#FF4E6E', '#212121', '#1c1c1c', '#030303']
+            : base === 'soundcloud'
+              ? ['#FF5500', '#FF7700', '#2b2b2b', '#181818', '#111111']
+              : ['#c0adff', '#7c6cff', '#38bdf8', '#161322', '#0a0810'];
 
   const parsedColors = (meta.colors ?? '')
     .split(/[\s,]+/)
