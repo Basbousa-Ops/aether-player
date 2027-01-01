@@ -391,6 +391,8 @@ let inFlightHomePromise: Promise<void> | null = null;
 const inFlightPreviewPromises = new Map<string, Promise<Playlist | null>>();
 let inFlightSyncPromise: Promise<void> | null = null;
 let lastBroadcastAt = 0;
+let lastBroadcastLyricsRef: LyricsData | null = null;
+let lastBroadcastTrackId: string | null = null;
 const autoAiSyncedTracks = new Set<string>();
 
 function normalizeArtistKey(artistName: string): string {
@@ -460,7 +462,7 @@ function applyThemeAttribute(theme: InterfaceTheme) {
   document.documentElement.setAttribute('data-theme', theme);
 }
 
-function buildSyncState(state: PlayerStoreState): PlayerSyncState {
+function buildSyncState(state: PlayerStoreState, includeLyrics: boolean): PlayerSyncState {
   return {
     track: state.currentTrack,
     is_playing: state.isPlaying,
@@ -469,7 +471,7 @@ function buildSyncState(state: PlayerStoreState): PlayerSyncState {
     repeat_mode: state.repeatMode,
     shuffle: state.shuffle,
     volume: state.muted ? 0 : state.volume,
-    lyrics: state.lyrics,
+    lyrics: includeLyrics ? state.lyrics : null,
     loopy: state.loopy,
     accent_color: state.accentColor,
     secondary_color: state.secondaryColor,
@@ -481,7 +483,15 @@ function broadcastState(state: PlayerStoreState, force = false) {
   const now = performance.now();
   if (!force && now - lastBroadcastAt < 250) return;
   lastBroadcastAt = now;
-  void api.broadcastPlayerState(buildSyncState(state)).catch(() => {});
+  const trackId = state.currentTrack?.id ?? null;
+  const lyricsChanged =
+    state.lyrics !== lastBroadcastLyricsRef || trackId !== lastBroadcastTrackId;
+  const includeLyrics = force || lyricsChanged;
+  if (includeLyrics) {
+    lastBroadcastLyricsRef = state.lyrics;
+    lastBroadcastTrackId = trackId;
+  }
+  void api.broadcastPlayerState(buildSyncState(state, includeLyrics)).catch(() => {});
 }
 
 function syncDiscordRpc(state: PlayerStoreState) {
@@ -1250,6 +1260,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           const payload = typeof raw === 'string' ? null : raw?.payload;
 
           switch (action) {
+            case 'request-full-state':
+              broadcastState(get(), true);
+              break;
             case 'toggle':
               void get().togglePlay();
               break;

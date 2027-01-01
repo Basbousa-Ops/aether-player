@@ -20,6 +20,111 @@ interface AmbientBackgroundProps {
   forceMusicBackground?: boolean;
 }
 
+const SOFT_BLUR_SCENES = new Set(['aurora', 'waves', 'silk', 'lava', 'halo']);
+
+// Deterministic fractional hash for pre-allocated scene seed tables (0..1)
+function detHash(n: number): number {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+interface StarSeed {
+  x: number;
+  y: number;
+  r: number;
+  vx: number;
+  vy: number;
+  phase: number;
+  speed: number;
+  bright: boolean;
+  useSecondary: boolean;
+}
+
+interface FireflySeed {
+  bx: number;
+  by: number;
+  ax: number;
+  ay: number;
+  fx1: number;
+  fx2: number;
+  fy1: number;
+  fy2: number;
+  phase: number;
+  pulseSpeed: number;
+  radius: number;
+  useSecondary: boolean;
+}
+
+interface LavaSeed {
+  bx: number;
+  by: number;
+  ax: number;
+  ay: number;
+  fx: number;
+  fy: number;
+  phase: number;
+  baseR: number;
+  useSecondary: boolean;
+}
+
+interface StreakSeed {
+  angleOffset: number;
+  radiusFrac: number;
+  speed: number;
+  arcLen: number;
+  width: number;
+  useSecondary: boolean;
+}
+
+// Pre-allocated deterministic seed tables (zero per-frame heap churn)
+const STAR_SEEDS: readonly StarSeed[] = Array.from({ length: 64 }, (_, i) => ({
+  x: detHash(i * 7 + 1),
+  y: detHash(i * 7 + 2),
+  r: 0.7 + detHash(i * 7 + 3) * 1.9,
+  vx: (detHash(i * 7 + 4) - 0.5) * 0.0045,
+  vy: -0.0012 - detHash(i * 7 + 5) * 0.003,
+  phase: detHash(i * 7 + 6) * Math.PI * 2,
+  speed: 0.9 + detHash(i * 7 + 7) * 2.2,
+  bright: i % 7 === 0,
+  useSecondary: i % 3 === 0,
+}));
+
+const FIREFLY_SEEDS: readonly FireflySeed[] = Array.from({ length: 28 }, (_, i) => ({
+  bx: 0.08 + detHash(i * 11 + 1) * 0.84,
+  by: 0.1 + detHash(i * 11 + 2) * 0.8,
+  ax: 0.06 + detHash(i * 11 + 3) * 0.14,
+  ay: 0.06 + detHash(i * 11 + 4) * 0.14,
+  fx1: 0.28 + detHash(i * 11 + 5) * 0.45,
+  fx2: 0.15 + detHash(i * 11 + 6) * 0.35,
+  fy1: 0.22 + detHash(i * 11 + 7) * 0.4,
+  fy2: 0.12 + detHash(i * 11 + 8) * 0.3,
+  phase: detHash(i * 11 + 9) * Math.PI * 2,
+  pulseSpeed: 1.1 + detHash(i * 11 + 10) * 1.8,
+  radius: 2.2 + detHash(i * 11 + 11) * 3.0,
+  useSecondary: i % 3 === 1,
+}));
+
+const LAVA_SEEDS: readonly LavaSeed[] = Array.from({ length: 8 }, (_, i) => ({
+  bx: 0.15 + detHash(i * 9 + 1) * 0.7,
+  by: 0.18 + detHash(i * 9 + 2) * 0.64,
+  ax: 0.12 + detHash(i * 9 + 3) * 0.16,
+  ay: 0.14 + detHash(i * 9 + 4) * 0.18,
+  fx: 0.18 + detHash(i * 9 + 5) * 0.22,
+  fy: 0.14 + detHash(i * 9 + 6) * 0.2,
+  phase: detHash(i * 9 + 7) * Math.PI * 2,
+  baseR: 0.14 + detHash(i * 9 + 8) * 0.11,
+  useSecondary: i % 2 === 1,
+}));
+
+const BLACKHOLE_STREAKS: readonly StreakSeed[] = Array.from({ length: 18 }, (_, i) => ({
+  angleOffset: (i / 18) * Math.PI * 2 + detHash(i * 5 + 1) * 0.4,
+  radiusFrac: 1.25 + detHash(i * 5 + 2) * 1.45,
+  speed: 0.55 + detHash(i * 5 + 3) * 0.95,
+  arcLen: 0.35 + detHash(i * 5 + 4) * 0.75,
+  width: 1.2 + detHash(i * 5 + 5) * 2.2,
+  useSecondary: i % 2 === 1,
+}));
+
 function syncElementColorAttributes(prefs: GlassPrefs): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -202,6 +307,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     let raf = 0;
     let t = 0;
     let lastDrawAt = 0;
+    const barPeaks = new Float32Array(32);
 
     const targetFps = performanceSettings.energySaver
       ? 30
@@ -229,53 +335,471 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       t += 0.012 + energy * 0.025;
 
       ctx.clearRect(0, 0, w, h);
-      if (prefs.sceneId === 'aurora' || prefs.sceneId === 'silk' || prefs.sceneId === 'waves') {
-        for (let i = 0; i < 3; i++) {
+      const scene = prefs.sceneId;
+
+      if (scene === 'aurora') {
+        // Vertical shimmering northern-lights curtains
+        const ribbonCount = 7;
+        for (let i = 0; i < ribbonCount; i++) {
+          const frac = (i + 0.5) / ribbonCount;
+          const sway =
+            Math.sin(t * 0.65 + i * 1.15) * w * 0.09 +
+            Math.cos(t * 0.38 - i * 0.7) * w * 0.05;
+          const cx = frac * w + sway;
+          const ribbonW = w * (0.14 + (i % 3) * 0.045 + energy * 0.04);
+          const topY = h * (0.02 + Math.sin(t * 0.5 + i * 1.3) * 0.06);
+          const botY = h * (0.62 + Math.cos(t * 0.42 + i * 0.9) * 0.16 + energy * 0.1);
+          const grad = ctx.createLinearGradient(cx, topY, cx, botY);
+          const useSec = i % 2 === 1;
+          const r = useSec ? sr : ar;
+          const g = useSec ? sg : ag;
+          const b = useSec ? sb : ab;
+          const alpha = 0.22 + (i % 3) * 0.05 + energy * 0.12;
+          grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0)`);
+          grad.addColorStop(0.28, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.75).toFixed(3)})`);
+          grad.addColorStop(0.6, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
+          grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+
           ctx.beginPath();
-          const baseY = h * (0.28 + i * 0.22);
-          for (let x = 0; x <= w; x += 16) {
+          const steps = 10;
+          for (let s = 0; s <= steps; s++) {
+            const sy = topY + ((botY - topY) * s) / steps;
+            const wave = Math.sin(s * 0.7 + t * 0.9 + i * 1.2) * ribbonW * 0.32;
+            const px = cx - ribbonW * 0.5 + wave;
+            if (s === 0) ctx.moveTo(px, sy);
+            else ctx.lineTo(px, sy);
+          }
+          for (let s = steps; s >= 0; s--) {
+            const sy = topY + ((botY - topY) * s) / steps;
+            const wave = Math.sin(s * 0.7 + t * 0.9 + i * 1.2 + 0.5) * ribbonW * 0.32;
+            const px = cx + ribbonW * 0.5 + wave;
+            ctx.lineTo(px, sy);
+          }
+          ctx.closePath();
+          ctx.fillStyle = grad;
+          ctx.fill();
+        }
+      } else if (scene === 'waves') {
+        // Flowing horizontal layered ocean/sound ribbons with bright crests
+        const layerCount = 5;
+        for (let i = 0; i < layerCount; i++) {
+          const baseY = h * (0.44 + i * 0.115);
+          const amp = (14 + i * 5 + energy * 24) * (h / 320);
+          const freq = 0.009 + i * 0.0025;
+          const speed = t * (0.85 + i * 0.18) * (i % 2 === 0 ? 1 : -0.8);
+          const useSec = i % 2 === 1;
+          const r = useSec ? sr : ar;
+          const g = useSec ? sg : ag;
+          const b = useSec ? sb : ab;
+
+          ctx.beginPath();
+          ctx.moveTo(0, h);
+          for (let x = 0; x <= w; x += 14) {
             const y =
               baseY +
-              Math.sin(x * 0.008 + t + i * 1.4) * (24 + energy * 38) +
-              Math.cos(x * 0.004 - t * 0.7) * 18;
+              Math.sin(x * freq + speed + i * 1.4) * amp +
+              Math.cos(x * freq * 0.55 - speed * 0.65) * (amp * 0.45);
+            ctx.lineTo(x, y);
+          }
+          ctx.lineTo(w, h);
+          ctx.closePath();
+
+          const fillGrad = ctx.createLinearGradient(0, baseY - amp, 0, h);
+          fillGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(0.24 + energy * 0.08).toFixed(3)})`);
+          fillGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0.03)`);
+          ctx.fillStyle = fillGrad;
+          ctx.fill();
+
+          // Bright thin crest stroke
+          ctx.beginPath();
+          for (let x = 0; x <= w; x += 14) {
+            const y =
+              baseY +
+              Math.sin(x * freq + speed + i * 1.4) * amp +
+              Math.cos(x * freq * 0.55 - speed * 0.65) * (amp * 0.45);
             if (x === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
-          ctx.strokeStyle =
-            i % 2 === 0
-              ? `rgba(${ar}, ${ag}, ${ab}, 0.22)`
-              : `rgba(${sr}, ${sg}, ${sb}, 0.18)`;
-          ctx.lineWidth = 28;
+          ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${(0.45 + energy * 0.2).toFixed(3)})`;
+          ctx.lineWidth = 2;
           ctx.stroke();
         }
-      } else if (prefs.sceneId === 'halo' || prefs.sceneId === 'blackhole') {
-        const r = Math.min(w, h) * (0.24 + energy * 0.12);
-        ctx.beginPath();
-        ctx.arc(w * 0.5, h * 0.48, r, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.28)`;
-        ctx.lineWidth = 14 + energy * 18;
-        ctx.stroke();
-      } else if (prefs.sceneId === 'bars') {
-        const count = 32;
-        const bw = w / count;
-        for (let i = 0; i < count; i++) {
-          const bh = (0.12 + Math.abs(Math.sin(t * 1.6 + i * 0.45)) * (0.25 + energy * 0.45)) * h;
-          ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.18)`;
-          ctx.fillRect(i * bw + 3, h - bh, bw - 6, bh);
+      } else if (scene === 'silk') {
+        // Diagonal/curved overlapping translucent silk folds
+        const foldCount = 6;
+        for (let i = 0; i < foldCount; i++) {
+          const drift = Math.sin(t * 0.55 + i * 1.1) * h * 0.12;
+          const drift2 = Math.cos(t * 0.42 + i * 0.85) * w * 0.1;
+          const bandThick = h * (0.14 + (i % 3) * 0.04 + energy * 0.05);
+          const yStart = h * (0.08 + i * 0.14) + drift;
+          const yEnd = h * (0.88 - i * 0.11) - drift * 0.7;
+          const cp1x = w * 0.32 + drift2;
+          const cp1y = h * (0.2 + ((i * 0.17) % 0.6)) + Math.sin(t * 0.7 + i) * h * 0.14;
+          const cp2x = w * 0.68 - drift2;
+          const cp2y = h * (0.75 - ((i * 0.15) % 0.5)) + Math.cos(t * 0.6 + i) * h * 0.14;
+
+          const useSec = i % 2 === 1;
+          const r = useSec ? sr : ar;
+          const g = useSec ? sg : ag;
+          const b = useSec ? sb : ab;
+
+          const grad = ctx.createLinearGradient(0, yStart, w, yEnd);
+          grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.02)`);
+          grad.addColorStop(0.35, `rgba(${r}, ${g}, ${b}, ${(0.20 + energy * 0.1).toFixed(3)})`);
+          grad.addColorStop(0.7, `rgba(${r}, ${g}, ${b}, ${(0.16 + energy * 0.08).toFixed(3)})`);
+          grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0.02)`);
+
+          ctx.beginPath();
+          ctx.moveTo(-w * 0.05, yStart);
+          ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, w * 1.05, yEnd);
+          ctx.lineTo(w * 1.05, yEnd + bandThick);
+          ctx.bezierCurveTo(
+            cp2x,
+            cp2y + bandThick * 0.8,
+            cp1x,
+            cp1y + bandThick * 1.1,
+            -w * 0.05,
+            yStart + bandThick
+          );
+          ctx.closePath();
+          ctx.fillStyle = grad;
+          ctx.fill();
         }
-      } else {
-        // Cosmos / Fireflies / Lava / Neon / Kaleidoscope drifting orbs
-        for (let i = 0; i < 18; i++) {
-          const px = (Math.sin(t * 0.35 + i * 2.1) * 0.45 + 0.5) * w;
-          const py = (Math.cos(t * 0.28 + i * 1.7) * 0.45 + 0.5) * h;
-          const rad = prefs.sceneId === 'lava' ? 42 + energy * 30 : 3 + (i % 4) * 1.5;
+      } else if (scene === 'halo') {
+        // Glowing concentric luminous rings pulsing outward
+        const cx = w * 0.5;
+        const cy = h * 0.48;
+        const maxR = Math.min(w, h) * 0.46;
+        const ringCount = 5;
+        for (let i = 0; i < ringCount; i++) {
+          const cycle = (t * 0.22 + i / ringCount) % 1;
+          const radius = maxR * (0.16 + cycle * 0.84) + energy * maxR * 0.12;
+          const fade = Math.sin(cycle * Math.PI);
+          const useSec = i % 2 === 1;
+          const r = useSec ? sr : ar;
+          const g = useSec ? sg : ag;
+          const b = useSec ? sb : ab;
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${(fade * (0.34 + energy * 0.18)).toFixed(3)})`;
+          ctx.lineWidth = (4 + (1 - cycle) * 14) + energy * 8;
+          ctx.stroke();
+        }
+
+        // Soft central core glow
+        const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR * 0.45);
+        coreGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, ${(0.24 + energy * 0.14).toFixed(3)})`);
+        coreGrad.addColorStop(0.55, `rgba(${sr}, ${sg}, ${sb}, 0.08)`);
+        coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = coreGrad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, maxR * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (scene === 'blackhole') {
+        // Dark event-horizon core + photon ring + tilted swirling accretion disk
+        const cx = w * 0.5;
+        const cy = h * 0.48;
+        const coreR = Math.min(w, h) * (0.14 + energy * 0.025);
+
+        // Outer gravitational lensing halo
+        const lensGrad = ctx.createRadialGradient(cx, cy, coreR * 0.85, cx, cy, coreR * 3.1);
+        lensGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, ${(0.32 + energy * 0.14).toFixed(3)})`);
+        lensGrad.addColorStop(0.35, `rgba(${sr}, ${sg}, ${sb}, 0.14)`);
+        lensGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = lensGrad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, coreR * 3.1, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Tilted accretion disk ellipses & orbital streaks
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(-0.24 + Math.sin(t * 0.25) * 0.04);
+        ctx.scale(1, 0.36);
+
+        for (let ring = 0; ring < 3; ring++) {
+          const rx = coreR * (1.55 + ring * 0.48);
+          ctx.beginPath();
+          ctx.arc(0, 0, rx, 0, Math.PI * 2);
+          ctx.strokeStyle =
+            ring % 2 === 0
+              ? `rgba(${ar}, ${ag}, ${ab}, ${(0.28 - ring * 0.06).toFixed(3)})`
+              : `rgba(${sr}, ${sg}, ${sb}, ${(0.24 - ring * 0.05).toFixed(3)})`;
+          ctx.lineWidth = 8 - ring * 1.8;
+          ctx.stroke();
+        }
+
+        for (let i = 0; i < BLACKHOLE_STREAKS.length; i++) {
+          const s = BLACKHOLE_STREAKS[i];
+          const startA = s.angleOffset + t * s.speed;
+          const rad = coreR * s.radiusFrac;
+          const r = s.useSecondary ? sr : ar;
+          const g = s.useSecondary ? sg : ag;
+          const b = s.useSecondary ? sb : ab;
+          ctx.beginPath();
+          ctx.arc(0, 0, rad, startA, startA + s.arcLen);
+          ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${(0.45 + energy * 0.25).toFixed(3)})`;
+          ctx.lineWidth = s.width;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Dark event horizon disc
+        ctx.beginPath();
+        ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(4, 4, 10, 0.92)';
+        ctx.fill();
+
+        // Crisp luminous photon ring
+        ctx.beginPath();
+        ctx.arc(cx, cy, coreR * 1.03, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, ${(0.72 + energy * 0.22).toFixed(3)})`;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      } else if (scene === 'cosmos') {
+        // Deep-space nebula clouds + ~64 drifting twinkling stars
+        for (let n = 0; n < 3; n++) {
+          const nx = w * (0.22 + n * 0.28 + Math.sin(t * 0.18 + n * 2.1) * 0.06);
+          const ny = h * (0.3 + (n % 2) * 0.35 + Math.cos(t * 0.15 + n * 1.7) * 0.06);
+          const nr = Math.min(w, h) * (0.32 + n * 0.06);
+          const r = n % 2 === 0 ? ar : sr;
+          const g = n % 2 === 0 ? ag : sg;
+          const b = n % 2 === 0 ? ab : sb;
+          const neb = ctx.createRadialGradient(nx, ny, 0, nx, ny, nr);
+          neb.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(0.14 + energy * 0.06).toFixed(3)})`);
+          neb.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.04)`);
+          neb.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = neb;
+          ctx.beginPath();
+          ctx.arc(nx, ny, nr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        for (let i = 0; i < STAR_SEEDS.length; i++) {
+          const s = STAR_SEEDS[i];
+          const px = (((s.x + t * s.vx) % 1) + 1) % 1 * w;
+          const py = (((s.y + t * s.vy) % 1) + 1) % 1 * h;
+          const twinkle = 0.32 + 0.68 * (0.5 + 0.5 * Math.sin(t * s.speed + s.phase));
+          const r = s.useSecondary ? sr : ar;
+          const g = s.useSecondary ? sg : ag;
+          const b = s.useSecondary ? sb : ab;
+
+          ctx.beginPath();
+          ctx.arc(px, py, s.r, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(${Math.min(255, r + 90)}, ${Math.min(255, g + 90)}, ${Math.min(255, b + 90)}, ${(twinkle * 0.85).toFixed(3)})`;
+          ctx.fill();
+
+          if (s.bright && twinkle > 0.72) {
+            const arm = s.r * (3.2 + energy * 2.4);
+            ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${(twinkle * 0.55).toFixed(3)})`;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(px - arm, py);
+            ctx.lineTo(px + arm, py);
+            ctx.moveTo(px, py - arm);
+            ctx.lineTo(px, py + arm);
+            ctx.stroke();
+          }
+        }
+      } else if (scene === 'fireflies') {
+        // ~28 organically wandering glowing fireflies with radial halos
+        for (let i = 0; i < FIREFLY_SEEDS.length; i++) {
+          const f = FIREFLY_SEEDS[i];
+          const px =
+            (f.bx +
+              Math.sin(t * f.fx1 + f.phase) * f.ax +
+              Math.cos(t * f.fx2 - f.phase * 0.6) * (f.ax * 0.45)) *
+            w;
+          const py =
+            (f.by +
+              Math.cos(t * f.fy1 + f.phase * 1.3) * f.ay +
+              Math.sin(t * f.fy2 + f.phase * 0.5) * (f.ay * 0.45)) *
+            h;
+          const pulse = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(t * f.pulseSpeed + f.phase), 1.6);
+          const r = f.useSecondary ? sr : ar;
+          const g = f.useSecondary ? sg : ag;
+          const b = f.useSecondary ? sb : ab;
+          const glowR = f.radius * (4.2 + energy * 2.5);
+
+          const grad = ctx.createRadialGradient(px, py, 0, px, py, glowR);
+          grad.addColorStop(0, `rgba(255, 250, 235, ${(pulse * 0.92).toFixed(3)})`);
+          grad.addColorStop(0.28, `rgba(${r}, ${g}, ${b}, ${(pulse * 0.55).toFixed(3)})`);
+          grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(px, py, glowR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (scene === 'neon') {
+        // Crisp geometric perspective synthwave horizon grid
+        const horizonY = h * 0.54;
+        const vpX = w * 0.5;
+
+        // Horizon glow band
+        const hGrad = ctx.createLinearGradient(0, horizonY - h * 0.22, 0, horizonY + h * 0.16);
+        hGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        hGrad.addColorStop(0.55, `rgba(${ar}, ${ag}, ${ab}, ${(0.22 + energy * 0.14).toFixed(3)})`);
+        hGrad.addColorStop(0.7, `rgba(${sr}, ${sg}, ${sb}, 0.12)`);
+        hGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = hGrad;
+        ctx.fillRect(0, horizonY - h * 0.22, w, h * 0.38);
+
+        // Subtle upward neon light beams
+        for (let bIdx = 0; bIdx < 5; bIdx++) {
+          const bx = w * (0.14 + bIdx * 0.18) + Math.sin(t * 0.5 + bIdx) * w * 0.02;
+          const bw = w * 0.035;
+          const beamGrad = ctx.createLinearGradient(bx, horizonY, bx, horizonY - h * 0.42);
+          beamGrad.addColorStop(0, `rgba(${sr}, ${sg}, ${sb}, ${(0.16 + energy * 0.12).toFixed(3)})`);
+          beamGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = beamGrad;
+          ctx.fillRect(bx - bw * 0.5, horizonY - h * 0.42, bw, h * 0.42);
+        }
+
+        // Perspective vertical rays from vanishing point
+        ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, ${(0.34 + energy * 0.16).toFixed(3)})`;
+        ctx.lineWidth = 1.2;
+        const rayCount = 14;
+        for (let i = -rayCount / 2; i <= rayCount / 2; i++) {
+          const spread = i / (rayCount / 2);
+          const bottomX = vpX + spread * w * 1.15;
+          ctx.beginPath();
+          ctx.moveTo(vpX, horizonY);
+          ctx.lineTo(bottomX, h);
+          ctx.stroke();
+        }
+
+        // Scrolling perspective horizontal depth lines
+        const rowCount = 10;
+        const scroll = (t * 0.45) % 1;
+        for (let rIdx = 0; rIdx < rowCount; rIdx++) {
+          const depth = (rIdx + scroll) / rowCount;
+          const y = horizonY + depth * depth * (h - horizonY);
+          const alpha = 0.12 + depth * (0.42 + energy * 0.15);
+          ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${alpha.toFixed(3)})`;
+          ctx.lineWidth = 1 + depth * 1.2;
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+          ctx.stroke();
+        }
+
+        // Crisp glowing horizon line
+        ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, ${(0.72 + energy * 0.2).toFixed(3)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, horizonY);
+        ctx.lineTo(w, horizonY);
+        ctx.stroke();
+      } else if (scene === 'kaleidoscope') {
+        // Symmetrical rotating 6-fold radial geometric petals/mandala
+        const cx = w * 0.5;
+        const cy = h * 0.5;
+        const maxR = Math.min(w, h) * 0.44;
+        const sectorAngle = Math.PI / 3;
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(t * 0.18);
+
+        for (let s = 0; s < 6; s++) {
+          ctx.save();
+          ctx.rotate(s * sectorAngle);
+
+          // Outer petal
+          const pLen = maxR * (0.78 + Math.sin(t * 0.9 + s) * 0.08 + energy * 0.16);
+          const pW = maxR * (0.24 + Math.cos(t * 0.7) * 0.05);
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.quadraticCurveTo(pLen * 0.48, -pW, pLen, 0);
+          ctx.quadraticCurveTo(pLen * 0.48, pW, 0, 0);
+          ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, ${(0.14 + energy * 0.08).toFixed(3)})`;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.46)`;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          // Inner mirrored diamond
+          const dLen = maxR * (0.48 + energy * 0.14);
+          const dW = maxR * 0.13;
+          ctx.beginPath();
+          ctx.moveTo(dLen * 0.18, 0);
+          ctx.lineTo(dLen * 0.58, -dW);
+          ctx.lineTo(dLen, 0);
+          ctx.lineTo(dLen * 0.58, dW);
+          ctx.closePath();
+          ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, ${(0.18 + energy * 0.08).toFixed(3)})`;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, 0.52)`;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+
+          // Accent arc
+          ctx.beginPath();
+          ctx.arc(0, 0, maxR * (0.64 + energy * 0.08), -0.32, 0.32);
+          ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.38)`;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          ctx.restore();
+        }
+        ctx.restore();
+      } else if (scene === 'lava') {
+        // Slow morphing metaball-style radial-gradient orbs
+        const minDim = Math.min(w, h);
+        for (let i = 0; i < LAVA_SEEDS.length; i++) {
+          const b = LAVA_SEEDS[i];
+          const px = (b.bx + Math.sin(t * b.fx + b.phase) * b.ax) * w;
+          const py = (b.by + Math.cos(t * b.fy + b.phase * 1.2) * b.ay) * h;
+          const rad = minDim * b.baseR * (1 + Math.sin(t * 0.5 + b.phase) * 0.16 + energy * 0.25);
+          const r = b.useSecondary ? sr : ar;
+          const g = b.useSecondary ? sg : ag;
+          const bl = b.useSecondary ? sb : ab;
+
+          const grad = ctx.createRadialGradient(px, py, rad * 0.12, px, py, rad);
+          grad.addColorStop(0, `rgba(${r}, ${g}, ${bl}, ${(0.34 + energy * 0.14).toFixed(3)})`);
+          grad.addColorStop(0.55, `rgba(${r}, ${g}, ${bl}, 0.16)`);
+          grad.addColorStop(1, `rgba(${r}, ${g}, ${bl}, 0)`);
+          ctx.fillStyle = grad;
           ctx.beginPath();
           ctx.arc(px, py, rad, 0, Math.PI * 2);
-          ctx.fillStyle =
-            i % 2 === 0
-              ? `rgba(${ar}, ${ag}, ${ab}, ${prefs.sceneId === 'lava' ? 0.12 : 0.35})`
-              : `rgba(${sr}, ${sg}, ${sb}, ${prefs.sceneId === 'lava' ? 0.10 : 0.28})`;
           ctx.fill();
+        }
+      } else if (scene === 'bars') {
+        // Live-style 32-bar spectrum horizon with gradient fill & floating peak caps
+        const count = 32;
+        const bw = w / count;
+        const gap = Math.max(2, bw * 0.22);
+        const barW = Math.max(2, bw - gap);
+        const barGrad = ctx.createLinearGradient(0, h * 0.22, 0, h);
+        barGrad.addColorStop(0, `rgba(${sr}, ${sg}, ${sb}, ${(0.62 + energy * 0.22).toFixed(3)})`);
+        barGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0.24)`);
+
+        for (let i = 0; i < count; i++) {
+          const centerBias = 1 - Math.abs((i / (count - 1)) * 2 - 1) * 0.35;
+          const wave =
+            0.5 +
+            0.35 * Math.sin(t * 2.1 + i * 0.42) +
+            0.15 * Math.cos(t * 3.4 - i * 0.78);
+          const bh = Math.max(6, (0.08 + wave * (0.28 + energy * 0.48) * centerBias) * h);
+
+          if (bh > barPeaks[i]) {
+            barPeaks[i] = bh;
+          } else {
+            barPeaks[i] = Math.max(bh, barPeaks[i] - h * 0.006);
+          }
+
+          const x = i * bw + gap * 0.5;
+          const y = h - bh;
+          ctx.fillStyle = barGrad;
+          ctx.fillRect(x, y, barW, bh);
+
+          // Subtle floating peak cap
+          const peakY = h - barPeaks[i] - 4;
+          ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.78)`;
+          ctx.fillRect(x, peakY, barW, 2.5);
         }
       }
     };
@@ -327,6 +851,12 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     performanceSettings.energySaver,
   ]);
 
+  const canvasBlurClass = SOFT_BLUR_SCENES.has(prefs.sceneId)
+    ? performanceSettings.energySaver
+      ? 'blur-[8px]'
+      : 'blur-[14px]'
+    : 'blur-none';
+
   return (
     <div
       className={`pointer-events-none fixed inset-0 overflow-hidden ${className}`}
@@ -350,9 +880,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       {prefs.sceneId !== 'calm' && (
         <canvas
           ref={canvasRef}
-          className={`relative h-full w-full opacity-80 ${
-            performanceSettings.energySaver ? 'blur-[10px]' : 'blur-[18px]'
-          }`}
+          className={`relative h-full w-full opacity-80 ${canvasBlurClass}`}
         />
       )}
     </div>

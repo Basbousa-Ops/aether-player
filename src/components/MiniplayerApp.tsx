@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { LogicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -34,13 +34,12 @@ import {
   isRtlText,
 } from '../lib/format';
 import {
-  computeLineWords,
   findActiveLineIndex,
   getInstrumentalGapProgress,
-  getWordFillStyle,
   isRealSyncedLyrics,
+  resolveLineWords,
 } from '../lib/lyricsHelper';
-import type { PlayerSyncState } from '../types/aether';
+import type { LyricWord, PlayerSyncState } from '../types/aether';
 
 type MiniplayerSkin = 'cover' | 'vinyl' | 'cassette' | 'lyrics';
 
@@ -77,28 +76,41 @@ export const MiniplayerApp: React.FC = () => {
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [freeScrolling, setFreeScrolling] = useState(false);
   const [displayedSec, setDisplayedSec] = useState(0);
-  const [lyricsTickMs, setLyricsTickMs] = useState(0);
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const [instrumentalGapAfterIdx, setInstrumentalGapAfterIdx] = useState<number | null>(null);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
   const [localVolume, setLocalVolume] = useState(0.85);
 
   const livePosMsRef = useRef(0);
-  const syncAnchorRef = useRef<{ posMs: number; at: number; playing: boolean; durMs: number }>({
+  const syncAnchorRef = useRef<{
+    posMs: number;
+    at: number;
+    playing: boolean;
+    durMs: number;
+    trackId: string | null;
+  }>({
     posMs: 0,
     at: performance.now(),
     playing: false,
     durMs: 0,
+    trackId: null,
   });
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const programmaticScrollRef = useRef(false);
   const lastActiveIdxRef = useRef(-1);
-  const lastLyricsLineIdxRef = useRef(-2);
+  const activeIdxRef = useRef(-1);
+  const instrumentalGapAfterIdxRef = useRef<number | null>(null);
+  const activeWordRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const activeLineWordsRef = useRef<LyricWord[]>([]);
+  const gapDotRefs = useRef<(HTMLSpanElement | null)[]>([]);
 
   const seekTrackRef = useRef<HTMLDivElement | null>(null);
   const seekFillRef = useRef<HTMLDivElement | null>(null);
   const seekThumbRef = useRef<HTMLSpanElement | null>(null);
   const isScrubbingRef = useRef(false);
+  const seekHoldUntilRef = useRef(0);
   const isDraggingVolRef = useRef(false);
   const volSyncHoldUntilRef = useRef(0);
 
@@ -111,6 +123,53 @@ export const MiniplayerApp: React.FC = () => {
       seekThumbRef.current.style.left = `${frac * 100}%`;
     }
   };
+
+  const syncActiveWordsDom = useCallback((effectiveMs: number) => {
+    const words = activeLineWordsRef.current;
+    const refs = activeWordRefs.current;
+    for (let i = 0; i < words.length; i++) {
+      const el = refs[i];
+      if (!el) continue;
+      const w = words[i];
+      if (effectiveMs <= w.start_ms) {
+        if (el.className !== 'lyric-word') {
+          el.className = 'lyric-word';
+        }
+        if (el.style.getPropertyValue('--word-p')) {
+          el.style.removeProperty('--word-p');
+        }
+      } else if (effectiveMs >= w.end_ms) {
+        if (el.className !== 'lyric-word lyric-word-sung') {
+          el.className = 'lyric-word lyric-word-sung';
+        }
+        if (el.style.getPropertyValue('--word-p')) {
+          el.style.removeProperty('--word-p');
+        }
+      } else {
+        const dur = Math.max(80, w.end_ms - w.start_ms);
+        const pct = `${Math.round(Math.max(0, Math.min(1, (effectiveMs - w.start_ms) / dur)) * 100)}%`;
+        if (el.className !== 'lyric-word lyric-word-active') {
+          el.className = 'lyric-word lyric-word-active';
+        }
+        if (el.style.getPropertyValue('--word-p') !== pct) {
+          el.style.setProperty('--word-p', pct);
+        }
+      }
+    }
+  }, []);
+
+  const syncGapDotsDom = useCallback((progress: number) => {
+    const dots = gapDotRefs.current;
+    for (let dotIdx = 0; dotIdx < 3; dotIdx++) {
+      const el = dots[dotIdx];
+      if (!el) continue;
+      const p = Math.max(0, Math.min(1, (progress - dotIdx / 3) * 3));
+      const nextOpacity = (0.25 + p * 0.75).toFixed(3);
+      const nextTransform = `scale(${(0.8 + p * 0.4).toFixed(3)})`;
+      if (el.style.opacity !== nextOpacity) el.style.opacity = nextOpacity;
+      if (el.style.transform !== nextTransform) el.style.transform = nextTransform;
+    }
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.add('aether-miniplayer');
@@ -132,27 +191,91 @@ export const MiniplayerApp: React.FC = () => {
       .catch(() => {});
   }, [lyricsOpen, skin]);
 
+  const sendCmd = useCallback((action: string, payload?: unknown) => {
+    if (!isTauriEnv()) return;
+    void api.sendMiniplayerCommand(action, payload).catch(() => {});
+  }, []);
+
   // Hydrate state + subscribe to Tauri "aether://player-state"
   useEffect(() => {
     if (!isTauriEnv()) return;
 
     const applyState = (st: PlayerSyncState | null) => {
       if (!st) return;
-      setSyncState(st);
-      syncAnchorRef.current = {
-        posMs: st.position_ms,
-        at: performance.now(),
-        playing: st.is_playing,
-        durMs: st.duration_ms,
-      };
-      if (!isScrubbingRef.current) {
-        livePosMsRef.current = st.position_ms;
-        applySeekDom(st.position_ms, st.duration_ms);
-        const nextSec = Math.floor(st.position_ms / 1000);
-        setDisplayedSec((prev) => (prev === nextSec ? prev : nextSec));
-        setLyricsTickMs(st.position_ms);
+      setSyncState((prev) => {
+        if (
+          st.lyrics == null &&
+          prev?.track?.id != null &&
+          prev.track.id === st.track?.id &&
+          prev.lyrics != null
+        ) {
+          return { ...st, lyrics: prev.lyrics };
+        }
+        return st;
+      });
+
+      const now = performance.now();
+      const a = syncAnchorRef.current;
+      const incomingTrackId = st.track?.id ?? null;
+      const trackChanged = incomingTrackId !== a.trackId;
+      const playToggled = st.is_playing !== a.playing;
+      const inSeekHold = now < seekHoldUntilRef.current && !trackChanged && !playToggled;
+
+      if (!inSeekHold) {
+        const extrapolated = a.playing ? a.posMs + (now - a.at) : a.posMs;
+        const drift = Math.abs(extrapolated - st.position_ms);
+        const shouldSnap = trackChanged || playToggled || !st.is_playing || drift > 350;
+
+        if (shouldSnap) {
+          syncAnchorRef.current = {
+            posMs: st.position_ms,
+            at: now,
+            playing: st.is_playing,
+            durMs: st.duration_ms,
+            trackId: incomingTrackId,
+          };
+          if (!isScrubbingRef.current) {
+            livePosMsRef.current = st.position_ms;
+            applySeekDom(st.position_ms, st.duration_ms);
+            const nextSec = Math.floor(st.position_ms / 1000);
+            setDisplayedSec((prev) => (prev === nextSec ? prev : nextSec));
+
+            const ls = lyricsStateRef.current;
+            const effectiveLyrics = st.lyrics ?? (trackChanged ? null : ls.lyrics);
+            const effectiveSynced = isRealSyncedLyrics(effectiveLyrics);
+            if (ls.lyricsVisible && effectiveSynced && effectiveLyrics) {
+              const eff = st.position_ms + (effectiveLyrics.offset_ms ?? 0);
+              const idx = findActiveLineIndex(effectiveLyrics.lines, eff);
+              if (idx !== activeIdxRef.current) {
+                activeIdxRef.current = idx;
+                setActiveIdx(idx);
+              }
+              const gap = getInstrumentalGapProgress(effectiveLyrics.lines, eff);
+              const nextGapAfter = gap ? gap.afterIndex : null;
+              if (nextGapAfter !== instrumentalGapAfterIdxRef.current) {
+                instrumentalGapAfterIdxRef.current = nextGapAfter;
+                setInstrumentalGapAfterIdx(nextGapAfter);
+              }
+              syncActiveWordsDom(eff);
+              if (gap) syncGapDotsDom(gap.progress);
+            } else if (trackChanged) {
+              if (activeIdxRef.current !== -1) {
+                activeIdxRef.current = -1;
+                setActiveIdx(-1);
+              }
+              if (instrumentalGapAfterIdxRef.current !== null) {
+                instrumentalGapAfterIdxRef.current = null;
+                setInstrumentalGapAfterIdx(null);
+              }
+            }
+          }
+        } else {
+          // Non-snap tick: keep monotonic clock untouched; only refresh duration
+          syncAnchorRef.current.durMs = st.duration_ms;
+        }
       }
-      if (!isDraggingVolRef.current && performance.now() >= volSyncHoldUntilRef.current) {
+
+      if (!isDraggingVolRef.current && now >= volSyncHoldUntilRef.current) {
         setLocalVolume(st.volume);
       }
       document.documentElement.style.setProperty(
@@ -172,7 +295,12 @@ export const MiniplayerApp: React.FC = () => {
 
     void api
       .getPlayerState()
-      .then(applyState)
+      .then((st) => {
+        applyState(st);
+        if (st && st.track && !st.lyrics) {
+          sendCmd('request-full-state');
+        }
+      })
       .catch(() => {});
 
     let unlisten: (() => void) | undefined;
@@ -187,48 +315,89 @@ export const MiniplayerApp: React.FC = () => {
     return () => {
       unlisten?.();
     };
-  }, []);
+  }, [sendCmd, syncActiveWordsDom, syncGapDotsDom]);
 
   const lyrics = syncState?.lyrics ?? null;
   const isSynced = isRealSyncedLyrics(lyrics);
-  const isWordSynced = Boolean(
-    isSynced && lyrics?.lines.some((l) => l.words && l.words.length > 0)
-  );
   const offsetMs = lyrics?.offset_ms ?? 0;
   const lyricsVisible = skin === 'lyrics' || lyricsOpen;
+  const isPlaying = syncState?.is_playing === true;
 
   const lyricsStateRef = useRef({
     lyricsVisible,
     isSynced,
-    isWordSynced,
     lyrics,
     offsetMs,
   });
   lyricsStateRef.current = {
     lyricsVisible,
     isSynced,
-    isWordSynced,
     lyrics,
     offsetMs,
   };
 
-  useEffect(() => {
-    if (lyricsVisible) {
-      lastLyricsLineIdxRef.current = -2;
-      setLyricsTickMs(livePosMsRef.current);
+  // Resolve and cache the active line's word timings so RAF can sweep them at 60 FPS with 0 React re-renders
+  const activeLineWords = useMemo<LyricWord[]>(() => {
+    if (!isSynced || !lyrics || activeIdx < 0 || activeIdx >= lyrics.lines.length) {
+      return [];
     }
-  }, [lyricsVisible]);
+    return resolveLineWords(lyrics.lines[activeIdx], lyrics.lines[activeIdx + 1]);
+  }, [isSynced, lyrics, activeIdx]);
+
+  activeLineWordsRef.current = activeLineWords;
+
+  // Hydrate activeIdx / gap / word DOM styles whenever lyrics view, track, lyrics, play state, or scrub changes
+  useLayoutEffect(() => {
+    const posMs = scrubMs !== null ? scrubMs : livePosMsRef.current;
+    if (!lyricsVisible || !isSynced || !lyrics) {
+      if (activeIdxRef.current !== -1) {
+        activeIdxRef.current = -1;
+        setActiveIdx(-1);
+      }
+      if (instrumentalGapAfterIdxRef.current !== null) {
+        instrumentalGapAfterIdxRef.current = null;
+        setInstrumentalGapAfterIdx(null);
+      }
+      return;
+    }
+
+    const eff = posMs + offsetMs;
+    const idx = findActiveLineIndex(lyrics.lines, eff);
+    if (idx !== activeIdxRef.current) {
+      activeIdxRef.current = idx;
+      setActiveIdx(idx);
+    }
+    const gap = getInstrumentalGapProgress(lyrics.lines, eff);
+    const nextGapAfter = gap ? gap.afterIndex : null;
+    if (nextGapAfter !== instrumentalGapAfterIdxRef.current) {
+      instrumentalGapAfterIdxRef.current = nextGapAfter;
+      setInstrumentalGapAfterIdx(nextGapAfter);
+    }
+    syncActiveWordsDom(eff);
+    if (gap) syncGapDotsDom(gap.progress);
+  }, [
+    activeIdx,
+    activeLineWords,
+    isPlaying,
+    isSynced,
+    lyrics,
+    lyricsOpen,
+    lyricsVisible,
+    offsetMs,
+    scrubMs,
+    skin,
+    syncActiveWordsDom,
+    syncGapDotsDom,
+    syncState?.track?.id,
+  ]);
 
   // ONLY run RAF while actively playing and window is visible.
-  // Ref-driven seekbar (0 React re-renders when lyrics closed); 1x/sec time text;
-  // activeIdx-only for line-synced lyrics, ~15fps (66ms) for word-synced lyrics.
-  const isPlaying = syncState?.is_playing === true;
+  // 60 FPS direct DOM seekbar + word karaoke sweep (0 React re-renders per frame);
+  // 1x/sec time text; React state updates ONLY on activeIdx / instrumentalGap change.
   useEffect(() => {
     if (!isPlaying) return;
 
     let rafId: number | null = null;
-    let lastDomEmit = 0;
-    let lastLyricsEmit = 0;
 
     const stop = () => {
       if (rafId !== null) {
@@ -243,8 +412,7 @@ export const MiniplayerApp: React.FC = () => {
       const a = syncAnchorRef.current;
       if (!a.playing) return;
 
-      if (now - lastDomEmit >= 50 && !isScrubbingRef.current) {
-        lastDomEmit = now;
+      if (!isScrubbingRef.current) {
         const extrapolated = a.posMs + (now - a.at);
         const clamped = a.durMs > 0 ? Math.min(a.durMs, extrapolated) : extrapolated;
         livePosMsRef.current = clamped;
@@ -255,24 +423,20 @@ export const MiniplayerApp: React.FC = () => {
 
         const ls = lyricsStateRef.current;
         if (ls.lyricsVisible && ls.isSynced && ls.lyrics) {
-          if (ls.isWordSynced) {
-            if (now - lastLyricsEmit >= 66) {
-              lastLyricsEmit = now;
-              setLyricsTickMs(clamped);
-            }
-          } else {
-            const eff = clamped + ls.offsetMs;
-            const idx = findActiveLineIndex(ls.lyrics.lines, eff);
-            const gap = getInstrumentalGapProgress(ls.lyrics.lines, eff);
-            if (idx !== lastLyricsLineIdxRef.current) {
-              lastLyricsLineIdxRef.current = idx;
-              lastLyricsEmit = now;
-              setLyricsTickMs(clamped);
-            } else if (gap && now - lastLyricsEmit >= 66) {
-              lastLyricsEmit = now;
-              setLyricsTickMs(clamped);
-            }
+          const eff = clamped + ls.offsetMs;
+          const idx = findActiveLineIndex(ls.lyrics.lines, eff);
+          if (idx !== activeIdxRef.current) {
+            activeIdxRef.current = idx;
+            setActiveIdx(idx);
           }
+          const gap = getInstrumentalGapProgress(ls.lyrics.lines, eff);
+          const nextGapAfter = gap ? gap.afterIndex : null;
+          if (nextGapAfter !== instrumentalGapAfterIdxRef.current) {
+            instrumentalGapAfterIdxRef.current = nextGapAfter;
+            setInstrumentalGapAfterIdx(nextGapAfter);
+          }
+          syncActiveWordsDom(eff);
+          if (gap) syncGapDotsDom(gap.progress);
         }
       }
 
@@ -300,7 +464,7 @@ export const MiniplayerApp: React.FC = () => {
       stop();
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [isPlaying]);
+  }, [isPlaying, syncActiveWordsDom, syncGapDotsDom]);
 
   useEffect(() => {
     setFreeScrolling(false);
@@ -323,11 +487,6 @@ export const MiniplayerApp: React.FC = () => {
     };
   }, []);
 
-  const effectiveMs = (scrubMs !== null ? scrubMs : lyricsTickMs) + offsetMs;
-  const activeIdx = isSynced && lyrics ? findActiveLineIndex(lyrics.lines, effectiveMs) : -1;
-  const instrumentalGap =
-    isSynced && lyrics ? getInstrumentalGapProgress(lyrics.lines, effectiveMs) : null;
-
   useEffect(() => {
     if (!lyricsVisible || !isSynced || freeScrolling || activeIdx < 0) return;
     if (activeIdx === lastActiveIdxRef.current) return;
@@ -347,11 +506,6 @@ export const MiniplayerApp: React.FC = () => {
       programmaticScrollRef.current = false;
     }, 500);
   }, [activeIdx, isSynced, freeScrolling, lyricsVisible]);
-
-  const sendCmd = (action: string, payload?: unknown) => {
-    if (!isTauriEnv()) return;
-    void api.sendMiniplayerCommand(action, payload).catch(() => {});
-  };
 
   const handleRootPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -453,20 +607,66 @@ export const MiniplayerApp: React.FC = () => {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       const finalMs = calcTargetMs(ev.clientX);
+      const now = performance.now();
       isScrubbingRef.current = false;
+      seekHoldUntilRef.current = now + 350;
       setScrubMs(null);
       livePosMsRef.current = finalMs;
       applySeekDom(finalMs, durationMs);
       setDisplayedSec(Math.floor(finalMs / 1000));
-      setLyricsTickMs(finalMs);
       syncAnchorRef.current.posMs = finalMs;
-      syncAnchorRef.current.at = performance.now();
+      syncAnchorRef.current.at = now;
+      if (isSynced && lyrics) {
+        const eff = finalMs + offsetMs;
+        const idx = findActiveLineIndex(lyrics.lines, eff);
+        if (idx !== activeIdxRef.current) {
+          activeIdxRef.current = idx;
+          setActiveIdx(idx);
+        }
+        const gap = getInstrumentalGapProgress(lyrics.lines, eff);
+        const nextGapAfter = gap ? gap.afterIndex : null;
+        if (nextGapAfter !== instrumentalGapAfterIdxRef.current) {
+          instrumentalGapAfterIdxRef.current = nextGapAfter;
+          setInstrumentalGapAfterIdx(nextGapAfter);
+        }
+        syncActiveWordsDom(eff);
+        if (gap) syncGapDotsDom(gap.progress);
+      }
       sendCmd('seek', { position_ms: finalMs });
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleLyricLineSeek = (lineStartMs: number) => {
+    const targetMs = Math.max(0, lineStartMs - offsetMs);
+    const now = performance.now();
+    setFreeScrolling(false);
+    seekHoldUntilRef.current = now + 350;
+    syncAnchorRef.current.posMs = targetMs;
+    syncAnchorRef.current.at = now;
+    livePosMsRef.current = targetMs;
+    applySeekDom(targetMs, durationMs);
+    setDisplayedSec(Math.floor(targetMs / 1000));
+    if (isSynced && lyrics) {
+      const eff = targetMs + offsetMs;
+      const idx = findActiveLineIndex(lyrics.lines, eff);
+      if (idx !== activeIdxRef.current) {
+        activeIdxRef.current = idx;
+        setActiveIdx(idx);
+      }
+      const gap = getInstrumentalGapProgress(lyrics.lines, eff);
+      const nextGapAfter = gap ? gap.afterIndex : null;
+      if (nextGapAfter !== instrumentalGapAfterIdxRef.current) {
+        instrumentalGapAfterIdxRef.current = nextGapAfter;
+        setInstrumentalGapAfterIdx(nextGapAfter);
+      }
+      syncActiveWordsDom(eff);
+      if (gap) syncGapDotsDom(gap.progress);
+    }
+    sendCmd('seek', { position_ms: targetMs });
   };
 
   const handleSetLoopA = () => {
@@ -510,7 +710,7 @@ export const MiniplayerApp: React.FC = () => {
     return (
       <div
         onPointerDown={handleRootPointerDown}
-        className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[22px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
+        className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[8px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
         style={{
           background: `radial-gradient(circle at 20% 15%, color-mix(in srgb, ${accent} 38%, rgba(10,12,22,0.97)), rgba(7, 8, 16, 0.98) 60%, color-mix(in srgb, ${secondary} 24%, rgba(7,9,16,0.99)))`,
         }}
@@ -537,7 +737,7 @@ export const MiniplayerApp: React.FC = () => {
             type="button"
             onClick={handleReturnToVisualSkin}
             title={`Switch back to ${SKIN_LABELS[lastVisualSkin]} view`}
-            className="flex items-center gap-1.5 rounded-full border border-white/20 bg-black/60 px-2.5 py-1 text-[10.5px] font-semibold text-white/90 backdrop-blur-md shadow-lg transition-all hover:border-white/35 hover:bg-black/80 hover:text-white cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-[10.5px] font-semibold text-white/90 shadow-lg transition-all hover:border-white/35 hover:bg-black/85 hover:text-white cursor-pointer"
           >
             {lastVisualSkin === 'vinyl' ? (
               <Disc3 className="h-3 w-3 text-[var(--aether-secondary)]" />
@@ -555,7 +755,7 @@ export const MiniplayerApp: React.FC = () => {
               onClick={handleCycleSkin}
               title={`Skin: ${SKIN_LABELS[skin]} (click to switch)`}
               aria-label={`Switch skin, current ${SKIN_LABELS[skin]}`}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/85 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/75 hover:text-white"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
             >
               <SkinIcon className="h-3.5 w-3.5" />
             </button>
@@ -564,10 +764,10 @@ export const MiniplayerApp: React.FC = () => {
               onClick={() => void handleTogglePin()}
               title={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
               aria-label={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
-              className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md shadow-lg transition-all hover:scale-105 ${
+              className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border shadow-lg transition-all hover:scale-105 ${
                 alwaysOnTop
-                  ? 'border-white/25 bg-black/55 text-[var(--aether-secondary)] hover:bg-black/75'
-                  : 'border-white/15 bg-black/50 text-white/60 hover:border-white/30 hover:bg-black/70 hover:text-white'
+                  ? 'border-white/25 bg-black/65 text-[var(--aether-secondary)] hover:bg-black/80'
+                  : 'border-white/15 bg-black/65 text-white/60 hover:border-white/30 hover:bg-black/80 hover:text-white'
               }`}
             >
               {alwaysOnTop ? <Pin className="h-3.5 w-3.5" /> : <PinOff className="h-3.5 w-3.5" />}
@@ -577,7 +777,7 @@ export const MiniplayerApp: React.FC = () => {
               onClick={handleExpandToMain}
               title="Restore Main Window"
               aria-label="Restore Main Window"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/85 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/75 hover:text-white"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
             >
               <Maximize2 className="h-3.5 w-3.5" />
             </button>
@@ -586,7 +786,7 @@ export const MiniplayerApp: React.FC = () => {
               onClick={handleClose}
               title="Close Miniplayer"
               aria-label="Close Miniplayer"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/80 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/80 shadow-lg transition-all hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -606,18 +806,18 @@ export const MiniplayerApp: React.FC = () => {
               }}
               className="aether-scroll h-full overflow-y-auto px-5 py-12 space-y-4"
             >
-              {instrumentalGap && instrumentalGap.afterIndex === -1 && (
+              {instrumentalGapAfterIdx === -1 && (
                 <div className="flex items-center gap-1.5 px-2 py-1">
-                  {[0, 1, 2].map((dotIdx) => {
-                    const p = Math.max(0, Math.min(1, (instrumentalGap.progress - dotIdx / 3) * 3));
-                    return (
-                      <span
-                        key={dotIdx}
-                        className="h-1.5 w-1.5 rounded-full bg-white transition-all duration-300"
-                        style={{ opacity: 0.25 + p * 0.75, transform: `scale(${0.8 + p * 0.4})` }}
-                      />
-                    );
-                  })}
+                  {[0, 1, 2].map((dotIdx) => (
+                    <span
+                      key={dotIdx}
+                      ref={(el) => {
+                        gapDotRefs.current[dotIdx] = el;
+                      }}
+                      className="h-1.5 w-1.5 rounded-full bg-white"
+                      style={{ opacity: 0.25, transform: 'scale(0.8)' }}
+                    />
+                  ))}
                 </div>
               )}
               {lyrics.lines.map((line, idx) => {
@@ -625,15 +825,8 @@ export const MiniplayerApp: React.FC = () => {
                 const isBg = Boolean(line.is_background);
                 const isDuetRight = !rtl && line.agent === 'v2';
                 const isCurrent = idx === activeIdx;
-                const isPast = activeIdx >= 0 && idx < activeIdx;
                 const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : idx;
-                const words = computeLineWords(
-                  line,
-                  lyrics.lines[idx + 1],
-                  effectiveMs,
-                  isCurrent,
-                  isPast
-                );
+                const words = isCurrent && activeLineWords.length > 0 ? activeLineWords : null;
 
                 return (
                   <React.Fragment key={`${idx}-${line.start_ms}`}>
@@ -643,10 +836,7 @@ export const MiniplayerApp: React.FC = () => {
                       }}
                       type="button"
                       dir={rtl ? 'rtl' : 'ltr'}
-                      onClick={() => {
-                        setFreeScrolling(false);
-                        sendCmd('seek', { position_ms: Math.max(0, line.start_ms - offsetMs) });
-                      }}
+                      onClick={() => handleLyricLineSeek(line.start_ms)}
                       className={`block w-full rounded-xl px-2 py-1.5 transition-all duration-200 cursor-pointer hover:bg-white/[0.06] ${
                         rtl ? 'text-right lyric-rtl' : isDuetRight ? 'text-right' : 'text-left'
                       } ${isBg ? 'italic opacity-75' : ''} ${
@@ -661,28 +851,27 @@ export const MiniplayerApp: React.FC = () => {
                         className={`font-extrabold leading-snug tracking-tight ${
                           isBg ? 'text-[13px]' : isCurrent ? 'text-[22px]' : 'text-[15px]'
                         }`}
+                        style={
+                          isCurrent
+                            ? ({ '--word-dir': rtl ? 'to left' : 'to right' } as React.CSSProperties)
+                            : undefined
+                        }
                       >
-                        {words.map((w, wIdx) => (
-                          <React.Fragment key={wIdx}>
-                            <span
-                              className={
-                                w.isActive
-                                  ? 'lyric-word lyric-word-active'
-                                  : w.isSung
-                                    ? 'lyric-word lyric-word-sung'
-                                    : 'lyric-word'
-                              }
-                              style={
-                                w.isActive
-                                  ? getWordFillStyle(w.progress, rtl)
-                                  : undefined
-                              }
-                            >
-                              {w.text}
-                            </span>
-                            {wIdx < words.length - 1 ? ' ' : ''}
-                          </React.Fragment>
-                        ))}
+                        {words
+                          ? words.map((w, wIdx) => (
+                              <React.Fragment key={wIdx}>
+                                <span
+                                  ref={(el) => {
+                                    activeWordRefs.current[wIdx] = el;
+                                  }}
+                                  className="lyric-word"
+                                >
+                                  {w.text}
+                                </span>
+                                {wIdx < words.length - 1 ? ' ' : ''}
+                              </React.Fragment>
+                            ))
+                          : line.text}
                       </div>
                       {isCurrent && line.romanization && (
                         <div className="mt-0.5 text-[11px] font-medium text-white/60">
@@ -698,18 +887,18 @@ export const MiniplayerApp: React.FC = () => {
                         </div>
                       )}
                     </button>
-                    {instrumentalGap && instrumentalGap.afterIndex === idx && (
+                    {instrumentalGapAfterIdx === idx && (
                       <div className="flex items-center gap-1.5 px-2 py-1">
-                        {[0, 1, 2].map((dotIdx) => {
-                          const p = Math.max(0, Math.min(1, (instrumentalGap.progress - dotIdx / 3) * 3));
-                          return (
-                            <span
-                              key={dotIdx}
-                              className="h-1.5 w-1.5 rounded-full bg-white transition-all duration-300"
-                              style={{ opacity: 0.25 + p * 0.75, transform: `scale(${0.8 + p * 0.4})` }}
-                            />
-                          );
-                        })}
+                        {[0, 1, 2].map((dotIdx) => (
+                          <span
+                            key={dotIdx}
+                            ref={(el) => {
+                              gapDotRefs.current[dotIdx] = el;
+                            }}
+                            className="h-1.5 w-1.5 rounded-full bg-white"
+                            style={{ opacity: 0.25, transform: 'scale(0.8)' }}
+                          />
+                        ))}
                       </div>
                     )}
                   </React.Fragment>
@@ -762,11 +951,14 @@ export const MiniplayerApp: React.FC = () => {
           {freeScrolling && isSynced && (
             <button
               type="button"
-              onClick={() => {
+              data-no-drag
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
                 setFreeScrolling(false);
                 lastActiveIdxRef.current = -1;
               }}
-              className="accent-glow-btn absolute bottom-16 right-3 z-20 flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-xl"
+              className="accent-glow-btn absolute bottom-[78px] right-3 z-40 flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-xl"
             >
               <Sparkles className="h-3 w-3" />
               Resume sync
@@ -847,7 +1039,7 @@ export const MiniplayerApp: React.FC = () => {
   return (
     <div
       onPointerDown={handleRootPointerDown}
-      className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[22px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
+      className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[8px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
       style={{
         background: `radial-gradient(circle at 20% 15%, color-mix(in srgb, ${accent} 38%, rgba(12,14,24,0.96)), rgba(9, 10, 18, 0.96) 60%, color-mix(in srgb, ${secondary} 26%, rgba(8,10,18,0.98)))`,
       }}
@@ -911,7 +1103,7 @@ export const MiniplayerApp: React.FC = () => {
 
       {/* Floating Top-Left Subtle Skin / Loop Status Chip */}
       <div className="pointer-events-none absolute top-2.5 left-3 z-30 flex items-center gap-1.5">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white/80 backdrop-blur-md">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/65 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white/80">
           <span
             className="h-1.5 w-1.5 rounded-full"
             style={{
@@ -923,10 +1115,10 @@ export const MiniplayerApp: React.FC = () => {
         </span>
         {loopy?.loop_enabled && (
           <span
-            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold backdrop-blur-md"
+            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
             style={{
               borderColor: `color-mix(in srgb, ${accent} 55%, rgba(255,255,255,0.2))`,
-              background: `color-mix(in srgb, ${accent} 25%, rgba(0,0,0,0.55))`,
+              background: `color-mix(in srgb, ${accent} 25%, rgba(0,0,0,0.7))`,
             }}
           >
             A–B
@@ -944,7 +1136,7 @@ export const MiniplayerApp: React.FC = () => {
           onClick={handleCycleSkin}
           title={`Skin: ${SKIN_LABELS[skin]} (click to switch)`}
           aria-label={`Switch skin, current ${SKIN_LABELS[skin]}`}
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/50 text-white/85 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/70 hover:text-white"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
         >
           <SkinIcon className="h-3.5 w-3.5" />
         </button>
@@ -954,10 +1146,10 @@ export const MiniplayerApp: React.FC = () => {
           onClick={() => setLyricsOpen((v) => !v)}
           title={lyricsOpen ? 'Collapse Lyrics Drawer' : 'Open Lyrics Drawer'}
           aria-label={lyricsOpen ? 'Collapse Lyrics Drawer' : 'Open Lyrics Drawer'}
-          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md shadow-lg transition-all hover:scale-105 ${
+          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border shadow-lg transition-all hover:scale-105 ${
             lyricsOpen
               ? 'border-white/40 text-white'
-              : 'border-white/15 bg-black/50 text-white/80 hover:border-white/30 hover:bg-black/70 hover:text-white'
+              : 'border-white/15 bg-black/65 text-white/80 hover:border-white/30 hover:bg-black/80 hover:text-white'
           }`}
           style={
             lyricsOpen
@@ -976,10 +1168,10 @@ export const MiniplayerApp: React.FC = () => {
           onClick={() => void handleTogglePin()}
           title={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
           aria-label={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
-          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md shadow-lg transition-all hover:scale-105 ${
+          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border shadow-lg transition-all hover:scale-105 ${
             alwaysOnTop
-              ? 'border-white/25 bg-black/55 text-[var(--aether-secondary)] hover:bg-black/75'
-              : 'border-white/15 bg-black/50 text-white/60 hover:border-white/30 hover:bg-black/70 hover:text-white'
+              ? 'border-white/25 bg-black/65 text-[var(--aether-secondary)] hover:bg-black/80'
+              : 'border-white/15 bg-black/65 text-white/60 hover:border-white/30 hover:bg-black/80 hover:text-white'
           }`}
         >
           {alwaysOnTop ? <Pin className="h-3.5 w-3.5" /> : <PinOff className="h-3.5 w-3.5" />}
@@ -990,7 +1182,7 @@ export const MiniplayerApp: React.FC = () => {
           onClick={handleExpandToMain}
           title="Restore Main Window"
           aria-label="Restore Main Window"
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/50 text-white/85 backdrop-blur-md shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/70 hover:text-white"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/85 shadow-lg transition-all hover:scale-105 hover:border-white/30 hover:bg-black/80 hover:text-white"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
@@ -1000,7 +1192,7 @@ export const MiniplayerApp: React.FC = () => {
           onClick={handleClose}
           title="Close Miniplayer"
           aria-label="Close Miniplayer"
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/80 backdrop-blur-md shadow-lg opacity-0 group-hover/mini:opacity-100 focus:opacity-100 transition-all duration-150 hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/80 shadow-lg opacity-0 group-hover/mini:opacity-100 focus:opacity-100 transition-all duration-150 hover:scale-105 hover:border-rose-400/50 hover:bg-rose-500/85 hover:text-white"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -1515,15 +1707,8 @@ export const MiniplayerApp: React.FC = () => {
               {lyrics.lines.map((line, idx) => {
                 const rtl = isRtlText(line.text);
                 const isCurrent = idx === activeIdx;
-                const isPast = activeIdx >= 0 && idx < activeIdx;
                 const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : idx;
-                const words = computeLineWords(
-                  line,
-                  lyrics.lines[idx + 1],
-                  effectiveMs,
-                  isCurrent,
-                  isPast
-                );
+                const words = isCurrent && activeLineWords.length > 0 ? activeLineWords : null;
 
                 return (
                   <button
@@ -1533,10 +1718,7 @@ export const MiniplayerApp: React.FC = () => {
                     }}
                     type="button"
                     dir={rtl ? 'rtl' : 'ltr'}
-                    onClick={() => {
-                      setFreeScrolling(false);
-                      sendCmd('seek', { position_ms: Math.max(0, line.start_ms - offsetMs) });
-                    }}
+                    onClick={() => handleLyricLineSeek(line.start_ms)}
                     className={`block w-full rounded-xl px-2 py-1 transition-all duration-200 cursor-pointer hover:bg-white/[0.06] ${
                       rtl ? 'text-right lyric-rtl' : 'text-left'
                     } ${
@@ -1555,28 +1737,27 @@ export const MiniplayerApp: React.FC = () => {
                             ? 'text-[16px]'
                             : 'text-[13px]'
                       }`}
+                      style={
+                        isCurrent
+                          ? ({ '--word-dir': rtl ? 'to left' : 'to right' } as React.CSSProperties)
+                          : undefined
+                      }
                     >
-                      {words.map((w, wIdx) => (
-                        <React.Fragment key={wIdx}>
-                          <span
-                            className={
-                              w.isActive
-                                ? 'lyric-word lyric-word-active'
-                                : w.isSung
-                                  ? 'lyric-word lyric-word-sung'
-                                  : 'lyric-word'
-                            }
-                            style={
-                              w.isActive
-                                ? getWordFillStyle(w.progress, rtl)
-                                : undefined
-                            }
-                          >
-                            {w.text}
-                          </span>
-                          {wIdx < words.length - 1 ? ' ' : ''}
-                        </React.Fragment>
-                      ))}
+                      {words
+                        ? words.map((w, wIdx) => (
+                            <React.Fragment key={wIdx}>
+                              <span
+                                ref={(el) => {
+                                  activeWordRefs.current[wIdx] = el;
+                                }}
+                                className="lyric-word"
+                              >
+                                {w.text}
+                              </span>
+                              {wIdx < words.length - 1 ? ' ' : ''}
+                            </React.Fragment>
+                          ))
+                        : line.text}
                     </div>
                     {isCurrent && line.romanization && (
                       <div className="mt-0.5 text-[10px] font-medium text-white/60">

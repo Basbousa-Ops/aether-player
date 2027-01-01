@@ -24,6 +24,19 @@ export function findActiveLineIndex(lines: LyricLine[], effectiveMs: number): nu
 }
 
 /**
+ * Resolve per-word timing entries for a lyric line, using exact `line.words[]`
+ * when available or synthesizing character-weighted words across the line duration.
+ */
+export function resolveLineWords(
+  line: LyricLine,
+  nextLine: LyricLine | undefined
+): LyricWord[] {
+  return line.words && line.words.length > 0
+    ? line.words
+    : synthesizeWeightedWords(line, nextLine);
+}
+
+/**
  * Compute per-word karaoke progress for a given lyric line.
  * Uses exact `line.words[]` timestamps when available, and otherwise synthesizes
  * natural character-weighted word sweep across `[line.start_ms, lineEndMs]`.
@@ -35,10 +48,7 @@ export function computeLineWords(
   isCurrentLine: boolean,
   isPastLine: boolean
 ): ComputedWord[] {
-  const words: LyricWord[] =
-    line.words && line.words.length > 0
-      ? line.words
-      : synthesizeWeightedWords(line, nextLine);
+  const words: LyricWord[] = resolveLineWords(line, nextLine);
 
   if (words.length === 0) {
     return [

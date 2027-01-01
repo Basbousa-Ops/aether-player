@@ -92,10 +92,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header
       data-tauri-drag-region
+      onDoubleClick={() => void handleToggleMaximize()}
       className="relative z-30 flex min-h-10 py-0.5 min-w-0 shrink-0 items-center justify-between gap-2 overflow-visible select-none"
     >
+      {/* Invisible full-width top-edge drag strip so dragging works from anywhere along the very top */}
+      <div
+        data-tauri-drag-region
+        onDoubleClick={() => void handleToggleMaximize()}
+        className="fixed top-0 left-0 right-0 z-50 h-2.5"
+      />
       {/* Left: Individual Overglow Floating Glass Pills */}
-      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-visible">
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2 overflow-visible">
         <button
           type="button"
           onClick={() => (onToggleSidebar ? onToggleSidebar() : setActiveView('library'))}
@@ -164,8 +171,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           </span>
         </button>
 
-        {/* Draggable Spacer */}
-        <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
+        {/* Invisible Draggable Spacer */}
+        <div
+          data-tauri-drag-region
+          className="h-9 min-w-8 flex-1"
+        />
       </div>
 
       {/* Right: RightPanel Toggle + Profile Pill + Floating Window Controls Capsule */}
