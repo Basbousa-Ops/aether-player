@@ -66,6 +66,7 @@ import type {
   ZoomPresetId,
 } from '../../types/aether';
 import { EqualizerPanel } from '../EqualizerPanel';
+import { FluidSelect } from '../ui/FluidSelect';
 import { FluidSlider } from '../ui/FluidSlider';
 import { SpringToggle } from '../ui/SpringToggle';
 
@@ -280,23 +281,21 @@ const GeneralLanguageAndStartupCard: React.FC = () => {
         description="Choose the preferred display language for Aether (Arabic switches to RTL)."
         borderTop={false}
       >
-        <select
+        <FluidSelect
           value={generalSettings.language}
-          onChange={(e) => {
-            const nextLang = e.target.value;
+          options={SUPPORTED_LANGUAGES.map((lang) => ({
+            value: lang.code,
+            label: lang.code === 'ar' ? 'العربية (Arabic)' : lang.nativeLabel,
+          }))}
+          onChange={(nextLang) => {
             updateGeneralSettings({ language: nextLang });
             applyDocumentLanguage(nextLang);
             showToast('Language preference saved', 'info');
           }}
-          aria-label="Language"
-          className="glass-input rounded-xl px-3 py-1.5 text-xs font-semibold text-white min-w-[160px]"
-        >
-          {SUPPORTED_LANGUAGES.map((lang) => (
-            <option key={lang.code} value={lang.code} className="bg-[#161422]">
-              {lang.code === 'ar' ? 'العربية (Arabic)' : lang.nativeLabel}
-            </option>
-          ))}
-        </select>
+          ariaLabel="Language"
+          align="right"
+          className="min-w-[160px]"
+        />
       </SettingRow>
 
       <div className="pt-3 border-t border-white/[0.07] space-y-3.5">
@@ -309,20 +308,21 @@ const GeneralLanguageAndStartupCard: React.FC = () => {
           description="Control whether Aether starts automatically when you sign in."
           borderTop={false}
         >
-          <select
+          <FluidSelect<StartupLaunchMode>
             value={generalSettings.startupLaunch}
-            onChange={(e) => {
-              const mode = e.target.value as StartupLaunchMode;
+            options={[
+              { value: 'off', label: 'Off' },
+              { value: 'on', label: 'On' },
+              { value: 'minimized', label: 'Minimized' },
+            ]}
+            onChange={(mode) => {
               updateGeneralSettings({ startupLaunch: mode });
               showToast(`Startup launch: ${mode}`, 'info');
             }}
-            aria-label="Launch on Windows startup"
-            className="glass-input rounded-xl px-3 py-1.5 text-xs font-semibold text-white min-w-[150px]"
-          >
-            <option value="off" className="bg-[#161422]">Off</option>
-            <option value="on" className="bg-[#161422]">On</option>
-            <option value="minimized" className="bg-[#161422]">Minimized</option>
-          </select>
+            ariaLabel="Launch on Windows startup"
+            align="right"
+            className="min-w-[150px]"
+          />
         </SettingRow>
 
         <SettingRow
@@ -508,21 +508,20 @@ const PlaybackControlsCard: React.FC = () => {
         title="Audio output"
         description="Route audio directly to headphones, speakers, or an external DAC."
       >
-        <select
+        <FluidSelect
           value={audioOutputDeviceId}
-          onChange={(e) => void setAudioOutputDevice(e.target.value)}
-          aria-label="Audio output device"
-          className="glass-input rounded-xl px-3 py-1.5 text-xs font-semibold text-white max-w-[230px]"
-        >
-          <option value="default" className="bg-[#161422]">
-            System Default
-          </option>
-          {outputDevices.map((d) => (
-            <option key={d.deviceId} value={d.deviceId} className="bg-[#161422]">
-              {d.label || `Output (${d.deviceId.slice(0, 8)})`}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: 'default', label: 'System Default' },
+            ...outputDevices.map((d) => ({
+              value: d.deviceId,
+              label: d.label || `Output (${d.deviceId.slice(0, 8)})`,
+            })),
+          ]}
+          onChange={(deviceId) => void setAudioOutputDevice(deviceId)}
+          ariaLabel="Audio output device"
+          align="right"
+          className="max-w-[230px]"
+        />
       </SettingRow>
 
       {/* Crossfade */}
@@ -956,21 +955,23 @@ const LyricsStyleAndTimingCard: React.FC = () => {
         title="Translation target language"
         description="Language used for live AI lyrics translation."
       >
-        <select
+        <FluidSelect
           value={lyricsSettings.translationLang || 'en'}
-          onChange={(e) => updateLyricsSettings({ translationLang: e.target.value })}
-          aria-label="Translation target language"
-          className="rounded-xl border border-white/15 bg-black/40 px-3 py-1.5 text-xs font-semibold text-white outline-none focus:border-white/35"
-        >
-          <option value="en">English (en)</option>
-          <option value="ar">Arabic (ar)</option>
-          <option value="es">Spanish (es)</option>
-          <option value="fr">French (fr)</option>
-          <option value="de">German (de)</option>
-          <option value="ja">Japanese (ja)</option>
-          <option value="ko">Korean (ko)</option>
-          <option value="tr">Turkish (tr)</option>
-        </select>
+          options={[
+            { value: 'en', label: 'English (en)' },
+            { value: 'ar', label: 'Arabic (ar)' },
+            { value: 'es', label: 'Spanish (es)' },
+            { value: 'fr', label: 'French (fr)' },
+            { value: 'de', label: 'German (de)' },
+            { value: 'ja', label: 'Japanese (ja)' },
+            { value: 'ko', label: 'Korean (ko)' },
+            { value: 'tr', label: 'Turkish (tr)' },
+          ]}
+          onChange={(translationLang) => updateLyricsSettings({ translationLang })}
+          ariaLabel="Translation target language"
+          align="right"
+          className="min-w-[150px]"
+        />
       </SettingRow>
 
       <SettingRow
@@ -2137,22 +2138,23 @@ const ConnectionsDiscordAndProxyCard: React.FC = () => {
         title="Proxy type"
         description="Network routing mode for stream resolution and artwork requests."
       >
-        <select
+        <FluidSelect<ProxyType>
           value={connectionsSettings.proxyType}
-          onChange={(e) => {
-            const proxyType = e.target.value as ProxyType;
+          options={[
+            { value: 'auto', label: 'Auto' },
+            { value: 'none', label: 'None' },
+            { value: 'http', label: 'HTTP' },
+            { value: 'socks5', label: 'SOCKS5' },
+          ]}
+          onChange={(proxyType) => {
             updateConnectionsSettings({ proxyType });
             void api.setProxyConfig(proxyType, proxyUrlDraft.trim());
             showToast(`Proxy type: ${proxyType.toUpperCase()}`, 'info');
           }}
-          aria-label="Proxy type"
-          className="glass-input rounded-xl px-3 py-1.5 text-xs font-semibold text-white min-w-[140px]"
-        >
-          <option value="auto" className="bg-[#161422]">Auto</option>
-          <option value="none" className="bg-[#161422]">None</option>
-          <option value="http" className="bg-[#161422]">HTTP</option>
-          <option value="socks5" className="bg-[#161422]">SOCKS5</option>
-        </select>
+          ariaLabel="Proxy type"
+          align="right"
+          className="min-w-[140px]"
+        />
       </SettingRow>
 
       <SettingRow

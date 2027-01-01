@@ -19,6 +19,7 @@ import {
   type AudioFxMode,
 } from '../lib/audioEngine';
 import { usePlayerStore } from '../store/playerStore';
+import { FluidSelect } from './ui/FluidSelect';
 
 const FX_OPTIONS: { id: AudioFxMode; label: string }[] = [
   { id: 'none', label: 'None' },
@@ -462,34 +463,26 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
       {/* Controls Toolbar: Preset Dropdown + Save + Delete + Undo + Reset + Response/Spectrum */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-3 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <select
+          <FluidSelect
             value={eqPreset}
-            onChange={(e) => handlePresetSelect(e.target.value)}
-            aria-label="Equalizer Preset"
-            className="glass-input rounded-xl px-2.5 py-1.5 text-xs font-semibold text-white max-w-[170px]"
-          >
-            {eqPreset === 'Custom' && (
-              <option value="Custom" className="bg-[#161422]">
-                Custom
-              </option>
-            )}
-            <optgroup label="Built-in Presets" className="bg-[#161422]">
-              {Object.keys(EQ_PRESETS).map((name) => (
-                <option key={name} value={name} className="bg-[#161422]">
-                  {name}
-                </option>
-              ))}
-            </optgroup>
-            {customEqPresets.length > 0 && (
-              <optgroup label="Custom Presets" className="bg-[#161422]">
-                {customEqPresets.map((p) => (
-                  <option key={p.name} value={p.name} className="bg-[#161422]">
-                    {p.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+            options={[
+              ...(eqPreset === 'Custom' ? [{ value: 'Custom', label: 'Custom' }] : []),
+              ...Object.keys(EQ_PRESETS).map((name) => ({
+                value: name,
+                label: name,
+                group: 'Built-in Presets',
+              })),
+              ...customEqPresets.map((p) => ({
+                value: p.name,
+                label: p.name,
+                group: 'Custom Presets',
+              })),
+            ]}
+            onChange={handlePresetSelect}
+            ariaLabel="Equalizer Preset"
+            size="sm"
+            className="max-w-[170px] font-semibold"
+          />
 
           <button
             type="button"
@@ -842,10 +835,10 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
                 Auto 8D
               </button>
             )}
-            <select
+            <FluidSelect<AudioFxMode>
               value={audioFx}
-              onChange={(e) => {
-                const mode = e.target.value as AudioFxMode;
+              options={FX_OPTIONS.map((fx) => ({ value: fx.id, label: fx.label }))}
+              onChange={(mode) => {
                 setAudioFx(mode);
                 const opt = FX_OPTIONS.find((o) => o.id === mode);
                 showToast(
@@ -855,15 +848,12 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
                   'info'
                 );
               }}
-              aria-label="Audio Effect"
-              className="glass-input rounded-xl px-2.5 py-1.5 text-xs font-semibold text-white"
-            >
-              {FX_OPTIONS.map((fx) => (
-                <option key={fx.id} value={fx.id} className="bg-[#161422]">
-                  {fx.label}
-                </option>
-              ))}
-            </select>
+              ariaLabel="Audio Effect"
+              size="sm"
+              placement="top"
+              align="right"
+              className="font-semibold"
+            />
           </div>
         </div>
       </div>

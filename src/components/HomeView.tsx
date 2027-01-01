@@ -1,6 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
-import { APPLE_EASE, SPRING_SNAPPY } from '../lib/motion';
+import { motion, useReducedMotion } from 'motion/react';
+import {
+  APPLE_EASE,
+  HOME_HERO_VARIANTS,
+  HOME_SECTION_VARIANTS,
+  HOME_STAGGER_CONTAINER,
+  HOME_STATS_VARIANTS,
+  SPRING_SNAPPY,
+} from '../lib/motion';
 import {
   Calendar,
   Clock,
@@ -209,6 +216,19 @@ export const HomeView: React.FC = () => {
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
 
+  const systemReducedMotion = useReducedMotion();
+  const prefReduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
+  const shouldReduceMotion = Boolean(systemReducedMotion || prefReduceMotion);
+
+  const reducedContainer = {
+    hidden: {},
+    visible: { transition: { staggerChildren: 0 } },
+  } as const;
+  const reducedItem = {
+    hidden: { opacity: 0 },
+    visible: { opacity: 1, transition: { duration: 0.12, ease: APPLE_EASE } },
+  } as const;
+
   const [activeChip, setActiveChip] = useState<'all' | 'music' | 'podcasts' | 'audiobooks'>('all');
   const [dailyBars, setDailyBars] = useState<DailyListeningBar[]>(() =>
     build7DayBars(readDailyListeningLedger())
@@ -320,13 +340,14 @@ export const HomeView: React.FC = () => {
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.22, ease: APPLE_EASE }}
+      variants={shouldReduceMotion ? reducedContainer : HOME_STAGGER_CONTAINER}
+      initial="hidden"
+      animate="visible"
       className="aether-scroll h-full overflow-y-auto px-2 pt-1 pb-6 space-y-5 min-w-0"
     >
       {/* 1. Overglow Cinematic Hero Banner (Theme-Adaptive + Subtle Specular Sheen) */}
-      <section
+      <motion.section
+        variants={shouldReduceMotion ? reducedItem : HOME_HERO_VARIANTS}
         onPointerMove={handleHeroPointerMove}
         onPointerLeave={handleHeroPointerLeave}
         className="hero-banner @container group relative overflow-hidden rounded-[var(--radius,26px)] border border-white/[0.11] px-7 py-6 min-h-[224px] flex flex-col justify-between transition-[border-color,box-shadow] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
@@ -459,10 +480,11 @@ export const HomeView: React.FC = () => {
             <span>Afterglow</span>
           </button>
         </div>
-      </section>
+      </motion.section>
 
       {/* 2. Full-Width Horizontal Stats Strip */}
-      <section
+      <motion.section
+        variants={shouldReduceMotion ? reducedItem : HOME_STATS_VARIANTS}
         onClick={() => setActiveView('stats')}
         className="glass-panel cursor-pointer rounded-[var(--radius,26px)] px-6 py-4 flex items-center justify-between gap-4 hover:border-white/15 transition-colors min-w-0"
       >
@@ -497,10 +519,13 @@ export const HomeView: React.FC = () => {
             />
           ))}
         </div>
-      </section>
+      </motion.section>
 
       {/* 3. Filter Pills (Crisp white active pill like Overglow) */}
-      <div className="flex items-center gap-2 pt-1 py-0.5">
+      <motion.div
+        variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
+        className="flex items-center gap-2 pt-1 py-0.5"
+      >
         {(
           [
             ['all', 'All'],
@@ -551,11 +576,14 @@ export const HomeView: React.FC = () => {
         >
           <RefreshCw className={`h-3.5 w-3.5 ${homeLoading ? 'animate-spin' : ''}`} />
         </button>
-      </div>
+      </motion.div>
 
       {/* 4. Quick Picks 3-Column Jump-Back-In Grid */}
       {quickPicks.length > 0 && (
-        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 py-0.5">
+        <motion.div
+          variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
+          className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 py-0.5"
+        >
           {quickPicks.map((pl) => {
             const art = getThumbnailUrl(pl.artwork_url, proxyPort, 'thumb');
             return (
@@ -585,15 +613,13 @@ export const HomeView: React.FC = () => {
               </button>
             );
           })}
-        </div>
+        </motion.div>
       )}
 
       {/* Spotify Sign-In Invite when disconnected */}
       {!spotifyStatus?.connected && (
         <motion.section
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.22, ease: APPLE_EASE }}
+          variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
           className="glass-panel rounded-3xl p-8 text-center space-y-4 border-emerald-400/25"
         >
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/15">
@@ -620,7 +646,8 @@ export const HomeView: React.FC = () => {
 
       {/* Recently Played Strip */}
       {recentTracks.length > 0 && (
-        <section
+        <motion.section
+          variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
           className="space-y-3 -mx-2 px-2 pb-2"
           style={{ contentVisibility: 'auto', containIntrinsicSize: '0 220px' }}
         >
@@ -684,7 +711,7 @@ export const HomeView: React.FC = () => {
               );
             })}
           </div>
-        </section>
+        </motion.section>
       )}
 
       {/* Personalized Shelves (Both `section.cards` for Spotify Mixes/Albums/Radios AND `section.items`) */}
@@ -712,8 +739,9 @@ export const HomeView: React.FC = () => {
           if (!hasCards && !hasItems) return null;
 
           return (
-            <section
+            <motion.section
               key={`${section.source}-${section.title}-${sIdx}`}
+              variants={shouldReduceMotion ? reducedItem : HOME_SECTION_VARIANTS}
               className="space-y-3.5 -mx-2 px-2 pb-2"
               style={{ contentVisibility: 'auto', containIntrinsicSize: '0 260px' }}
             >
@@ -884,7 +912,7 @@ export const HomeView: React.FC = () => {
                   })}
                 </div>
               )}
-            </section>
+            </motion.section>
           );
         })
       ) : spotifyStatus?.connected ? (

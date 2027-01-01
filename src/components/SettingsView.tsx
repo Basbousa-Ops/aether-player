@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Search, X } from 'lucide-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { APPLE_EASE, SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore } from '../store/playerStore';
 import {
@@ -12,6 +12,9 @@ export const SettingsView: React.FC = () => {
   const settingsTab = usePlayerStore((s) => s.settingsTab);
   const setSettingsTab = usePlayerStore((s) => s.setSettingsTab);
   const rightOpen = usePlayerStore((s) => s.rightOpen);
+  const prefReduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
+  const systemReduceMotion = useReducedMotion();
+  const reduceMotion = Boolean(systemReduceMotion || prefReduceMotion);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [paneWidth, setPaneWidth] = useState<number>(960);
@@ -120,7 +123,7 @@ export const SettingsView: React.FC = () => {
                 {active && (
                   <motion.span
                     layoutId="settings-tab-pill"
-                    transition={SPRING_SNAPPY}
+                    transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
                     className="pointer-events-none absolute inset-0 rounded-xl bg-white/[0.16] ring-1 ring-white/25 shadow-sm"
                   />
                 )}
@@ -164,7 +167,7 @@ export const SettingsView: React.FC = () => {
                   {active && (
                     <motion.span
                       layoutId="settings-tab-pill"
-                      transition={SPRING_SNAPPY}
+                      transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
                       className="pointer-events-none absolute inset-0 rounded-xl bg-white/[0.14] shadow-sm"
                     />
                   )}
@@ -231,13 +234,19 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Rendered Panels or Live Cross-Tab Search Results */}
-        <motion.div
-          key={isSearching ? 'search' : settingsTab}
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.2, ease: APPLE_EASE }}
-          className="space-y-4"
-        >
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={isSearching ? 'search' : settingsTab}
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
+            animate={reduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={
+              reduceMotion
+                ? { duration: 0.1, ease: APPLE_EASE }
+                : { duration: 0.16, ease: APPLE_EASE }
+            }
+            className="space-y-4"
+          >
           {matchingSections.length === 0 ? (
             <div className="glass-panel rounded-3xl py-14 px-6 text-center space-y-2.5">
               <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-white/[0.06] border border-white/10 text-white/50">
@@ -285,7 +294,8 @@ export const SettingsView: React.FC = () => {
               })}
             </div>
           )}
-        </motion.div>
+          </motion.div>
+        </AnimatePresence>
       </div>
     </div>
   );

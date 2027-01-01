@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { APPLE_EASE } from '../lib/motion';
 import { FluidPopover } from './ui/FluidPopover';
+import { FluidSelect } from './ui/FluidSelect';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -416,24 +417,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="glass-pill flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-white/75">
-                <ArrowUpDown className="h-3.5 w-3.5 text-[var(--aether-secondary)]" />
-                <span className="text-white/45">Sort:</span>
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-                  className="bg-transparent text-xs font-semibold text-white outline-none cursor-pointer [&>option]:bg-[#121420] [&>option]:text-white"
-                >
-                  <option value="default">Custom / Default</option>
-                  <option value="added-desc">Date Added (Newest)</option>
-                  <option value="added-asc">Date Added (Oldest)</option>
-                  <option value="title-asc">Title (A–Z)</option>
-                  <option value="artist-asc">Artist (A–Z)</option>
-                  <option value="released-desc">Release Date (Newest)</option>
-                  <option value="released-asc">Release Date (Oldest)</option>
-                  <option value="duration-desc">Duration (Longest)</option>
-                </select>
-              </div>
+              <FluidSelect<typeof sortBy>
+                value={sortBy}
+                options={[
+                  { value: 'default', label: 'Custom / Default' },
+                  { value: 'added-desc', label: 'Date Added (Newest)' },
+                  { value: 'added-asc', label: 'Date Added (Oldest)' },
+                  { value: 'title-asc', label: 'Title (A–Z)' },
+                  { value: 'artist-asc', label: 'Artist (A–Z)' },
+                  { value: 'released-desc', label: 'Release Date (Newest)' },
+                  { value: 'released-asc', label: 'Release Date (Oldest)' },
+                  { value: 'duration-desc', label: 'Duration (Longest)' },
+                ]}
+                onChange={(val) => setSortBy(val)}
+                ariaLabel="Sort tracks"
+                align="right"
+                size="sm"
+                prefixIcon={<ArrowUpDown className="h-3.5 w-3.5 text-[var(--aether-secondary)]" />}
+                className="rounded-full px-3 py-1.5 font-semibold"
+              />
             </div>
           </div>
         )}

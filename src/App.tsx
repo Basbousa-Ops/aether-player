@@ -246,18 +246,22 @@ const MainDesktopApp: React.FC = () => {
 
       {/* Main Split Workspace: Full-height Resizable Sidebar + Right Column (TitleBar + [Main, RightPanel] + PlayerBar) */}
       <div className="relative z-10 flex flex-1 min-h-0 min-w-0 gap-[var(--gap,12px)] overflow-hidden p-[var(--gap,12px)]">
-        <AnimatePresence initial={false} mode="popLayout">
+        <AnimatePresence initial={false}>
           {sidebarOpen && (
             <motion.div
               key="sidebar-shell"
-              initial={{ x: -effectiveSidebarWidth, opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: -effectiveSidebarWidth, opacity: 0 }}
-              transition={SPRING_PANEL}
-              className="relative flex min-h-0 shrink-0"
+              initial={{ width: 0, opacity: 0 }}
+              animate={{ width: effectiveSidebarWidth, opacity: 1 }}
+              exit={{ width: 0, opacity: 0 }}
+              transition={isResizingSidebar ? { duration: 0 } : SPRING_PANEL}
+              className="relative flex min-h-0 shrink-0 overflow-hidden"
             >
-              <div className="flex min-h-0 overflow-hidden rounded-[var(--radius,26px)]">
-                <Sidebar width={effectiveSidebarWidth} compact={effectiveSidebarWidth <= 80} />
+              <div className="flex h-full min-h-0 w-full overflow-hidden rounded-[var(--radius,26px)]">
+                <Sidebar
+                  width={effectiveSidebarWidth}
+                  compact={effectiveSidebarWidth <= 80}
+                  isResizing={isResizingSidebar}
+                />
               </div>
               {/* Draggable Resize Handle */}
               <div
@@ -274,7 +278,7 @@ const MainDesktopApp: React.FC = () => {
                   setSidebarWidth(next);
                 }}
                 title="Drag to resize sidebar (double-click for compact rail)"
-                className={`group absolute -right-2.5 inset-y-0 z-20 flex w-2.5 cursor-col-resize items-center justify-center ${
+                className={`group absolute right-0 inset-y-0 z-20 flex w-2.5 cursor-col-resize items-center justify-center ${
                   isResizingSidebar ? 'opacity-100' : 'opacity-0 hover:opacity-100'
                 } transition-opacity`}
               >
@@ -293,15 +297,25 @@ const MainDesktopApp: React.FC = () => {
             onToggleRightPanel={() => setRightOpen(!rightOpen)}
           />
           <div className="flex flex-1 min-h-0 min-w-0 gap-[var(--gap,12px)] overflow-hidden">
-            <motion.main
-              key={activeView}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2, ease: APPLE_EASE }}
-              className="flex-1 min-w-0 overflow-hidden"
-            >
-              {renderView()}
-            </motion.main>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.main
+                key={activeView}
+                initial={{ opacity: 0, y: 16 }}
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  transition: { duration: 0.24, ease: APPLE_EASE },
+                }}
+                exit={{
+                  opacity: 0,
+                  y: -12,
+                  transition: { duration: 0.18, ease: APPLE_EASE },
+                }}
+                className="flex-1 min-w-0 overflow-hidden"
+              >
+                {renderView()}
+              </motion.main>
+            </AnimatePresence>
             <AnimatePresence initial={false} mode="popLayout">
               {rightOpen && (
                 <motion.div

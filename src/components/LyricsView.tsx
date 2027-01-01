@@ -40,6 +40,7 @@ import {
 } from '../lib/lyricsHelper';
 import { api } from '../lib/tauri';
 import { usePlayerStore } from '../store/playerStore';
+import { FluidSelect } from './ui/FluidSelect';
 import type { LyricsCandidate } from '../types/aether';
 
 const TRANSLATION_LANGS = [
@@ -513,18 +514,16 @@ export const LyricsView: React.FC = () => {
                 )}
                 Romanize
               </button>
-              <select
+              <FluidSelect
                 value={translationLang}
-                onChange={(e) => updateLyricsSettings({ translationLang: e.target.value })}
-                aria-label="Target language"
-                className="rounded-xl border border-white/12 bg-black/40 px-1.5 py-1.5 text-[11px] font-bold text-white/90 outline-none cursor-pointer"
-              >
-                {TRANSLATION_LANGS.map((l) => (
-                  <option key={l.code} value={l.code} className="bg-[#101322] text-white">
-                    {l.label}
-                  </option>
-                ))}
-              </select>
+                options={TRANSLATION_LANGS.map((l) => ({ value: l.code, label: l.label }))}
+                onChange={(val) => updateLyricsSettings({ translationLang: val })}
+                ariaLabel="Target language"
+                size="sm"
+                align="right"
+                className="font-bold text-[11px]"
+                menuClassName="min-w-[84px]"
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-1.5">

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronDown,
   ChevronRight,
@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { getThumbnailUrl } from '../lib/format';
 import { t } from '../lib/i18n';
-import { SPRING_SNAPPY } from '../lib/motion';
+import { APPLE_EASE, SPRING_PANEL, SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore, type ActiveView } from '../store/playerStore';
 import type { LibrarySourceFilter } from '../types/aether';
 import { FluidPopover } from './ui/FluidPopover';
@@ -43,11 +43,13 @@ const PLAYLIST_SOURCE_LABEL: Record<string, string> = {
 interface SidebarProps {
   width?: number;
   compact?: boolean;
+  isResizing?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   width,
   compact,
+  isResizing = false,
 }) => {
   const activeView = usePlayerStore((s) => s.activeView);
   const selectedPlaylistId = usePlayerStore((s) => s.selectedPlaylistId);
@@ -201,13 +203,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [filteredPlaylists, assignedPlaylistIds]
   );
 
-  // Compact Covers-Only Rail Mode (Overglow style when dragged narrow or Appearance toggle enabled)
-  if (isCompact) {
-    return (
-      <aside
-        style={{ width: `${displayWidth}px` }}
-        className="glass-panel flex shrink-0 flex-col items-center rounded-[var(--radius,26px)] py-3 overflow-hidden select-none"
-      >
+  return (
+    <motion.aside
+      initial={false}
+      animate={{ width: displayWidth }}
+      transition={isResizing ? { duration: 0 } : SPRING_PANEL}
+      className="glass-panel relative flex h-full shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none"
+    >
+      <AnimatePresence mode="popLayout" initial={false}>
+        {isCompact ? (
+          <motion.div
+            key="sidebar-compact"
+            initial={{ opacity: 0, x: -6 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -6 }}
+            transition={{ duration: 0.18, ease: APPLE_EASE }}
+            className="flex h-full w-full flex-col items-center py-3"
+          >
         <button
           type="button"
           onClick={() => setActiveView('home')}
@@ -317,15 +329,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </button>
         </div>
-      </aside>
-    );
-  }
-
-  return (
-    <aside
-      style={{ width: `${displayWidth}px` }}
-      className="glass-panel flex shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none"
-    >
+          </motion.div>
+        ) : (
+          <motion.div
+            key="sidebar-expanded"
+            initial={{ opacity: 0, x: -6 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -6 }}
+            transition={{ duration: 0.18, ease: APPLE_EASE }}
+            className="flex h-full w-full min-w-[200px] flex-col"
+          >
       {/* Brand Title */}
       <div className="px-4 pt-3.5 pb-2">
         <button
@@ -861,6 +874,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="relative z-10">Settings</span>
         </button>
       </div>
-    </aside>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.aside>
   );
 };

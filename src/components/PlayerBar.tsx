@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { APPLE_EASE } from '../lib/motion';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -162,12 +164,21 @@ export const PlayerBar: React.FC = () => {
   const moreWrapRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const submenuContentRef = useRef<HTMLDivElement | null>(null);
+  const systemReduceMotion = useReducedMotion();
+  const prefReduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
+  const reduceMotion = Boolean(systemReduceMotion || prefReduceMotion);
+
   const submenuCloseTimerRef = useRef<number | null>(null);
+  const submenuOpenTimerRef = useRef<number | null>(null);
 
   const clearSubmenuCloseTimer = useCallback(() => {
     if (submenuCloseTimerRef.current !== null) {
       window.clearTimeout(submenuCloseTimerRef.current);
       submenuCloseTimerRef.current = null;
+    }
+    if (submenuOpenTimerRef.current !== null) {
+      window.clearTimeout(submenuOpenTimerRef.current);
+      submenuOpenTimerRef.current = null;
     }
   }, []);
 
@@ -181,16 +192,26 @@ export const PlayerBar: React.FC = () => {
   }, [clearSubmenuCloseTimer]);
 
   const openSubmenuAtRow = useCallback(
-    (id: MoreSubmenuId, rowEl: HTMLElement | null) => {
+    (id: MoreSubmenuId, rowEl: HTMLElement | null, immediate = false) => {
       clearSubmenuCloseTimer();
-      if (rowEl && moreMenuRef.current) {
-        const menuRect = moreMenuRef.current.getBoundingClientRect();
-        const rowRect = rowEl.getBoundingClientRect();
-        setSubmenuAnchorY(rowRect.top - menuRect.top);
-      }
-      setActiveSubmenu(id);
-      if (id === 'audio') {
-        void loadAudioOutputs();
+      const anchorY =
+        rowEl && moreMenuRef.current
+          ? rowEl.getBoundingClientRect().top - moreMenuRef.current.getBoundingClientRect().top
+          : null;
+      const commit = () => {
+        if (anchorY !== null) setSubmenuAnchorY(anchorY);
+        setActiveSubmenu(id);
+        if (id === 'audio') {
+          void loadAudioOutputs();
+        }
+      };
+      if (immediate) {
+        commit();
+      } else {
+        submenuOpenTimerRef.current = window.setTimeout(() => {
+          submenuOpenTimerRef.current = null;
+          commit();
+        }, 100);
       }
     },
     [clearSubmenuCloseTimer]
@@ -874,20 +895,25 @@ export const PlayerBar: React.FC = () => {
               <FluidPopover
                 open={moreOpen}
                 origin="bottom right"
-                offset={{ y: 6 }}
+                offset={{ y: 8 }}
                 onMouseLeave={scheduleSubmenuClose}
                 className="absolute bottom-11 right-0 z-50 w-[min(248px,calc(100vw-24px))]"
               >
                   {/* Primary frosted-glass context menu */}
                   <div
                     ref={moreMenuRef}
+                    style={{
+                      backdropFilter: 'blur(20px) saturate(180%)',
+                      WebkitBackdropFilter: 'blur(20px) saturate(180%)',
+                      border: '1px solid rgba(255,255,255,0.08)',
+                    }}
                     className="glass-menu max-h-[min(460px,calc(100vh-120px))] overflow-y-auto aether-scroll rounded-[18px] p-1.5 text-xs text-white"
                   >
                     {/* Song options > */}
                     <button
                       type="button"
                       onMouseEnter={(e) => openSubmenuAtRow('song', e.currentTarget)}
-                      onClick={(e) => openSubmenuAtRow('song', e.currentTarget)}
+                      onClick={(e) => openSubmenuAtRow('song', e.currentTarget, true)}
                       className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition-colors ${
                         activeSubmenu === 'song'
                           ? 'bg-white/[0.14] text-white'
@@ -909,7 +935,7 @@ export const PlayerBar: React.FC = () => {
                         if (currentTrack) openSubmenuAtRow('playlist', e.currentTarget);
                       }}
                       onClick={(e) => {
-                        if (currentTrack) openSubmenuAtRow('playlist', e.currentTarget);
+                        if (currentTrack) openSubmenuAtRow('playlist', e.currentTarget, true);
                       }}
                       className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition-colors disabled:opacity-35 ${
                         activeSubmenu === 'playlist'
@@ -928,7 +954,7 @@ export const PlayerBar: React.FC = () => {
                     <button
                       type="button"
                       onMouseEnter={(e) => openSubmenuAtRow('sleep', e.currentTarget)}
-                      onClick={(e) => openSubmenuAtRow('sleep', e.currentTarget)}
+                      onClick={(e) => openSubmenuAtRow('sleep', e.currentTarget, true)}
                       className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition-colors ${
                         activeSubmenu === 'sleep'
                           ? 'bg-white/[0.14] text-white'
@@ -957,7 +983,7 @@ export const PlayerBar: React.FC = () => {
                     <button
                       type="button"
                       onMouseEnter={(e) => openSubmenuAtRow('audio', e.currentTarget)}
-                      onClick={(e) => openSubmenuAtRow('audio', e.currentTarget)}
+                      onClick={(e) => openSubmenuAtRow('audio', e.currentTarget, true)}
                       className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition-colors ${
                         activeSubmenu === 'audio'
                           ? 'bg-white/[0.14] text-white'
@@ -1098,21 +1124,29 @@ export const PlayerBar: React.FC = () => {
                   {/* Nested frosted-glass submenu container (emerges left via FluidPopover) */}
                   <FluidPopover
                     open={Boolean(activeSubmenu)}
+                    variant="submenu"
                     origin="right center"
-                    offset={{ x: 6, y: 0 }}
                     onMouseEnter={clearSubmenuCloseTimer}
                     onMouseLeave={scheduleSubmenuClose}
                     style={{
                       top: submenuBox ? `${submenuBox.top}px` : `${Math.max(0, submenuAnchorY - 6)}px`,
+                      backdropFilter: 'blur(20px) saturate(180%)',
+                      WebkitBackdropFilter: 'blur(20px) saturate(180%)',
+                      border: '1px solid rgba(255,255,255,0.08)',
                     }}
                     className="glass-menu absolute right-[calc(100%+10px)] z-50 w-[232px] max-h-[min(440px,calc(100vh-24px))] overflow-hidden rounded-[18px] p-1.5 text-xs text-white"
                   >
                       <div className="max-h-[min(426px,calc(100vh-38px))] overflow-y-auto aether-scroll">
-                        <div
-                          ref={submenuContentRef}
-                          key={activeSubmenu ?? 'none'}
-                          className="space-y-0.5"
-                        >
+                        <AnimatePresence mode="wait" initial={false}>
+                          <motion.div
+                            ref={submenuContentRef}
+                            key={activeSubmenu ?? 'none'}
+                            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 4 }}
+                            animate={reduceMotion ? { opacity: 1 } : { opacity: 1, x: 0 }}
+                            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -4 }}
+                            transition={{ duration: 0.12, ease: APPLE_EASE }}
+                            className="space-y-0.5"
+                          >
                           {activeSubmenu === 'song' && (
                             <>
                               <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white/45">
@@ -1362,7 +1396,8 @@ export const PlayerBar: React.FC = () => {
                               })}
                             </>
                           )}
-                        </div>
+                          </motion.div>
+                        </AnimatePresence>
                       </div>
                   </FluidPopover>
               </FluidPopover>

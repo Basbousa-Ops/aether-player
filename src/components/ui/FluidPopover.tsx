@@ -1,9 +1,15 @@
 import React from 'react';
-import { AnimatePresence, motion } from 'motion/react';
-import { POPOVER_TRANSITION, POPOVER_VARIANTS } from '../../lib/motion';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import {
+  POPOVER_VARIANTS,
+  REDUCED_MOTION_POPOVER_VARIANTS,
+  SUBMENU_VARIANTS,
+} from '../../lib/motion';
+import { usePlayerStore } from '../../store/playerStore';
 
 export interface FluidPopoverProps {
   open: boolean;
+  variant?: 'default' | 'submenu';
   origin?: string;
   offset?: { x?: number; y?: number };
   className?: string;
@@ -18,7 +24,8 @@ export interface FluidPopoverProps {
 
 export const FluidPopover: React.FC<FluidPopoverProps> = ({
   open,
-  origin = 'bottom right',
+  variant = 'default',
+  origin,
   offset,
   className = '',
   style,
@@ -29,7 +36,18 @@ export const FluidPopover: React.FC<FluidPopoverProps> = ({
   role,
   ariaLabel,
 }) => {
-  const variants = POPOVER_VARIANTS(origin, offset);
+  const systemReduceMotion = useReducedMotion();
+  const prefReduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
+  const reduceMotion = Boolean(systemReduceMotion || prefReduceMotion);
+
+  const resolvedOrigin =
+    origin ?? (variant === 'submenu' ? 'right center' : 'bottom right');
+
+  const variants = reduceMotion
+    ? REDUCED_MOTION_POPOVER_VARIANTS
+    : variant === 'submenu'
+      ? SUBMENU_VARIANTS(resolvedOrigin, offset)
+      : POPOVER_VARIANTS(resolvedOrigin, offset);
 
   return (
     <AnimatePresence>
@@ -38,11 +56,10 @@ export const FluidPopover: React.FC<FluidPopoverProps> = ({
           role={role}
           aria-label={ariaLabel}
           className={className}
-          style={{ transformOrigin: origin, ...style }}
+          style={{ transformOrigin: resolvedOrigin, ...style }}
           initial={variants.initial}
           animate={variants.animate}
           exit={variants.exit}
-          transition={POPOVER_TRANSITION}
           onMouseEnter={onMouseEnter}
           onMouseLeave={onMouseLeave}
           onClick={onClick}
