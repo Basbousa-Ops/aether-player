@@ -32,6 +32,7 @@ import {
   ELEMENT_COLOR_DEFS,
   getThemeDots,
   GLASS_PRESETS,
+  HERO_SCENES,
   OVERGLOW_AI_THEME_GUIDE,
   OVERGLOW_SCENES,
   OVERGLOW_THEMES,
@@ -586,7 +587,7 @@ export const ThemesView: React.FC = () => {
   };
 
   return (
-    <div className="aether-scroll h-full min-w-0 overflow-y-auto px-2 pb-10 space-y-6">
+    <div className="aether-scroll h-full min-w-0 overflow-y-auto px-2 pt-2 pb-10 space-y-6">
       {/* Header + All | Installed Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -730,7 +731,7 @@ export const ThemesView: React.FC = () => {
           </button>
         </div>
 
-        <div className="aether-scroll flex gap-3 overflow-x-auto pb-2 snap-x">
+        <div className="aether-scroll flex gap-3 overflow-x-auto pt-2 -mt-2 pb-2 px-1 -mx-1 snap-x">
           {filteredWindowStyles.map((styleItem) => {
             const isActive = prefs.windowStyle === styleItem.id;
             const isInstalled = prefs.installedThemeIds.includes(styleItem.id);
@@ -966,6 +967,31 @@ export const ThemesView: React.FC = () => {
                   type="button"
                   title={s.sub}
                   onClick={() => updateGlassPrefs({ sceneId: s.id })}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition-colors ${
+                    active
+                      ? 'overglow-btn-active'
+                      : 'border-white/10 bg-white/[0.04] text-white/65 hover:text-white'
+                  }`}
+                >
+                  {s.name}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/[0.07]">
+            <span className="text-[11px] font-semibold text-white/55 mr-1 inline-flex items-center gap-1">
+              <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+              Hero background:
+            </span>
+            {HERO_SCENES.map((s) => {
+              const active = (prefs.heroSceneId ?? 'waves') === s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  title={s.sub}
+                  onClick={() => updateGlassPrefs({ heroSceneId: s.id })}
                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition-colors ${
                     active
                       ? 'overglow-btn-active'

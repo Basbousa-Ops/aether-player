@@ -245,24 +245,31 @@ const MainDesktopApp: React.FC = () => {
       <AmbientBackground />
 
       {/* Main Split Workspace: Full-height Resizable Sidebar + Right Column (TitleBar + [Main, RightPanel] + PlayerBar) */}
-      <div className="relative z-10 flex flex-1 min-h-0 min-w-0 gap-[var(--gap,12px)] overflow-hidden p-[var(--gap,12px)]">
+      <div className="relative z-10 flex flex-1 min-h-0 min-w-0 overflow-hidden p-[var(--gap,12px)]">
         <AnimatePresence initial={false}>
           {sidebarOpen && (
             <motion.div
               key="sidebar-shell"
-              initial={{ width: 0, opacity: 0 }}
-              animate={{ width: effectiveSidebarWidth, opacity: 1 }}
-              exit={{ width: 0, opacity: 0 }}
+              initial={{ width: 0, marginRight: 0, opacity: 0 }}
+              animate={{ width: effectiveSidebarWidth, marginRight: 12, opacity: 1 }}
+              exit={{ width: 0, marginRight: 0, opacity: 0 }}
               transition={isResizingSidebar ? { duration: 0 } : SIDEBAR_TRANSITION}
               className="relative flex min-h-0 shrink-0 overflow-hidden"
             >
-              <div className="flex h-full min-h-0 w-full overflow-hidden rounded-[var(--radius,26px)]">
+              <motion.div
+                initial={{ x: -20, opacity: 0 }}
+                animate={{ x: 0, opacity: 1 }}
+                exit={{ x: -20, opacity: 0 }}
+                transition={isResizingSidebar ? { duration: 0 } : SIDEBAR_TRANSITION}
+                style={{ width: effectiveSidebarWidth }}
+                className="flex h-full min-h-0 shrink-0 overflow-hidden rounded-[var(--radius,26px)]"
+              >
                 <Sidebar
                   width={effectiveSidebarWidth}
                   compact={effectiveSidebarWidth <= 80}
                   isResizing={isResizingSidebar}
                 />
-              </div>
+              </motion.div>
               {/* Draggable Resize Handle */}
               <div
                 role="separator"
@@ -296,7 +303,7 @@ const MainDesktopApp: React.FC = () => {
             rightOpen={rightOpen}
             onToggleRightPanel={() => setRightOpen(!rightOpen)}
           />
-          <div className="flex flex-1 min-h-0 min-w-0 gap-[var(--gap,12px)] overflow-hidden">
+          <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
             <AnimatePresence mode="wait" initial={false}>
               <motion.main
                 key={activeView}
@@ -320,9 +327,9 @@ const MainDesktopApp: React.FC = () => {
               {rightOpen && (
                 <motion.div
                   key="right-panel-shell"
-                  initial={{ width: 0, opacity: 0, x: 24 }}
-                  animate={{ width: 'auto', opacity: 1, x: 0 }}
-                  exit={{ width: 0, opacity: 0, x: 24 }}
+                  initial={{ width: 0, marginLeft: 0, opacity: 0, x: 24 }}
+                  animate={{ width: 'auto', marginLeft: 12, opacity: 1, x: 0 }}
+                  exit={{ width: 0, marginLeft: 0, opacity: 0, x: 24 }}
                   transition={RIGHT_PANEL_TRANSITION}
                   className="flex h-full min-h-0 shrink-0 overflow-hidden"
                 >

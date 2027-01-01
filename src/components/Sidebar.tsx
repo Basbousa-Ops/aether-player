@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { getThumbnailUrl } from '../lib/format';
 import { t } from '../lib/i18n';
-import { OVERGLOW_EASE, SIDEBAR_TRANSITION, SPRING_SNAPPY } from '../lib/motion';
+import { APPLE_EASE, OVERGLOW_EASE, SIDEBAR_TRANSITION, SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore, type ActiveView } from '../store/playerStore';
 import type { LibrarySourceFilter } from '../types/aether';
 import { FluidPopover } from './ui/FluidPopover';
@@ -497,55 +497,88 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {filterOpen && (
-        <div className="mt-2 px-3">
-          <input
-            type="text"
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-            placeholder={`Filter ${libTab}...`}
-            className="glass-input w-full rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
-          />
-        </div>
-      )}
-
-      {createOpen && (
-        <form onSubmit={(e) => void handleCreatePlaylist(e)} className="mt-2 px-3 flex gap-1.5">
-          <input
-            type="text"
-            value={newPlName}
-            onChange={(e) => setNewPlName(e.target.value)}
-            placeholder="New playlist name..."
-            className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
-            autoFocus
-          />
-          <button
-            type="submit"
-            className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+      <AnimatePresence initial={false}>
+        {filterOpen && (
+          <motion.div
+            key="sidebar-filter"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: APPLE_EASE }}
+            className="overflow-hidden"
           >
-            Add
-          </button>
-        </form>
-      )}
+            <div className="mt-2 px-3">
+              <input
+                type="text"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder={`Filter ${libTab}...`}
+                className="glass-input w-full rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {folderCreateOpen && (
-        <form onSubmit={handleCreateFolder} className="mt-2 px-3 flex gap-1.5">
-          <input
-            type="text"
-            value={newFolderName}
-            onChange={(e) => setNewFolderName(e.target.value)}
-            placeholder="New folder name..."
-            className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
-            autoFocus
-          />
-          <button
-            type="submit"
-            className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+      <AnimatePresence initial={false}>
+        {createOpen && (
+          <motion.div
+            key="sidebar-create-playlist"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: APPLE_EASE }}
+            className="overflow-hidden"
           >
-            Add
-          </button>
-        </form>
-      )}
+            <form onSubmit={(e) => void handleCreatePlaylist(e)} className="mt-2 px-3 flex gap-1.5">
+              <input
+                type="text"
+                value={newPlName}
+                onChange={(e) => setNewPlName(e.target.value)}
+                placeholder="New playlist name..."
+                className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+                autoFocus
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+              >
+                Add
+              </button>
+            </form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence initial={false}>
+        {folderCreateOpen && (
+          <motion.div
+            key="sidebar-create-folder"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: APPLE_EASE }}
+            className="overflow-hidden"
+          >
+            <form onSubmit={handleCreateFolder} className="mt-2 px-3 flex gap-1.5">
+              <input
+                type="text"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="New folder name..."
+                className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+                autoFocus
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+              >
+                Add
+              </button>
+            </form>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Scrollable Library List (Playlists / Albums / Artists) */}
       <div className="aether-scroll mt-2 flex-1 overflow-y-auto px-2 pb-2 space-y-0.5">
@@ -590,8 +623,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                   </div>
 
+                  <AnimatePresence initial={false}>
                   {!folder.collapsed && (
-                    <div className="pl-4 space-y-0.5">
+                    <motion.div
+                      key={`folder-body-${folder.id}`}
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={{ duration: 0.22, ease: APPLE_EASE }}
+                      className="overflow-hidden pl-4 space-y-0.5"
+                    >
                       {folderPlaylists.length === 0 ? (
                         <div className="px-2.5 py-1 text-[11px] text-white/35 italic">
                           Empty folder
@@ -664,7 +705,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 open={menuOpen}
                                 origin="top right"
                                 offset={{ x: 0, y: 4 }}
-                                className="mt-1 mb-1 rounded-xl border border-white/10 bg-[#14121f]/95 p-1.5 shadow-xl space-y-0.5"
+                                className="glass-menu mt-1 mb-1 rounded-xl p-1.5 shadow-xl space-y-0.5"
                               >
                                 <button
                                   type="button"
@@ -696,8 +737,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           );
                         })
                       )}
-                    </div>
+                    </motion.div>
                   )}
+                  </AnimatePresence>
                 </div>
               );
             })}
@@ -759,7 +801,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     open={menuOpen && playlistFolders.length > 0}
                     origin="top right"
                     offset={{ x: 0, y: 4 }}
-                    className="mt-1 mb-1 rounded-xl border border-white/10 bg-[#14121f]/95 p-1.5 shadow-xl space-y-0.5"
+                    className="glass-menu mt-1 mb-1 rounded-xl p-1.5 shadow-xl space-y-0.5"
                   >
                     {playlistFolders.map((target) => (
                       <button

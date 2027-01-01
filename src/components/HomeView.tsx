@@ -29,6 +29,8 @@ import {
   getThumbnailUrl,
   getTimeGreeting,
 } from '../lib/format';
+import { audioEngine } from '../lib/audioEngine';
+import { HeroBackgroundCanvas } from './HeroBackgroundCanvas';
 import { usePlayerStore } from '../store/playerStore';
 import type { HomeCard, ListeningStats, Track } from '../types/aether';
 
@@ -200,6 +202,8 @@ export const HomeView: React.FC = () => {
   const playlists = usePlayerStore((s) => s.playlists);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const activeView = usePlayerStore((s) => s.activeView);
+  const heroSceneId = usePlayerStore((s) => s.glassPrefs.heroSceneId ?? 'waves');
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
@@ -236,6 +240,8 @@ export const HomeView: React.FC = () => {
     build7DayBars(readDailyListeningLedger())
   );
   const heroRafRef = useRef<number | null>(null);
+  const circleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const circleRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -257,6 +263,156 @@ export const HomeView: React.FC = () => {
       }
     };
   }, []);
+
+  // Beat-reactive radial bars + luminous halo ring + subtle scale pulse ONLY when playing
+  useEffect(() => {
+    const canvas = circleCanvasRef.current;
+    const circleEl = circleRef.current;
+
+    if (!isPlaying || shouldReduceMotion || !canvas) {
+      if (circleEl) {
+        circleEl.style.transform = 'scale(1)';
+      }
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
+
+    const ctx = canvas.getContext('2d', { alpha: true });
+    if (!ctx) return;
+
+    const size = 216;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const parseRgb = (val: string, fallback: [number, number, number]): [number, number, number] => {
+      const c = val.trim();
+      if (c.startsWith('#')) {
+        const h = c.slice(1);
+        if (h.length === 3) {
+          return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+        }
+        if (h.length >= 6) {
+          return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+        }
+      }
+      const m = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+      if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+      return fallback;
+    };
+
+    const readColors = () => {
+      const cs = getComputedStyle(document.documentElement);
+      return {
+        accent: parseRgb(cs.getPropertyValue('--accent') || cs.getPropertyValue('--aether-accent'), [249, 168, 184]),
+        secondary: parseRgb(cs.getPropertyValue('--aether-secondary'), [192, 132, 252]),
+      };
+    };
+
+    let colors = readColors();
+    const onThemeChanged = () => {
+      colors = readColors();
+    };
+    window.addEventListener('aether-theme-changed', onThemeChanged);
+
+    const barCount = 36;
+    const smoothedBars = new Float32Array(barCount);
+    let smoothBass = 0;
+    let rafId: number | null = null;
+    let lastTime = performance.now();
+    let rotPhase = 0;
+
+    const render = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const bass = audioEngine.getBassEnergy();
+      const spec = audioEngine.getSpectrum(barCount);
+      const lerp = Math.min(1, dt * 14);
+      smoothBass += (bass - smoothBass) * lerp;
+      rotPhase += dt * (0.22 + smoothBass * 0.45);
+
+      if (circleRef.current) {
+        const scale = 1 + smoothBass * 0.055;
+        circleRef.current.style.transform = `scale(${scale.toFixed(4)})`;
+      }
+
+      ctx.clearRect(0, 0, size, size);
+      const cx = size / 2;
+      const cy = size / 2;
+      const baseR = 74 + smoothBass * 3.5;
+      const { accent, secondary } = colors;
+
+      // Luminous reactive halo ring
+      const haloGrad = ctx.createRadialGradient(cx, cy, baseR - 10, cx, cy, baseR + 28 + smoothBass * 10);
+      haloGrad.addColorStop(0, `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.18 + smoothBass * 0.24).toFixed(3)})`);
+      haloGrad.addColorStop(0.55, `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.12 + smoothBass * 0.16).toFixed(3)})`);
+      haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseR + 28 + smoothBass * 10, 0, Math.PI * 2);
+      ctx.fillStyle = haloGrad;
+      ctx.fill();
+
+      // Beat-reactive radial bars
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 2.6;
+      for (let i = 0; i < barCount; i++) {
+        const target = spec[i] ?? 0;
+        smoothedBars[i] += (target - smoothedBars[i]) * Math.min(1, dt * 16);
+        const v = smoothedBars[i];
+        const angle = (i / barCount) * Math.PI * 2 + rotPhase;
+        const barLen = 3.5 + v * 22 + smoothBass * 4;
+        const x1 = cx + Math.cos(angle) * (baseR + 2);
+        const y1 = cy + Math.sin(angle) * (baseR + 2);
+        const x2 = cx + Math.cos(angle) * (baseR + 2 + barLen);
+        const y2 = cy + Math.sin(angle) * (baseR + 2 + barLen);
+        const mix = i / barCount;
+        const r = Math.round(accent[0] * (1 - mix) + secondary[0] * mix);
+        const g = Math.round(accent[1] * (1 - mix) + secondary[1] * mix);
+        const b = Math.round(accent[2] * (1 - mix) + secondary[2] * mix);
+        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${(0.28 + v * 0.65).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+
+      if (document.visibilityState === 'visible') {
+        rafId = window.requestAnimationFrame(render);
+      } else {
+        rafId = null;
+      }
+    };
+
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      } else if (rafId === null) {
+        lastTime = performance.now();
+        rafId = window.requestAnimationFrame(render);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVis);
+    rafId = window.requestAnimationFrame(render);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('aether-theme-changed', onThemeChanged);
+      document.removeEventListener('visibilitychange', onVis);
+      if (circleRef.current) {
+        circleRef.current.style.transform = 'scale(1)';
+      }
+      ctx.clearRect(0, 0, size, size);
+    };
+  }, [isPlaying, shouldReduceMotion]);
 
   const displayName = spotifyStatus?.display_name || null;
   const firstName = displayName ? displayName.trim().split(/\s+/)[0] : null;
@@ -392,45 +548,12 @@ export const HomeView: React.FC = () => {
         }}
       >
 
-        {/* Glowing Ribbon Wave SVG (Sweeps out horizontally on Home return) */}
-        <motion.svg
-          initial={shouldReduceMotion ? false : { opacity: 0, scaleX: 0.72 }}
-          animate={{ opacity: 0.65, scaleX: 1 }}
-          transition={{ duration: 0.52, ease: APPLE_EASE }}
-          style={{ transformOrigin: 'left center' }}
-          className="hero-wave pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-500 group-hover:opacity-85"
-          viewBox="0 0 900 220"
-          preserveAspectRatio="none"
-        >
-          <defs>
-            <linearGradient id="ogWave" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="rgba(249,168,184,0)" />
-              <stop offset="45%" stopColor="var(--accent, var(--aether-accent))" stopOpacity="0.7" />
-              <stop offset="85%" stopColor="var(--aether-secondary)" stopOpacity="0.85" />
-              <stop offset="100%" stopColor="var(--accent, var(--aether-accent))" stopOpacity="0.2" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M 220 118 Q 340 48, 460 118 T 700 118 T 900 118"
-            fill="none"
-            stroke="url(#ogWave)"
-            strokeWidth="2.5"
-          />
-          <path
-            d="M 250 118 Q 380 175, 510 118 T 750 118 T 900 118"
-            fill="none"
-            stroke="url(#ogWave)"
-            strokeWidth="1.8"
-            opacity="0.7"
-          />
-          <path
-            d="M 200 118 Q 320 92, 440 118 T 680 118 T 900 118"
-            fill="none"
-            stroke="url(#ogWave)"
-            strokeWidth="1.2"
-            opacity="0.5"
-          />
-        </motion.svg>
+        {/* Animated Hero Background Scene (waves, aurora, silk, halo, cosmos, fireflies, lava, bars, none) */}
+        <HeroBackgroundCanvas
+          sceneId={heroSceneId}
+          isPlaying={isPlaying}
+          reduceMotion={shouldReduceMotion}
+        />
 
         {/* Tier 1: Main Hero Header (Greeting, Title, Artist, Circular Album Art) */}
         <div className="relative z-10 flex items-center justify-between gap-5 min-w-0">
@@ -475,22 +598,33 @@ export const HomeView: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Glowing Circular Album Art (3-stage fallback: proxied -> raw -> gradient + Music icon) */}
+          {/* Right Glowing Circular Album Art (calm when paused, beat-reactive when playing, clean click-to-expand) */}
           {heroTrack && (
-            <motion.div
+            <motion.button
+              type="button"
+              onClick={() => setActiveView(activeView === 'expanded' ? 'home' : 'expanded')}
+              aria-label="Open expanded player"
               initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.92 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ duration: 0.28, delay: 0.04, ease: [0.22, 1, 0.36, 1] }}
-              className="pointer-events-none relative shrink-0 hidden @[560px]:flex items-center justify-center"
+              className="relative shrink-0 hidden @[560px]:flex items-center justify-center cursor-pointer rounded-full bg-transparent border-0 p-0 focus:outline-none"
             >
               <div
-                className="hero-halo absolute h-40 w-40 lg:h-44 lg:w-44 rounded-full opacity-75 transition-opacity duration-500 group-hover:opacity-100"
+                className="hero-halo pointer-events-none absolute h-40 w-40 lg:h-44 lg:w-44 rounded-full opacity-70"
                 style={{
                   background:
-                    'radial-gradient(circle, color-mix(in srgb, var(--accent, var(--aether-accent)) 42%, transparent) 0%, color-mix(in srgb, var(--aether-secondary) 26%, transparent) 48%, transparent 72%)',
+                    'radial-gradient(circle, color-mix(in srgb, var(--accent, var(--aether-accent)) 38%, transparent) 0%, color-mix(in srgb, var(--aether-secondary) 22%, transparent) 48%, transparent 72%)',
                 }}
               />
-              <div className="relative h-28 w-28 lg:h-36 lg:w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl transition-transform duration-500 group-hover:scale-[1.03]">
+              <canvas
+                ref={circleCanvasRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute h-[216px] w-[216px]"
+              />
+              <div
+                ref={circleRef}
+                className="relative h-28 w-28 lg:h-36 lg:w-36 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl will-change-transform"
+              >
                 {heroArtSrc && artFallbackStage < 2 ? (
                   <img
                     src={heroArtSrc}
@@ -505,7 +639,7 @@ export const HomeView: React.FC = () => {
                   </div>
                 )}
               </div>
-            </motion.div>
+            </motion.button>
           )}
         </div>
 

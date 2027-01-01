@@ -53,7 +53,7 @@ export const FluidPopover: React.FC<FluidPopoverProps> = ({
   const baseVariants = reduceMotion
     ? REDUCED_MOTION_POPOVER_VARIANTS
     : isSubmenuVariant
-      ? SUBMENU_VARIANTS(resolvedOrigin, offset)
+      ? SUBMENU_VARIANTS(resolvedOrigin, offset, resolvedDuration)
       : POPOVER_VARIANTS(resolvedOrigin, offset);
 
   const variants =

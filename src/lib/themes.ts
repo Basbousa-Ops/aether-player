@@ -854,9 +854,35 @@ export const OVERGLOW_SCENES: { id: SceneId; name: string; sub: string }[] = [
   { id: 'bars', name: 'Bars', sub: 'Live FFT spectrum horizon' },
 ];
 
+export type HeroSceneId =
+  | 'waves'
+  | 'aurora'
+  | 'silk'
+  | 'halo'
+  | 'cosmos'
+  | 'fireflies'
+  | 'lava'
+  | 'bars'
+  | 'none';
+
+export const HERO_SCENES: { id: HeroSceneId; name: string; sub: string }[] = [
+  { id: 'waves', name: 'Waves', sub: 'Signature flowing ribbon waves' },
+  { id: 'aurora', name: 'Aurora', sub: 'Flowing polar light ribbons' },
+  { id: 'silk', name: 'Silk', sub: 'Smooth flowing silk currents' },
+  { id: 'halo', name: 'Halo', sub: 'Luminous breathing orbital ring' },
+  { id: 'cosmos', name: 'Cosmos', sub: 'Drifting deep-space starfield' },
+  { id: 'fireflies', name: 'Fireflies', sub: 'Floating warm glowing particles' },
+  { id: 'lava', name: 'Lava', sub: 'Slow morphing ambient orbs' },
+  { id: 'bars', name: 'Bars', sub: 'Subtle spectrum horizon' },
+  { id: 'none', name: 'None', sub: 'Clean static hero gradient' },
+];
+
+const VALID_HERO_SCENES = new Set<HeroSceneId>(HERO_SCENES.map((s) => s.id));
+
 export interface GlassPrefs {
   themeId: string;
   sceneId: SceneId;
+  heroSceneId: HeroSceneId;
   glassAlpha: number; // 20..95
   glassBlur: number; // 0..40
   edgeHighlight: number; // 0..30
@@ -886,6 +912,7 @@ export const DEFAULT_INSTALLED_THEME_IDS = [
 export const DEFAULT_GLASS_PREFS: GlassPrefs = {
   themeId: 'from_song',
   sceneId: 'calm',
+  heroSceneId: 'waves',
   glassAlpha: 68,
   glassBlur: 28,
   edgeHighlight: 14,
@@ -916,9 +943,15 @@ export function normalizeGlassPrefs(parsed?: Partial<GlassPrefs> | null): GlassP
     ? Array.from(new Set(parsed.installedThemeIds.filter((id): id is string => typeof id === 'string')))
     : [...DEFAULT_INSTALLED_THEME_IDS];
 
+  const heroSceneId:
+    | HeroSceneId = typeof parsed.heroSceneId === 'string' && VALID_HERO_SCENES.has(parsed.heroSceneId as HeroSceneId)
+    ? (parsed.heroSceneId as HeroSceneId)
+    : DEFAULT_GLASS_PREFS.heroSceneId;
+
   return {
     themeId: parsed.themeId || DEFAULT_GLASS_PREFS.themeId,
     sceneId: (parsed.sceneId as SceneId) || DEFAULT_GLASS_PREFS.sceneId,
+    heroSceneId,
     glassAlpha: typeof parsed.glassAlpha === 'number' ? parsed.glassAlpha : DEFAULT_GLASS_PREFS.glassAlpha,
     glassBlur: typeof parsed.glassBlur === 'number' ? parsed.glassBlur : DEFAULT_GLASS_PREFS.glassBlur,
     edgeHighlight: typeof parsed.edgeHighlight === 'number' ? parsed.edgeHighlight : DEFAULT_GLASS_PREFS.edgeHighlight,

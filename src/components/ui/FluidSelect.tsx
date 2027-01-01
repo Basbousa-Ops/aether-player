@@ -338,7 +338,7 @@ export function FluidSelect<T extends string = string>({
                   transformOrigin: coords.placement === 'bottom' ? 'top center' : 'bottom center',
                   zIndex: 9999,
                 }}
-                className={`bg-[#141320]/90 backdrop-blur-[20px] border border-white/[0.12] shadow-2xl rounded-[14px] p-1.5 max-h-[260px] overflow-y-auto aether-scroll ${menuClassName}`}
+                className={`glass-menu shadow-2xl rounded-[14px] p-1.5 max-h-[260px] overflow-y-auto aether-scroll ${menuClassName}`}
               >
                 {options.map((opt, idx) => {
                   const prevGroup = idx > 0 ? options[idx - 1]?.group : undefined;

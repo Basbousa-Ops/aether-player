@@ -21,14 +21,21 @@ export const SPRING_PANEL = {
   bounce: 0,
 } as const;
 
+export const SPRING_DROPLET = {
+  type: 'spring',
+  stiffness: 360,
+  damping: 28,
+  mass: 0.85,
+} as const;
+
 export const RIGHT_PANEL_TRANSITION = {
-  duration: 0.52,
-  ease: OVERGLOW_EASE,
+  duration: 0.3,
+  ease: APPLE_EASE,
 } as const;
 
 export const SIDEBAR_TRANSITION = {
-  duration: 0.38,
-  ease: OVERGLOW_EASE,
+  duration: 0.3,
+  ease: APPLE_EASE,
 } as const;
 
 export const SPRING_SCRUB_CLICK = {
@@ -99,36 +106,36 @@ export function SUBMENU_VARIANTS(
   duration?: number,
 ) {
   const opensRight = origin.includes('left');
-  const x = offset?.x ?? (opensRight ? -10 : 10);
+  const enterX = offset?.x ?? (opensRight ? -18 : 18);
+  const exitX = offset?.x ?? (opensRight ? -14 : 14);
   const y = offset?.y ?? 0;
-  const clipOrigin = opensRight ? '0% 50%' : '100% 50%';
   const enterTransition =
     duration !== undefined
       ? { duration, ease: OVERGLOW_EASE }
-      : SUBMENU_TRANSITION;
+      : SPRING_DROPLET;
   return {
     initial: {
       opacity: 0,
-      scale: 0.94,
-      x,
+      scale: 0.2,
+      borderRadius: 9999,
+      x: enterX,
       y,
-      clipPath: `circle(0% at ${clipOrigin})`,
     },
     animate: {
       opacity: 1,
       scale: 1,
+      borderRadius: 16,
       x: 0,
       y: 0,
-      clipPath: `circle(150% at ${clipOrigin})`,
       transition: enterTransition,
     },
     exit: {
       opacity: 0,
-      scale: 0.94,
-      x,
+      scale: 0.22,
+      borderRadius: 9999,
+      x: exitX,
       y,
-      clipPath: `circle(0% at ${clipOrigin})`,
-      transition: SUBMENU_EXIT_TRANSITION,
+      transition: { duration: 0.18, ease: APPLE_EASE },
     },
   } as const;
 }
