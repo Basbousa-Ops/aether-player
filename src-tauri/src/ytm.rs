@@ -11,7 +11,10 @@ use sha1::{Digest as _, Sha1};
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 use crate::db::Database;
-use crate::models::{HomeSection, Playlist, Track, YtmAuthStatus};
+use crate::models::{
+    HomeSection, Playlist, SpotifyArtistDetail, SpotifySearchEntity, SpotifySearchResults, Track,
+    YtmAuthStatus,
+};
 
 const YTM_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -1723,4 +1726,656 @@ pub async fn ytm_toggle_like(
             Err(e)
         }
     }
+}
+
+// ─── Rich Entity Search, Preview & Artist Detail ──────────────────────────────
+
+fn parse_ytm_count(text: &str) -> Option<i64> {
+    let cleaned = text
+        .to_ascii_lowercase()
+        .replace("subscribers", "")
+        .replace("subscriber", "")
+        .replace("monthly audience", "")
+        .replace(',', "")
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let token = cleaned.split_whitespace().next().unwrap_or(&cleaned);
+    if let Some(num_str) = token.strip_suffix('b') {
+        return num_str.parse::<f64>().ok().map(|v| (v * 1_000_000_000.0) as i64);
+    }
+    if let Some(num_str) = token.strip_suffix('m') {
+        return num_str.parse::<f64>().ok().map(|v| (v * 1_000_000.0) as i64);
+    }
+    if let Some(num_str) = token.strip_suffix('k') {
+        return num_str.parse::<f64>().ok().map(|v| (v * 1_000.0) as i64);
+    }
+    token.parse::<i64>().ok()
+}
+
+fn classify_ytm_browse_id(bid: &str) -> Option<(&'static str, String)> {
+    if bid.starts_with("MPREb_") {
+        Some(("album", format!("ytm:album:{bid}")))
+    } else if bid.starts_with("VL") || bid.starts_with("PL") || bid.starts_with("OLAK") {
+        let clean = bid.strip_prefix("VL").unwrap_or(bid);
+        Some(("playlist", format!("ytm:playlist:{clean}")))
+    } else if bid.starts_with("UC") {
+        Some(("artist", format!("ytm:artist:{bid}")))
+    } else {
+        None
+    }
+}
+
+fn parse_ytm_responsive_entity(item: &Value) -> Option<SpotifySearchEntity> {
+    let browse_id = item
+        .pointer("/navigationEndpoint/browseEndpoint/browseId")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            item.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/browseEndpoint/browseId")
+                .and_then(|v| v.as_str())
+        })?;
+
+    let (kind, uri) = classify_ytm_browse_id(browse_id)?;
+
+    let flex_cols = item.get("flexColumns").and_then(|v| v.as_array());
+    let title = flex_cols
+        .and_then(|c| c.first())
+        .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"))
+        .map(|t| runs_text(Some(t)))
+        .unwrap_or_default();
+    if title.is_empty() {
+        return None;
+    }
+
+    let mut subtitle_parts: Vec<String> = Vec::new();
+    let mut release_year: Option<String> = None;
+    if let Some(runs) = flex_cols
+        .and_then(|c| c.get(1))
+        .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs"))
+        .and_then(|r| r.as_array())
+    {
+        for grp in split_runs_by_bullet(runs) {
+            let t = join_group_text(&grp);
+            if t.is_empty() {
+                continue;
+            }
+            if is_release_year(&t) && release_year.is_none() {
+                release_year = Some(t.clone());
+            }
+            subtitle_parts.push(t);
+        }
+    }
+
+    let subtitle = if subtitle_parts.is_empty() {
+        match kind {
+            "artist" => "Artist".to_string(),
+            "album" => "Album".to_string(),
+            _ => "Playlist".to_string(),
+        }
+    } else {
+        subtitle_parts.join(" · ")
+    };
+
+    let artwork_url = best_thumbnail(
+        item.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
+    );
+
+    Some(SpotifySearchEntity {
+        id: uri.clone(),
+        kind: kind.to_string(),
+        title,
+        subtitle,
+        description: None,
+        artwork_url,
+        uri,
+        release_year,
+        track: None,
+        source: Some("ytm".to_string()),
+    })
+}
+
+fn parse_ytm_card_shelf_top_result(card: &Value) -> Option<SpotifySearchEntity> {
+    let title = runs_text(card.get("title"));
+    if title.is_empty() {
+        return None;
+    }
+    let artwork_url = best_thumbnail(
+        card.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
+    );
+    let subtitle_raw = runs_text(card.get("subtitle"));
+
+    // Check if top result is a track (watchEndpoint)
+    if let Some(vid) = card
+        .pointer("/title/runs/0/navigationEndpoint/watchEndpoint/videoId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        let mut artist = String::new();
+        let mut album = String::new();
+        let mut duration_ms = 0i64;
+        if let Some(runs) = card.pointer("/subtitle/runs").and_then(|r| r.as_array()) {
+            for grp in split_runs_by_bullet(runs) {
+                let t = join_group_text(&grp);
+                if t.is_empty() || is_media_kind_label(&t) {
+                    continue;
+                }
+                if let Some(ms) = parse_duration_ms(&t) {
+                    duration_ms = ms;
+                } else if artist.is_empty() {
+                    artist = t;
+                } else if album.is_empty() {
+                    album = t;
+                }
+            }
+        }
+        let track = Track {
+            id: format!("ytm:{vid}"),
+            source: "ytm".to_string(),
+            title: title.clone(),
+            artist: if artist.is_empty() {
+                "Unknown Artist".to_string()
+            } else {
+                artist.clone()
+            },
+            album,
+            album_id: None,
+            duration_ms,
+            artwork_url: artwork_url.clone(),
+            release_date: None,
+            added_at: None,
+            ytm_video_id: Some(vid.to_string()),
+            spotify_id: None,
+            is_explicit: has_explicit_badge(card.get("subtitleBadges")),
+            play_count_text: None,
+        };
+        return Some(SpotifySearchEntity {
+            id: track.id.clone(),
+            kind: "track".to_string(),
+            title,
+            subtitle: if artist.is_empty() { subtitle_raw } else { artist },
+            description: None,
+            artwork_url,
+            uri: format!("ytm:track:{vid}"),
+            release_year: None,
+            track: Some(track),
+            source: Some("ytm".to_string()),
+        });
+    }
+
+    // Check if top result is a browseable entity (artist / album / playlist)
+    let browse_id = card
+        .pointer("/title/runs/0/navigationEndpoint/browseEndpoint/browseId")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            card.pointer("/onTap/browseEndpoint/browseId")
+                .and_then(|v| v.as_str())
+        })?;
+    let (kind, uri) = classify_ytm_browse_id(browse_id)?;
+
+    Some(SpotifySearchEntity {
+        id: uri.clone(),
+        kind: kind.to_string(),
+        title,
+        subtitle: if subtitle_raw.is_empty() {
+            kind.to_string()
+        } else {
+            subtitle_raw.replace(" • ", " · ")
+        },
+        description: None,
+        artwork_url,
+        uri,
+        release_year: None,
+        track: None,
+        source: Some("ytm".to_string()),
+    })
+}
+
+fn collect_ytm_search_response(
+    data: &Value,
+    top_result: &mut Option<SpotifySearchEntity>,
+    tracks: &mut Vec<Track>,
+    playlists: &mut Vec<SpotifySearchEntity>,
+    albums: &mut Vec<SpotifySearchEntity>,
+    artists: &mut Vec<SpotifySearchEntity>,
+    seen_tracks: &mut HashSet<String>,
+    seen_entities: &mut HashSet<String>,
+) {
+    let Some(secs) = data
+        .pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(|v| v.as_array())
+    else {
+        return;
+    };
+
+    for sec in secs {
+        if let Some(card) = sec.get("musicCardShelfRenderer") {
+            if let Some(ent) = parse_ytm_card_shelf_top_result(card) {
+                if top_result.is_none() {
+                    *top_result = Some(ent.clone());
+                }
+                if let Some(ref t) = ent.track {
+                    if seen_tracks.insert(t.id.clone()) {
+                        tracks.push(t.clone());
+                    }
+                } else if seen_entities.insert(ent.uri.clone()) {
+                    match ent.kind.as_str() {
+                        "playlist" => playlists.push(ent),
+                        "album" => albums.push(ent),
+                        "artist" => artists.push(ent),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if let Some(contents) = sec
+            .pointer("/musicShelfRenderer/contents")
+            .and_then(|v| v.as_array())
+        {
+            for entry in contents {
+                let Some(item) = entry.get("musicResponsiveListItemRenderer") else {
+                    continue;
+                };
+                if let Some(track) = parse_responsive_item(item) {
+                    if seen_tracks.insert(track.id.clone()) {
+                        tracks.push(track);
+                    }
+                } else if let Some(ent) = parse_ytm_responsive_entity(item) {
+                    if seen_entities.insert(ent.uri.clone()) {
+                        match ent.kind.as_str() {
+                            "playlist" => playlists.push(ent),
+                            "album" => albums.push(ent),
+                            "artist" => artists.push(ent),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn ytm_search_raw(
+    http: &Client,
+    auth: Option<&YtmAuth>,
+    query: &str,
+    params: Option<&str>,
+) -> Result<Value, String> {
+    let mut body = json!({
+        "context": ytm_context(),
+        "query": query
+    });
+    if let Some(p) = params {
+        body["params"] = json!(p);
+    }
+    ytm_post(http, auth, "search", body).await
+}
+
+pub async fn ytm_search_all(
+    db: &Database,
+    http: &Client,
+    query: &str,
+    filter: &str,
+) -> Result<SpotifySearchResults, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(SpotifySearchResults {
+            top_result: None,
+            tracks: Vec::new(),
+            playlists: Vec::new(),
+            albums: Vec::new(),
+            artists: Vec::new(),
+        });
+    }
+
+    let auth = YtmAuth::load(db);
+    let f = filter.trim().to_ascii_lowercase();
+    tracing::info!("[YTM] Rich search '{}' (filter={})", trimmed, f);
+
+    const PARAMS_SONGS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
+    const PARAMS_ALBUMS: &str = "EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D";
+    const PARAMS_ARTISTS: &str = "EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D";
+    const PARAMS_PLAYLISTS: &str = "EgeKAQQoAEABagoQAxAEEAoQCRAF";
+
+    let mut top_result: Option<SpotifySearchEntity> = None;
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut playlists: Vec<SpotifySearchEntity> = Vec::new();
+    let mut albums: Vec<SpotifySearchEntity> = Vec::new();
+    let mut artists: Vec<SpotifySearchEntity> = Vec::new();
+    let mut seen_tracks: HashSet<String> = HashSet::new();
+    let mut seen_entities: HashSet<String> = HashSet::new();
+
+    match f.as_str() {
+        "songs" => {
+            if let Ok(data) = ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_SONGS)).await {
+                collect_ytm_search_response(
+                    &data,
+                    &mut top_result,
+                    &mut tracks,
+                    &mut playlists,
+                    &mut albums,
+                    &mut artists,
+                    &mut seen_tracks,
+                    &mut seen_entities,
+                );
+            }
+        }
+        "albums" => {
+            if let Ok(data) = ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ALBUMS)).await {
+                collect_ytm_search_response(
+                    &data,
+                    &mut top_result,
+                    &mut tracks,
+                    &mut playlists,
+                    &mut albums,
+                    &mut artists,
+                    &mut seen_tracks,
+                    &mut seen_entities,
+                );
+            }
+        }
+        "artists" => {
+            if let Ok(data) = ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ARTISTS)).await {
+                collect_ytm_search_response(
+                    &data,
+                    &mut top_result,
+                    &mut tracks,
+                    &mut playlists,
+                    &mut albums,
+                    &mut artists,
+                    &mut seen_tracks,
+                    &mut seen_entities,
+                );
+            }
+        }
+        "playlists" => {
+            if let Ok(data) = ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_PLAYLISTS)).await {
+                collect_ytm_search_response(
+                    &data,
+                    &mut top_result,
+                    &mut tracks,
+                    &mut playlists,
+                    &mut albums,
+                    &mut artists,
+                    &mut seen_tracks,
+                    &mut seen_entities,
+                );
+            }
+        }
+        _ => {
+            let (all_res, songs_res, albums_res, artists_res, playlists_res) = tokio::join!(
+                ytm_search_raw(http, auth.as_ref(), trimmed, None),
+                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_SONGS)),
+                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ALBUMS)),
+                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ARTISTS)),
+                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_PLAYLISTS)),
+            );
+            for res in [all_res, songs_res, albums_res, artists_res, playlists_res] {
+                if let Ok(data) = res {
+                    collect_ytm_search_response(
+                        &data,
+                        &mut top_result,
+                        &mut tracks,
+                        &mut playlists,
+                        &mut albums,
+                        &mut artists,
+                        &mut seen_tracks,
+                        &mut seen_entities,
+                    );
+                }
+            }
+        }
+    }
+
+    if top_result.is_none() {
+        if let Some(first_artist) = artists.first() {
+            top_result = Some(first_artist.clone());
+        } else if let Some(first_track) = tracks.first() {
+            top_result = Some(SpotifySearchEntity {
+                id: first_track.id.clone(),
+                kind: "track".to_string(),
+                title: first_track.title.clone(),
+                subtitle: first_track.artist.clone(),
+                description: if first_track.album.is_empty() {
+                    None
+                } else {
+                    Some(first_track.album.clone())
+                },
+                artwork_url: first_track.artwork_url.clone(),
+                uri: first_track
+                    .ytm_video_id
+                    .as_deref()
+                    .map(|v| format!("ytm:track:{v}"))
+                    .unwrap_or_else(|| first_track.id.clone()),
+                release_year: first_track.release_date.clone(),
+                track: Some(first_track.clone()),
+                source: Some("ytm".to_string()),
+            });
+        } else if let Some(first_album) = albums.first() {
+            top_result = Some(first_album.clone());
+        } else if let Some(first_pl) = playlists.first() {
+            top_result = Some(first_pl.clone());
+        }
+    }
+
+    tracing::info!(
+        "[YTM] Rich search '{}' -> tracks={}, playlists={}, albums={}, artists={}",
+        trimmed,
+        tracks.len(),
+        playlists.len(),
+        albums.len(),
+        artists.len()
+    );
+
+    Ok(SpotifySearchResults {
+        top_result,
+        tracks,
+        playlists,
+        albums,
+        artists,
+    })
+}
+
+pub async fn ytm_preview_entity(
+    db: &Database,
+    http: &Client,
+    uri: &str,
+) -> Result<Playlist, String> {
+    let trimmed = uri.trim();
+    let is_album = trimmed.starts_with("ytm:album:") || trimmed.starts_with("MPREb_");
+    let raw_id = trimmed
+        .strip_prefix("ytm:playlist:")
+        .or_else(|| trimmed.strip_prefix("ytm:album:"))
+        .unwrap_or(trimmed);
+    let auth = YtmAuth::load(db);
+    let mut pl = ytm_playlist_inner(http, auth.as_ref(), raw_id).await?;
+    if is_album {
+        let clean = raw_id.trim();
+        pl.id = format!("ytm:album:{clean}");
+        pl.source_url = Some(format!("https://music.youtube.com/browse/{clean}"));
+    } else {
+        let clean = raw_id.strip_prefix("VL").unwrap_or(raw_id).trim();
+        pl.id = format!("ytm:playlist:{clean}");
+    }
+    Ok(pl)
+}
+
+fn parse_ytm_two_row_album(item: &Value) -> Option<SpotifySearchEntity> {
+    let browse_id = item
+        .pointer("/navigationEndpoint/browseEndpoint/browseId")
+        .and_then(|v| v.as_str())?;
+    if !browse_id.starts_with("MPREb_") {
+        return None;
+    }
+    let title = runs_text(item.get("title"));
+    if title.is_empty() {
+        return None;
+    }
+    let subtitle_raw = runs_text(item.get("subtitle"));
+    let mut release_year: Option<String> = None;
+    if let Some(runs) = item.pointer("/subtitle/runs").and_then(|r| r.as_array()) {
+        for grp in split_runs_by_bullet(runs) {
+            let t = join_group_text(&grp);
+            if is_release_year(&t) {
+                release_year = Some(t);
+                break;
+            }
+        }
+    }
+    let artwork_url = best_thumbnail(
+        item.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails"),
+    );
+    let uri = format!("ytm:album:{browse_id}");
+    Some(SpotifySearchEntity {
+        id: uri.clone(),
+        kind: "album".to_string(),
+        title,
+        subtitle: if subtitle_raw.is_empty() {
+            "Album".to_string()
+        } else {
+            subtitle_raw.replace(" • ", " · ")
+        },
+        description: None,
+        artwork_url,
+        uri,
+        release_year,
+        track: None,
+        source: Some("ytm".to_string()),
+    })
+}
+
+pub async fn ytm_get_artist(
+    db: &Database,
+    http: &Client,
+    uri: &str,
+) -> Result<SpotifyArtistDetail, String> {
+    let trimmed = uri.trim();
+    let browse_id = trimmed
+        .strip_prefix("ytm:artist:")
+        .unwrap_or(trimmed)
+        .trim()
+        .to_string();
+    if browse_id.is_empty() {
+        return Err("Empty YouTube Music artist ID".to_string());
+    }
+
+    let auth = YtmAuth::load(db);
+    tracing::info!("[YTM] Fetching artist browseId={}", browse_id);
+    let body = json!({
+        "context": ytm_context(),
+        "browseId": browse_id
+    });
+    let data = ytm_post(http, auth.as_ref(), "browse", body).await?;
+
+    let hdr = data
+        .pointer("/header/musicImmersiveHeaderRenderer")
+        .or_else(|| data.pointer("/header/musicVisualHeaderRenderer"));
+
+    let name = hdr
+        .and_then(|h| h.get("title"))
+        .map(|t| runs_text(Some(t)))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "YouTube Music Artist".to_string());
+
+    let bio = hdr
+        .and_then(|h| h.get("description"))
+        .map(|d| runs_text(Some(d)))
+        .unwrap_or_default();
+
+    let header_url = hdr
+        .map(|h| {
+            best_thumbnail(
+                h.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
+            )
+        })
+        .filter(|s| !s.is_empty());
+
+    let artwork_url = hdr
+        .map(|h| {
+            best_thumbnail(
+                h.pointer("/foregroundThumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+                    .or_else(|| h.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")),
+            )
+        })
+        .unwrap_or_default();
+
+    let followers = hdr
+        .and_then(|h| {
+            let sub_text = runs_text(
+                h.pointer("/subscriptionButton/subscribeButtonRenderer/subscriberCountText")
+                    .or_else(|| {
+                        h.pointer(
+                            "/subscriptionButton/subscribeButtonRenderer/longSubscriberCountText",
+                        )
+                    }),
+            );
+            parse_ytm_count(&sub_text)
+        });
+
+    let mut top_tracks: Vec<Track> = Vec::new();
+    let mut seen_tracks: HashSet<String> = HashSet::new();
+    let mut albums: Vec<SpotifySearchEntity> = Vec::new();
+    let mut seen_albums: HashSet<String> = HashSet::new();
+
+    if let Some(secs) = data
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(|v| v.as_array())
+    {
+        for sec in secs {
+            if let Some(contents) = sec
+                .pointer("/musicShelfRenderer/contents")
+                .and_then(|v| v.as_array())
+            {
+                for entry in contents {
+                    if let Some(track) = entry
+                        .get("musicResponsiveListItemRenderer")
+                        .and_then(parse_responsive_item)
+                    {
+                        if seen_tracks.insert(track.id.clone()) {
+                            top_tracks.push(track);
+                        }
+                    }
+                }
+            }
+
+            if let Some(contents) = sec
+                .pointer("/musicCarouselShelfRenderer/contents")
+                .and_then(|v| v.as_array())
+            {
+                for entry in contents {
+                    if let Some(al) = entry
+                        .get("musicTwoRowItemRenderer")
+                        .and_then(parse_ytm_two_row_album)
+                    {
+                        if seen_albums.insert(al.uri.clone()) {
+                            albums.push(al);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    tracing::info!(
+        "[YTM] Loaded artist '{}' (top_tracks={}, albums={})",
+        name,
+        top_tracks.len(),
+        albums.len()
+    );
+
+    Ok(SpotifyArtistDetail {
+        id: browse_id.clone(),
+        uri: format!("ytm:artist:{browse_id}"),
+        name,
+        artwork_url,
+        header_url,
+        bio,
+        followers,
+        monthly_listeners: None,
+        top_tracks,
+        albums,
+        source: Some("ytm".to_string()),
+    })
 }

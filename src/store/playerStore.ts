@@ -78,6 +78,7 @@ import type {
   StreamResolution,
   Track,
   TrackAnalysis,
+  TrackSource,
   YtmAuthStatus,
   ZoomPresetId,
 } from '../types/aether';
@@ -240,6 +241,8 @@ interface PlayerStoreState {
   openSpotifyEntity: (uri: string) => Promise<Playlist | null>;
   previewSpotifyEntity: (uri: string) => Promise<Playlist | null>;
   openSpotifyArtist: (uri: string) => Promise<SpotifyArtistDetail | null>;
+  previewEntity: (uri: string, source?: TrackSource | null) => Promise<Playlist | null>;
+  openArtist: (uri: string, source?: TrackSource | null) => Promise<SpotifyArtistDetail | null>;
   savePlaylistToLibrary: (playlist: Playlist) => Promise<Playlist | null>;
   openBrowserConnectModal: () => void;
   closeBrowserConnectModal: () => void;
@@ -1078,6 +1081,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     if (!keydownBound && typeof window !== 'undefined') {
       keydownBound = true;
       window.addEventListener('keydown', (e) => {
+        if (e.defaultPrevented) return;
         const st = get();
         if (st.isCapturingShortcut) return;
 
@@ -1091,8 +1095,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
         const isSliderOrEq =
           target != null &&
-          (Boolean(target.closest('[data-eq-node], input[type="range"]')) ||
+          (Boolean(
+            target.closest(
+              '[data-eq-node], input[type="range"], [role="slider"], [role="listbox"], [role="menu"], [role="tablist"], [role="dialog"], [aria-modal="true"]'
+            )
+          ) ||
             target.getAttribute('role') === 'slider');
+
+        const isBlockingModalOpen =
+          st.quickSearchOpen ||
+          st.browserConnectOpen ||
+          Boolean(st.swapSourceTrack) ||
+          Boolean(st.creditsTrack) ||
+          st.eqOpen;
+
+        const isArrowKey =
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown';
 
         if (e.key === 'Escape') {
           if (st.quickSearchOpen) set({ quickSearchOpen: false });
@@ -1115,18 +1136,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         const shortcuts = st.keyboardSettings.shortcuts;
         const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
 
-        // While typing in inputs, only allow modifier-based global commands (e.g. Ctrl+K, F11)
-        if (isTyping && !hasModifier && e.key !== 'F11') return;
+        // While typing in inputs or when a blocking modal (like Quick Search) is open,
+        // only allow modifier-based global commands (e.g. Ctrl+K, F11)
+        if ((isTyping || isBlockingModalOpen) && !hasModifier && e.key !== 'F11') return;
 
-        // Skip arrow-key playback handlers when focused inside EQ nodes or range sliders
-        if (
-          isSliderOrEq &&
-          !hasModifier &&
-          (e.key === 'ArrowLeft' ||
-            e.key === 'ArrowRight' ||
-            e.key === 'ArrowUp' ||
-            e.key === 'ArrowDown')
-        ) {
+        // Skip arrow-key playback handlers when focused inside interactive widgets, menus, dialogs, EQ nodes, or sliders
+        if (isSliderOrEq && !hasModifier && isArrowKey) {
           return;
         }
 
@@ -2018,16 +2033,32 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   openSpotifyEntity: async (uri) => {
     if (!isTauriEnv() || !uri) return null;
     if (uri.includes(':artist:') || uri.includes('/artist/')) {
-      await get().openSpotifyArtist(uri);
+      await get().openArtist(uri);
       return null;
     }
-    return get().previewSpotifyEntity(uri);
+    return get().previewEntity(uri);
   },
 
   previewSpotifyEntity: async (uri) => {
+    return get().previewEntity(uri, 'spotify');
+  },
+
+  openSpotifyArtist: async (uri) => {
+    return get().openArtist(uri, 'spotify');
+  },
+
+  previewEntity: async (uri, source) => {
     if (!isTauriEnv() || !uri) return null;
+    const resolvedSource: TrackSource = uri.startsWith('ytm:')
+      ? 'ytm'
+      : uri.startsWith('soundcloud:')
+        ? 'soundcloud'
+        : uri.startsWith('spotify:')
+          ? 'spotify'
+          : source ?? 'spotify';
+
     if (uri.includes(':artist:') || uri.includes('/artist/')) {
-      await get().openSpotifyArtist(uri);
+      await get().openArtist(uri, resolvedSource);
       return null;
     }
     // If already in user's library, open it right away while refreshing tracks cleanly if needed
@@ -2048,7 +2079,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({ openingEntityUri: uri });
     const task = (async () => {
       try {
-        const pl = await api.spotifyPreviewEntity(uri);
+        const pl =
+          resolvedSource === 'ytm'
+            ? await api.ytmPreviewEntity(uri)
+            : resolvedSource === 'soundcloud'
+              ? await api.soundcloudPreviewEntity(uri)
+              : await api.spotifyPreviewEntity(uri);
         set((st) => ({
           openingEntityUri: null,
           previewPlaylist: pl,
@@ -2059,8 +2095,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         return pl;
       } catch (err) {
         set({ openingEntityUri: null });
+        const label =
+          resolvedSource === 'ytm'
+            ? 'YouTube Music'
+            : resolvedSource === 'soundcloud'
+              ? 'SoundCloud'
+              : 'Spotify';
         get().showToast(
-          `Could not open Spotify item: ${err instanceof Error ? err.message : String(err)}`,
+          `Could not open ${label} item: ${err instanceof Error ? err.message : String(err)}`,
           'error'
         );
         return null;
@@ -2072,8 +2114,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     return task;
   },
 
-  openSpotifyArtist: async (uri) => {
+  openArtist: async (uri, source) => {
     if (!isTauriEnv() || !uri) return null;
+    const resolvedSource: TrackSource = uri.startsWith('ytm:')
+      ? 'ytm'
+      : uri.startsWith('soundcloud:')
+        ? 'soundcloud'
+        : uri.startsWith('spotify:')
+          ? 'spotify'
+          : source ?? 'spotify';
     set((st) => ({
       openingEntityUri: uri,
       artistLoading: true,
@@ -2081,11 +2130,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       ...pushNavHistory(st, { view: 'artist', artistUri: uri }),
     }));
     try {
-      const detail = await api.spotifyGetArtist(uri);
+      const detail =
+        resolvedSource === 'ytm'
+          ? await api.ytmGetArtist(uri)
+          : resolvedSource === 'soundcloud'
+            ? await api.soundcloudGetArtist(uri)
+            : await api.spotifyGetArtist(uri);
       set({
         openingEntityUri: null,
         artistLoading: false,
-        activeArtist: detail,
+        activeArtist: { ...detail, source: detail.source ?? resolvedSource },
         activeView: 'artist',
       });
       return detail;

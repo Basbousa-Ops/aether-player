@@ -121,6 +121,7 @@ export interface SpotifySearchEntity {
   uri: string;
   release_year?: string | null;
   track?: Track | null;
+  source?: TrackSource | null;
 }
 
 export interface SpotifySearchResults {
@@ -142,6 +143,7 @@ export interface SpotifyArtistDetail {
   monthly_listeners?: number | null;
   top_tracks: Track[];
   albums: SpotifySearchEntity[];
+  source?: TrackSource | null;
 }
 
 export interface HomeSection {

@@ -75,6 +75,15 @@ export const api = {
   // SoundCloud (Public API + Optional OAuth Token)
   soundcloudSearch: (query: string, limit?: number) =>
     invoke<Track[]>('soundcloud_search', { query, limit: limit ?? null }),
+  soundcloudSearchAll: (query: string, filter?: string) =>
+    invoke<SpotifySearchResults>('soundcloud_search_all', {
+      query,
+      filter: filter ?? 'all',
+    }),
+  soundcloudPreviewEntity: (uri: string) =>
+    invoke<Playlist>('soundcloud_preview_entity', { uri }),
+  soundcloudGetArtist: (uri: string) =>
+    invoke<SpotifyArtistDetail>('soundcloud_get_artist', { uri }),
   soundcloudGetStatus: () => invoke<SoundCloudAuthStatus>('soundcloud_get_status'),
   soundcloudConnect: (tokenOrCookie: string) =>
     invoke<SoundCloudAuthStatus>('soundcloud_connect', { tokenOrCookie }),
@@ -89,6 +98,15 @@ export const api = {
   ytmHome: () => invoke<HomeSection[]>('ytm_home'),
   ytmSearch: (query: string, filter?: string) =>
     invoke<Track[]>('ytm_search', { query, filter: filter ?? 'songs' }),
+  ytmSearchAll: (query: string, filter?: string) =>
+    invoke<SpotifySearchResults>('ytm_search_all', {
+      query,
+      filter: filter ?? 'all',
+    }),
+  ytmPreviewEntity: (uri: string) =>
+    invoke<Playlist>('ytm_preview_entity', { uri }),
+  ytmGetArtist: (uri: string) =>
+    invoke<SpotifyArtistDetail>('ytm_get_artist', { uri }),
   ytmUpNext: (videoId: string) => invoke<Track[]>('ytm_up_next', { videoId }),
   ytmPlaylist: (playlistIdOrUrl: string) =>
     invoke<Playlist>('ytm_playlist', { playlistIdOrUrl }),

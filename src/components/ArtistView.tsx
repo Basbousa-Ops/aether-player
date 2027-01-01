@@ -16,6 +16,33 @@ import {
 } from 'lucide-react';
 import { formatTime, getThumbnailUrl } from '../lib/format';
 import { usePlayerStore } from '../store/playerStore';
+import type { TrackSource } from '../types/aether';
+
+const ARTIST_SOURCE_BADGE: Record<
+  TrackSource,
+  { label: string; badgeClass: string; dotClass: string }
+> = {
+  spotify: {
+    label: 'Spotify Artist',
+    badgeClass: 'border-emerald-400/35 bg-emerald-500/20 text-emerald-200',
+    dotClass: 'bg-emerald-400',
+  },
+  ytm: {
+    label: 'YouTube Music Artist',
+    badgeClass: 'border-rose-400/35 bg-rose-500/20 text-rose-200',
+    dotClass: 'bg-rose-400',
+  },
+  soundcloud: {
+    label: 'SoundCloud Artist',
+    badgeClass: 'border-orange-400/35 bg-orange-500/20 text-orange-200',
+    dotClass: 'bg-orange-400',
+  },
+  local: {
+    label: 'Local Artist',
+    badgeClass: 'border-sky-400/35 bg-sky-500/20 text-sky-200',
+    dotClass: 'bg-sky-400',
+  },
+};
 
 function formatCompactCount(n: number | null | undefined): string {
   if (!n || !Number.isFinite(n)) return '';
@@ -49,7 +76,7 @@ export const ArtistView: React.FC = () => {
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const addTrackToPlaylist = usePlayerStore((s) => s.addTrackToPlaylist);
   const setSwapSourceTrack = usePlayerStore((s) => s.setSwapSourceTrack);
-  const previewSpotifyEntity = usePlayerStore((s) => s.previewSpotifyEntity);
+  const previewEntity = usePlayerStore((s) => s.previewEntity);
 
   const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<string | null>(null);
 
@@ -78,6 +105,14 @@ export const ArtistView: React.FC = () => {
     );
   }
 
+  const artistSource: TrackSource =
+    artist.source ??
+    (artist.uri.startsWith('ytm:')
+      ? 'ytm'
+      : artist.uri.startsWith('soundcloud:')
+        ? 'soundcloud'
+        : 'spotify');
+  const sourceMeta = ARTIST_SOURCE_BADGE[artistSource] ?? ARTIST_SOURCE_BADGE.spotify;
   const artistBlocked = Boolean(blockedArtists) && isArtistBlocked(artist.name);
   const avatarUrl = getThumbnailUrl(artist.artwork_url, proxyPort, 'hero');
   const headerUrl = artist.header_url
@@ -130,9 +165,11 @@ export const ArtistView: React.FC = () => {
           </div>
 
           <div className="min-w-0 flex-1 space-y-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/20 px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-emerald-200">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              Spotify Artist
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider ${sourceMeta.badgeClass}`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${sourceMeta.dotClass}`} />
+              {sourceMeta.label}
             </span>
             <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white truncate">
               {artist.name}
@@ -364,11 +401,11 @@ export const ArtistView: React.FC = () => {
               return (
                 <div
                   key={`${al.uri}-${idx}`}
-                  onClick={() => void previewSpotifyEntity(al.uri)}
+                  onClick={() => void previewEntity(al.uri, al.source ?? artistSource)}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void previewSpotifyEntity(al.uri);
+                    if (e.key === 'Enter') void previewEntity(al.uri, al.source ?? artistSource);
                   }}
                   className="glass-card group cursor-pointer rounded-2xl p-3 flex flex-col hover:-translate-y-1 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98]"
                 >

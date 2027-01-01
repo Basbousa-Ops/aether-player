@@ -50,6 +50,32 @@ const QUICK_SOURCE_BADGE: Record<TrackSource, { label: string; className: string
   },
 };
 
+function resolveEntitySource(ent: SpotifySearchEntity): TrackSource {
+  if (ent.source) return ent.source;
+  if (ent.uri.startsWith('ytm:')) return 'ytm';
+  if (ent.uri.startsWith('soundcloud:')) return 'soundcloud';
+  return 'spotify';
+}
+
+function interleaveUnique<T>(lists: T[][], getKey: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  const maxLen = lists.reduce((acc, l) => Math.max(acc, l.length), 0);
+  for (let i = 0; i < maxLen; i += 1) {
+    for (const list of lists) {
+      if (i < list.length) {
+        const item = list[i];
+        const key = getKey(item);
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(item);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 interface PaletteItem {
   id: string;
   section: string;
@@ -72,8 +98,8 @@ export const QuickSearchModal: React.FC = () => {
   const navigateToSearch = usePlayerStore((s) => s.navigateToSearch);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const openPlaylist = usePlayerStore((s) => s.openPlaylist);
-  const previewSpotifyEntity = usePlayerStore((s) => s.previewSpotifyEntity);
-  const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
+  const previewEntity = usePlayerStore((s) => s.previewEntity);
+  const openArtist = usePlayerStore((s) => s.openArtist);
 
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SearchSourceFilter>('all');
@@ -115,8 +141,13 @@ export const QuickSearchModal: React.FC = () => {
       if (!isTauriEnv()) return;
       setLoading(true);
       try {
-        if (sourceFilter === 'spotify') {
-          const res = await api.spotifySearchAll(trimmed, 'all');
+        if (sourceFilter === 'spotify' || sourceFilter === 'ytm' || sourceFilter === 'soundcloud') {
+          const res =
+            sourceFilter === 'spotify'
+              ? await api.spotifySearchAll(trimmed, 'all')
+              : sourceFilter === 'ytm'
+                ? await api.ytmSearchAll(trimmed, 'all')
+                : await api.soundcloudSearchAll(trimmed, 'all');
           if (reqId === reqIdRef.current) {
             setLiveTracks(res.tracks.slice(0, 6));
             setLivePlaylists(res.playlists.slice(0, 3));
@@ -124,26 +155,57 @@ export const QuickSearchModal: React.FC = () => {
             setLiveArtists(res.artists.slice(0, 2));
           }
         } else if (sourceFilter === 'all') {
-          const [spRes, unifiedTracks] = await Promise.all([
+          const [spRes, ytmRes, scRes, localTracks] = await Promise.all([
             api.spotifySearchAll(trimmed, 'all').catch(() => null),
-            api.unifiedSearch(trimmed, 'all', 'songs').catch(() => [] as Track[]),
+            api.ytmSearchAll(trimmed, 'all').catch(() => null),
+            api.soundcloudSearchAll(trimmed, 'all').catch(() => null),
+            api.unifiedSearch(trimmed, 'local', 'songs').catch(() => [] as Track[]),
           ]);
           if (reqId === reqIdRef.current) {
-            const seen = new Set<string>();
-            const merged: Track[] = [];
-            for (const tr of [...unifiedTracks, ...(spRes?.tracks ?? [])]) {
-              if (!seen.has(tr.id)) {
-                seen.add(tr.id);
-                merged.push(tr);
-              }
-            }
-            setLiveTracks(merged.slice(0, 8));
-            setLivePlaylists(spRes?.playlists.slice(0, 3) ?? []);
-            setLiveAlbums(spRes?.albums.slice(0, 2) ?? []);
-            setLiveArtists(spRes?.artists.slice(0, 2) ?? []);
+            setLiveTracks(
+              interleaveUnique(
+                [
+                  spRes?.tracks ?? [],
+                  ytmRes?.tracks ?? [],
+                  scRes?.tracks ?? [],
+                  localTracks,
+                ],
+                (t) => t.id
+              ).slice(0, 8)
+            );
+            setLivePlaylists(
+              interleaveUnique(
+                [
+                  spRes?.playlists ?? [],
+                  ytmRes?.playlists ?? [],
+                  scRes?.playlists ?? [],
+                ],
+                (e) => e.uri
+              ).slice(0, 4)
+            );
+            setLiveAlbums(
+              interleaveUnique(
+                [
+                  spRes?.albums ?? [],
+                  ytmRes?.albums ?? [],
+                  scRes?.albums ?? [],
+                ],
+                (e) => e.uri
+              ).slice(0, 3)
+            );
+            setLiveArtists(
+              interleaveUnique(
+                [
+                  spRes?.artists ?? [],
+                  ytmRes?.artists ?? [],
+                  scRes?.artists ?? [],
+                ],
+                (e) => e.uri
+              ).slice(0, 3)
+            );
           }
         } else {
-          const tracks = await api.unifiedSearch(trimmed, sourceFilter, 'songs');
+          const tracks = await api.unifiedSearch(trimmed, 'local', 'songs');
           if (reqId === reqIdRef.current) {
             setLiveTracks(tracks.slice(0, 8));
             setLivePlaylists([]);
@@ -193,57 +255,60 @@ export const QuickSearchModal: React.FC = () => {
       });
     }
 
-    // Live Spotify Playlists
+    // Live Playlists
     if (livePlaylists.length > 0) {
       livePlaylists.forEach((pl, idx) => {
+        const src = resolveEntitySource(pl);
         out.push({
-          id: `sp-pl-${pl.uri}-${idx}`,
+          id: `ent-pl-${pl.uri}-${idx}`,
           section: 'Playlists',
           title: pl.title,
           subtitle: pl.subtitle,
-          source: 'spotify',
+          source: src,
           artworkUrl: pl.artwork_url,
-          icon: <ListMusic className="h-4 w-4 text-emerald-300" />,
+          icon: <ListMusic className="h-4 w-4 text-white/65" />,
           onSelect: () => {
-            void previewSpotifyEntity(pl.uri);
+            void previewEntity(pl.uri, src);
             close();
           },
         });
       });
     }
 
-    // Live Spotify Albums
+    // Live Albums
     if (liveAlbums.length > 0) {
       liveAlbums.forEach((al, idx) => {
+        const src = resolveEntitySource(al);
         out.push({
-          id: `sp-al-${al.uri}-${idx}`,
+          id: `ent-al-${al.uri}-${idx}`,
           section: 'Albums',
           title: al.title,
           subtitle: al.subtitle,
-          source: 'spotify',
+          source: src,
           artworkUrl: al.artwork_url,
-          icon: <Disc3 className="h-4 w-4 text-emerald-300" />,
+          icon: <Disc3 className="h-4 w-4 text-white/65" />,
           onSelect: () => {
-            void previewSpotifyEntity(al.uri);
+            void previewEntity(al.uri, src);
             close();
           },
         });
       });
     }
 
-    // Live Spotify Artists
+    // Live Artists
     if (liveArtists.length > 0) {
       liveArtists.forEach((ar, idx) => {
+        const src = resolveEntitySource(ar);
         out.push({
-          id: `sp-ar-${ar.uri}-${idx}`,
+          id: `ent-ar-${ar.uri}-${idx}`,
           section: 'Artists',
           title: ar.title,
-          subtitle: 'Artist',
-          source: 'spotify',
+          subtitle: ar.subtitle || 'Artist',
+          source: src,
           artworkUrl: ar.artwork_url,
-          icon: <User className="h-4 w-4 text-emerald-300" />,
+          icon: <User className="h-4 w-4 text-white/65" />,
           onSelect: () => {
-            void openSpotifyArtist(ar.uri);
+            void openArtist(ar.uri, src);
             close();
           },
         });
@@ -308,8 +373,8 @@ export const QuickSearchModal: React.FC = () => {
     liveArtists,
     setQuickSearchOpen,
     openPlaylist,
-    previewSpotifyEntity,
-    openSpotifyArtist,
+    previewEntity,
+    openArtist,
     playTrack,
   ]);
 

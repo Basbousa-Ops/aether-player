@@ -86,6 +86,32 @@ const EMPTY_RESULTS: SpotifySearchResults = {
   artists: [],
 };
 
+function resolveEntitySource(ent: SpotifySearchEntity): TrackSource {
+  if (ent.source) return ent.source;
+  if (ent.uri.startsWith('ytm:')) return 'ytm';
+  if (ent.uri.startsWith('soundcloud:')) return 'soundcloud';
+  return 'spotify';
+}
+
+function interleaveUnique<T>(lists: T[][], getKey: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  const maxLen = lists.reduce((acc, l) => Math.max(acc, l.length), 0);
+  for (let i = 0; i < maxLen; i += 1) {
+    for (const list of lists) {
+      if (i < list.length) {
+        const item = list[i];
+        const key = getKey(item);
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(item);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export const SearchView: React.FC = () => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
@@ -103,8 +129,8 @@ export const SearchView: React.FC = () => {
   const setSwapSourceTrack = usePlayerStore((s) => s.setSwapSourceTrack);
   const importSpotifyUrl = usePlayerStore((s) => s.importSpotifyUrl);
   const importYtmPlaylist = usePlayerStore((s) => s.importYtmPlaylist);
-  const previewSpotifyEntity = usePlayerStore((s) => s.previewSpotifyEntity);
-  const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
+  const previewEntity = usePlayerStore((s) => s.previewEntity);
+  const openArtist = usePlayerStore((s) => s.openArtist);
 
   const [query, setQuery] = useState(storeSearchQuery);
   const [sourceFilter, setSourceFilter] = useState<SearchSourceFilter>('all');
@@ -156,25 +182,41 @@ export const SearchView: React.FC = () => {
     if (activeSource === 'spotify') {
       return await api.spotifySearchAll(trimmed, activeTab);
     }
+    if (activeSource === 'ytm') {
+      return await api.ytmSearchAll(trimmed, activeTab);
+    }
+    if (activeSource === 'soundcloud') {
+      return await api.soundcloudSearchAll(trimmed, activeTab);
+    }
     if (activeSource === 'all') {
-      const [spRes, unifiedTracks] = await Promise.all([
+      const [spRes, ytmRes, scRes, localTracks] = await Promise.all([
         api.spotifySearchAll(trimmed, activeTab).catch(() => EMPTY_RESULTS),
-        api.unifiedSearch(trimmed, 'all', 'songs').catch(() => [] as Track[]),
+        api.ytmSearchAll(trimmed, activeTab).catch(() => EMPTY_RESULTS),
+        api.soundcloudSearchAll(trimmed, activeTab).catch(() => EMPTY_RESULTS),
+        api.unifiedSearch(trimmed, 'local', 'songs').catch(() => [] as Track[]),
       ]);
-      const seen = new Set<string>();
-      const mergedTracks: Track[] = [];
-      for (const tr of [...unifiedTracks, ...spRes.tracks]) {
-        if (!seen.has(tr.id)) {
-          seen.add(tr.id);
-          mergedTracks.push(tr);
-        }
-      }
       return {
-        ...spRes,
-        tracks: mergedTracks,
+        top_result:
+          spRes.top_result ?? ytmRes.top_result ?? scRes.top_result ?? null,
+        tracks: interleaveUnique(
+          [spRes.tracks, ytmRes.tracks, scRes.tracks, localTracks],
+          (t) => t.id
+        ),
+        playlists: interleaveUnique(
+          [spRes.playlists, ytmRes.playlists, scRes.playlists],
+          (e) => e.uri
+        ),
+        albums: interleaveUnique(
+          [spRes.albums, ytmRes.albums, scRes.albums],
+          (e) => e.uri
+        ),
+        artists: interleaveUnique(
+          [spRes.artists, ytmRes.artists, scRes.artists],
+          (e) => e.uri
+        ),
       };
     }
-    const tracks = await api.unifiedSearch(trimmed, activeSource, 'songs');
+    const tracks = await api.unifiedSearch(trimmed, 'local', 'songs');
     return {
       ...EMPTY_RESULTS,
       tracks,
@@ -252,11 +294,12 @@ export const SearchView: React.FC = () => {
       void playTrack(ent.track, results.tracks.length > 0 ? results.tracks : [ent.track]);
       return;
     }
+    const src = resolveEntitySource(ent);
     if (ent.kind === 'artist') {
-      void openSpotifyArtist(ent.uri);
+      void openArtist(ent.uri, src);
       return;
     }
-    void previewSpotifyEntity(ent.uri);
+    void previewEntity(ent.uri, src);
   };
 
   const hasAnyResults =
@@ -271,6 +314,7 @@ export const SearchView: React.FC = () => {
     const isSaved = playlists.some((p) => p.id === ent.uri);
     const isOpening = openingEntityUri === ent.uri;
     const art = getThumbnailUrl(ent.artwork_url, proxyPort, 'card');
+    const srcBadge = SOURCE_BADGE_META[resolveEntitySource(ent)];
 
     return (
       <div
@@ -355,6 +399,15 @@ export const SearchView: React.FC = () => {
         >
           {ent.subtitle}
         </div>
+        {srcBadge && (
+          <div className={`mt-2 flex ${isArtist ? 'justify-center' : 'justify-start'}`}>
+            <span
+              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[9.5px] font-bold leading-none ${srcBadge.className}`}
+            >
+              {srcBadge.label}
+            </span>
+          </div>
+        )}
       </div>
     );
   };
@@ -660,7 +713,7 @@ export const SearchView: React.FC = () => {
               type="button"
               onClick={() => {
                 setSourceFilter(s.id);
-                if (s.id !== 'all' && s.id !== 'spotify') {
+                if (s.id === 'local') {
                   setTab('songs');
                 }
               }}
@@ -675,8 +728,8 @@ export const SearchView: React.FC = () => {
           ))}
         </div>
 
-        {/* Spotify Category Filter Pills */}
-        {(sourceFilter === 'all' || sourceFilter === 'spotify') && (
+        {/* Category Filter Pills */}
+        {sourceFilter !== 'local' && (
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
@@ -778,9 +831,19 @@ export const SearchView: React.FC = () => {
                                 {top.title}
                               </div>
                               <div className="flex flex-wrap items-center gap-2 text-xs text-white/60">
-                                <span className="rounded-full border border-emerald-400/35 bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200">
+                                <span className="rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/90">
                                   {top.kind === 'track' ? 'Song' : top.kind}
                                 </span>
+                                {(() => {
+                                  const topBadge = SOURCE_BADGE_META[resolveEntitySource(top)];
+                                  return topBadge ? (
+                                    <span
+                                      className={`rounded-full border px-2 py-0.5 text-[10px] font-bold leading-none ${topBadge.className}`}
+                                    >
+                                      {topBadge.label}
+                                    </span>
+                                  ) : null;
+                                })()}
                                 <span className="truncate">{top.subtitle}</span>
                               </div>
                             </div>

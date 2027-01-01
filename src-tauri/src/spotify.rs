@@ -1512,6 +1512,7 @@ fn parse_pathfinder_playlist_entity(data: &Value) -> Option<SpotifySearchEntity>
         uri,
         release_year: None,
         track: None,
+        source: Some("spotify".to_string()),
     })
 }
 
@@ -1562,6 +1563,7 @@ fn parse_pathfinder_album_entity(data: &Value) -> Option<SpotifySearchEntity> {
         uri,
         release_year,
         track: None,
+        source: Some("spotify".to_string()),
     })
 }
 
@@ -1590,6 +1592,7 @@ fn parse_pathfinder_artist_entity(data: &Value) -> Option<SpotifySearchEntity> {
         uri,
         release_year: None,
         track: None,
+        source: Some("spotify".to_string()),
     })
 }
 
@@ -1627,6 +1630,7 @@ fn parse_pathfinder_search_entity(data: &Value) -> Option<SpotifySearchEntity> {
                     .and_then(|d| d.get(0..4))
                     .map(|s| s.to_string()),
                 track: Some(t),
+                source: Some("spotify".to_string()),
             })
         }
         _ => None,
@@ -2109,6 +2113,7 @@ pub async fn spotify_get_artist(
         monthly_listeners,
         top_tracks,
         albums,
+        source: Some("spotify".to_string()),
     })
 }
 

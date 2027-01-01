@@ -228,6 +228,34 @@ async fn soundcloud_sync_library(
     soundcloud::soundcloud_sync_library(&app_state.db, &http).await
 }
 
+#[tauri::command]
+async fn soundcloud_search_all(
+    app_state: State<'_, AppState>,
+    query: String,
+    filter: Option<String>,
+) -> Result<SpotifySearchResults, String> {
+    let http = app_state.http_client().await;
+    soundcloud::soundcloud_search_all(&http, &query, filter.as_deref().unwrap_or("all")).await
+}
+
+#[tauri::command]
+async fn soundcloud_preview_entity(
+    app_state: State<'_, AppState>,
+    uri: String,
+) -> Result<Playlist, String> {
+    let http = app_state.http_client().await;
+    soundcloud::soundcloud_preview_entity(&app_state.db, &http, &uri).await
+}
+
+#[tauri::command]
+async fn soundcloud_get_artist(
+    app_state: State<'_, AppState>,
+    uri: String,
+) -> Result<SpotifyArtistDetail, String> {
+    let http = app_state.http_client().await;
+    soundcloud::soundcloud_get_artist(&app_state.db, &http, &uri).await
+}
+
 // ─── YouTube Music Commands ───────────────────────────────────────────────────
 
 #[tauri::command]
@@ -286,6 +314,40 @@ async fn ytm_playlist(
     let http = app_state.http_client().await;
     let playlist = ytm::ytm_playlist(&app_state.db, &http, &playlist_id_or_url).await?;
     app_state.db.upsert_playlist_with_tracks(&playlist)
+}
+
+#[tauri::command]
+async fn ytm_search_all(
+    app_state: State<'_, AppState>,
+    query: String,
+    filter: Option<String>,
+) -> Result<SpotifySearchResults, String> {
+    let http = app_state.http_client().await;
+    ytm::ytm_search_all(
+        &app_state.db,
+        &http,
+        &query,
+        filter.as_deref().unwrap_or("all"),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn ytm_preview_entity(
+    app_state: State<'_, AppState>,
+    uri: String,
+) -> Result<Playlist, String> {
+    let http = app_state.http_client().await;
+    ytm::ytm_preview_entity(&app_state.db, &http, &uri).await
+}
+
+#[tauri::command]
+async fn ytm_get_artist(
+    app_state: State<'_, AppState>,
+    uri: String,
+) -> Result<SpotifyArtistDetail, String> {
+    let http = app_state.http_client().await;
+    ytm::ytm_get_artist(&app_state.db, &http, &uri).await
 }
 
 // ─── Audio Streaming & Matching Commands ──────────────────────────────────────
@@ -1664,6 +1726,9 @@ pub fn run() {
             soundcloud_connect,
             soundcloud_disconnect,
             soundcloud_sync_library,
+            soundcloud_search_all,
+            soundcloud_preview_entity,
+            soundcloud_get_artist,
             ytm_get_status,
             ytm_login_window,
             ytm_disconnect,
@@ -1672,6 +1737,9 @@ pub fn run() {
             ytm_search,
             ytm_up_next,
             ytm_playlist,
+            ytm_search_all,
+            ytm_preview_entity,
+            ytm_get_artist,
             resolve_stream,
             prefetch_stream,
             search_audio_matches,

@@ -7,7 +7,10 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 use crate::db::Database;
-use crate::models::{Playlist, SoundCloudAuthStatus, Track};
+use crate::models::{
+    Playlist, SoundCloudAuthStatus, SpotifyArtistDetail, SpotifySearchEntity, SpotifySearchResults,
+    Track,
+};
 
 const SC_API_BASE: &str = "https://api-v2.soundcloud.com";
 const SC_WEB_URL: &str = "https://soundcloud.com";
@@ -703,4 +706,447 @@ pub async fn soundcloud_toggle_like(
         ));
     }
     Ok(())
+}
+
+// ─── Rich Entity Search, Preview & Artist Detail ──────────────────────────────
+
+fn parse_sc_playlist_entity(val: &Value) -> Option<SpotifySearchEntity> {
+    let id = val
+        .get("id")
+        .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)))?;
+    if id <= 0 {
+        return None;
+    }
+    let title = val
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let is_album = val
+        .get("is_album")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let kind = if is_album { "album" } else { "playlist" };
+    let uri = format!("soundcloud:{kind}:{id}");
+    let user = val
+        .pointer("/user/username")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let track_count = val.get("track_count").and_then(|v| v.as_i64()).unwrap_or(0);
+    let release_year = val
+        .get("release_date")
+        .or_else(|| val.get("created_at"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.get(0..4))
+        .map(|s| s.to_string());
+    let subtitle = match (user.is_empty(), track_count > 0) {
+        (false, true) => format!("By {user} · {track_count} tracks"),
+        (false, false) => format!("By {user}"),
+        (true, true) => format!("{track_count} tracks"),
+        (true, false) => {
+            if is_album {
+                "SoundCloud Album".to_string()
+            } else {
+                "SoundCloud Playlist".to_string()
+            }
+        }
+    };
+    let description = val
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let raw_art = val
+        .get("artwork_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            val.pointer("/tracks/0/artwork_url")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            val.pointer("/user/avatar_url")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or("");
+
+    Some(SpotifySearchEntity {
+        id: uri.clone(),
+        kind: kind.to_string(),
+        title,
+        subtitle,
+        description,
+        artwork_url: upscale_artwork(raw_art),
+        uri,
+        release_year,
+        track: None,
+        source: Some("soundcloud".to_string()),
+    })
+}
+
+fn parse_sc_user_entity(val: &Value) -> Option<SpotifySearchEntity> {
+    let id = val
+        .get("id")
+        .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)))?;
+    if id <= 0 {
+        return None;
+    }
+    let username = val
+        .get("username")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let followers = val
+        .get("followers_count")
+        .and_then(|v| v.as_i64())
+        .and_then(format_play_count);
+    let subtitle = match followers {
+        Some(f) => format!("Artist · {f} followers"),
+        None => "Artist".to_string(),
+    };
+    let avatar = val
+        .get("avatar_url")
+        .and_then(|v| v.as_str())
+        .map(upscale_artwork)
+        .unwrap_or_default();
+    let uri = format!("soundcloud:artist:{id}");
+
+    Some(SpotifySearchEntity {
+        id: uri.clone(),
+        kind: "artist".to_string(),
+        title: username,
+        subtitle,
+        description: None,
+        artwork_url: avatar,
+        uri,
+        release_year: None,
+        track: None,
+        source: Some("soundcloud".to_string()),
+    })
+}
+
+pub async fn soundcloud_search_all(
+    http: &Client,
+    query: &str,
+    filter: &str,
+) -> Result<SpotifySearchResults, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(SpotifySearchResults {
+            top_result: None,
+            tracks: Vec::new(),
+            playlists: Vec::new(),
+            albums: Vec::new(),
+            artists: Vec::new(),
+        });
+    }
+
+    let f = filter.trim().to_ascii_lowercase();
+    let encoded = urlencoding::encode(trimmed);
+    tracing::info!("[SoundCloud] Rich search '{}' (filter={})", trimmed, f);
+
+    let want_tracks = f == "all" || f == "songs";
+    let want_playlists = f == "all" || f == "playlists" || f == "albums";
+    let want_artists = f == "all" || f == "artists";
+
+    let tracks_path = format!("/search/tracks?q={encoded}&limit=20&offset=0");
+    let playlists_path = format!("/search/playlists?q={encoded}&limit=20&offset=0");
+    let users_path = format!("/search/users?q={encoded}&limit=20&offset=0");
+
+    let (tracks_res, playlists_res, users_res) = tokio::join!(
+        async {
+            if want_tracks {
+                sc_get_json(http, &tracks_path, None).await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if want_playlists {
+                sc_get_json(http, &playlists_path, None).await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if want_artists {
+                sc_get_json(http, &users_path, None).await.ok()
+            } else {
+                None
+            }
+        },
+    );
+
+    let tracks: Vec<Track> = tracks_res
+        .and_then(|d| d.get("collection").and_then(|v| v.as_array()).cloned())
+        .map(|arr| arr.iter().filter_map(parse_sc_track).collect())
+        .unwrap_or_default();
+
+    let mut playlists: Vec<SpotifySearchEntity> = Vec::new();
+    let mut albums: Vec<SpotifySearchEntity> = Vec::new();
+    if let Some(arr) = playlists_res
+        .and_then(|d| d.get("collection").and_then(|v| v.as_array()).cloned())
+    {
+        for item in &arr {
+            if let Some(ent) = parse_sc_playlist_entity(item) {
+                if ent.kind == "album" {
+                    if f == "all" || f == "albums" {
+                        albums.push(ent);
+                    }
+                } else if f == "all" || f == "playlists" {
+                    playlists.push(ent);
+                }
+            }
+        }
+    }
+
+    let artists: Vec<SpotifySearchEntity> = users_res
+        .and_then(|d| d.get("collection").and_then(|v| v.as_array()).cloned())
+        .map(|arr| arr.iter().filter_map(parse_sc_user_entity).collect())
+        .unwrap_or_default();
+
+    let q_lower = trimmed.to_ascii_lowercase();
+    let top_result = artists
+        .first()
+        .filter(|a| a.title.to_ascii_lowercase().contains(&q_lower))
+        .cloned()
+        .or_else(|| {
+            tracks.first().map(|t| SpotifySearchEntity {
+                id: t.id.clone(),
+                kind: "track".to_string(),
+                title: t.title.clone(),
+                subtitle: t.artist.clone(),
+                description: if t.album.is_empty() {
+                    None
+                } else {
+                    Some(t.album.clone())
+                },
+                artwork_url: t.artwork_url.clone(),
+                uri: t.id.clone(),
+                release_year: t
+                    .release_date
+                    .as_deref()
+                    .and_then(|d| d.get(0..4))
+                    .map(|s| s.to_string()),
+                track: Some(t.clone()),
+                source: Some("soundcloud".to_string()),
+            })
+        })
+        .or_else(|| artists.first().cloned())
+        .or_else(|| playlists.first().cloned())
+        .or_else(|| albums.first().cloned());
+
+    tracing::info!(
+        "[SoundCloud] Rich search '{}' -> tracks={}, playlists={}, albums={}, artists={}",
+        trimmed,
+        tracks.len(),
+        playlists.len(),
+        albums.len(),
+        artists.len()
+    );
+
+    Ok(SpotifySearchResults {
+        top_result,
+        tracks,
+        playlists,
+        albums,
+        artists,
+    })
+}
+
+pub async fn soundcloud_preview_entity(
+    db: &Database,
+    http: &Client,
+    uri: &str,
+) -> Result<Playlist, String> {
+    let trimmed = uri.trim();
+    let is_album = trimmed.starts_with("soundcloud:album:");
+    let clean_id: String = trimmed
+        .strip_prefix("soundcloud:playlist:")
+        .or_else(|| trimmed.strip_prefix("soundcloud:album:"))
+        .unwrap_or(trimmed)
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    if clean_id.is_empty() {
+        return Err(format!("Invalid SoundCloud playlist/album URI: {uri}"));
+    }
+
+    let oauth_token = db
+        .get_setting(KEY_SC_TOKEN)
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+
+    let path = format!("/playlists/{clean_id}");
+    let item = sc_get_json(http, &path, oauth_token.as_deref()).await?;
+
+    let name = item
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("SoundCloud Playlist")
+        .to_string();
+    let description = item
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let source_url = item
+        .get("permalink_url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut missing_ids: Vec<String> = Vec::new();
+    if let Some(raw_tracks) = item.get("tracks").and_then(|v| v.as_array()) {
+        for rt in raw_tracks {
+            if let Some(parsed) = parse_sc_track(rt) {
+                tracks.push(parsed);
+            } else if let Some(tid) = rt
+                .get("id")
+                .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)))
+            {
+                missing_ids.push(tid.to_string());
+            }
+        }
+    }
+
+    for chunk in missing_ids.chunks(50) {
+        let ids_param = chunk.join(",");
+        let batch_path = format!("/tracks?ids={ids_param}");
+        if let Ok(batch_val) = sc_get_json(http, &batch_path, oauth_token.as_deref()).await {
+            if let Some(arr) = batch_val.as_array() {
+                for t in arr.iter().filter_map(parse_sc_track) {
+                    tracks.push(t);
+                }
+            }
+        }
+    }
+
+    let artwork_url = item
+        .get("artwork_url")
+        .and_then(|v| v.as_str())
+        .map(upscale_artwork)
+        .filter(|s| !s.is_empty())
+        .or_else(|| tracks.first().map(|t| t.artwork_url.clone()))
+        .unwrap_or_default();
+
+    let kind = if is_album { "album" } else { "playlist" };
+    Ok(Playlist {
+        id: format!("soundcloud:{kind}:{clean_id}"),
+        name,
+        description,
+        source: "soundcloud".to_string(),
+        source_url,
+        artwork_url,
+        track_count: tracks.len(),
+        tracks,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+pub async fn soundcloud_get_artist(
+    db: &Database,
+    http: &Client,
+    uri: &str,
+) -> Result<SpotifyArtistDetail, String> {
+    let trimmed = uri.trim();
+    let user_id: String = trimmed
+        .strip_prefix("soundcloud:artist:")
+        .unwrap_or(trimmed)
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    if user_id.is_empty() {
+        return Err(format!("Invalid SoundCloud artist URI: {uri}"));
+    }
+
+    let oauth_token = db
+        .get_setting(KEY_SC_TOKEN)
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+
+    let user_path = format!("/users/{user_id}");
+    let toptracks_path = format!("/users/{user_id}/toptracks?limit=15");
+    let playlists_path = format!("/users/{user_id}/playlists?limit=12");
+
+    let (user_res, toptracks_res, playlists_res) = tokio::join!(
+        sc_get_json(http, &user_path, oauth_token.as_deref()),
+        sc_get_json(http, &toptracks_path, oauth_token.as_deref()),
+        sc_get_json(http, &playlists_path, oauth_token.as_deref()),
+    );
+
+    let user_json = user_res?;
+    let name = user_json
+        .get("username")
+        .and_then(|v| v.as_str())
+        .unwrap_or("SoundCloud Artist")
+        .to_string();
+    let bio = user_json
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let followers = user_json.get("followers_count").and_then(|v| v.as_i64());
+    let artwork_url = user_json
+        .get("avatar_url")
+        .and_then(|v| v.as_str())
+        .map(upscale_artwork)
+        .unwrap_or_default();
+    let header_url = user_json
+        .pointer("/visuals/visuals/0/visual_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string());
+
+    let mut top_tracks: Vec<Track> = toptracks_res
+        .ok()
+        .and_then(|d| d.get("collection").and_then(|v| v.as_array()).cloned())
+        .map(|arr| arr.iter().filter_map(parse_sc_track).collect())
+        .unwrap_or_default();
+
+    if top_tracks.is_empty() {
+        let fallback_path = format!("/users/{user_id}/tracks?limit=15");
+        if let Ok(fallback_json) = sc_get_json(http, &fallback_path, oauth_token.as_deref()).await {
+            top_tracks = fallback_json
+                .get("collection")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(parse_sc_track).collect())
+                .unwrap_or_default();
+        }
+    }
+
+    let albums: Vec<SpotifySearchEntity> = playlists_res
+        .ok()
+        .and_then(|d| d.get("collection").and_then(|v| v.as_array()).cloned())
+        .map(|arr| arr.iter().filter_map(parse_sc_playlist_entity).collect())
+        .unwrap_or_default();
+
+    tracing::info!(
+        "[SoundCloud] Loaded artist '{}' (top_tracks={}, albums={})",
+        name,
+        top_tracks.len(),
+        albums.len()
+    );
+
+    Ok(SpotifyArtistDetail {
+        id: user_id.clone(),
+        uri: format!("soundcloud:artist:{user_id}"),
+        name,
+        artwork_url,
+        header_url,
+        bio,
+        followers,
+        monthly_listeners: None,
+        top_tracks,
+        albums,
+        source: Some("soundcloud".to_string()),
+    })
 }

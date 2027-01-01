@@ -134,6 +134,8 @@ pub struct SpotifySearchEntity {
     pub uri: String,
     pub release_year: Option<String>,
     pub track: Option<Track>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +159,8 @@ pub struct SpotifyArtistDetail {
     pub monthly_listeners: Option<i64>,
     pub top_tracks: Vec<Track>,
     pub albums: Vec<SpotifySearchEntity>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
