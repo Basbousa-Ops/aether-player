@@ -12,7 +12,7 @@ export const RecentsView: React.FC = () => {
   const recents = stats?.recent_plays ?? [];
 
   return (
-    <div className="aether-scroll h-full overflow-y-auto px-2 pb-8 space-y-5">
+    <div className="aether-scroll h-full overflow-y-auto px-4 pt-3 pb-8 space-y-5">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-white flex items-center gap-2.5">

@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { audioEngine } from '../lib/audioEngine';
+import { powerManager } from '../lib/powerManager';
 import { api, isTauriEnv } from '../lib/tauri';
 import {
   formatReleaseDate,
@@ -37,7 +38,9 @@ import {
   getThumbnailUrl,
   isRtlText,
 } from '../lib/format';
+import { useT } from '../lib/i18n';
 import {
+  computeLineFillProgress,
   computeLineWords,
   findActiveLineIndex,
   getWordFillStyle,
@@ -99,7 +102,7 @@ interface RightPanelProps {
   onClose?: () => void;
 }
 
-export const RightPanel: React.FC<RightPanelProps> = ({
+export const RightPanel: React.FC<RightPanelProps> = React.memo(({
   open: propOpen,
   tab: propTab,
   onTabChange,
@@ -138,6 +141,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     (s) => s.lastStreamResolution as StreamResolution | null
   );
   const storeAudioFx = usePlayerStore((s) => s.audioFx);
+  const cinemaOpen = usePlayerStore((s) => s.cinemaOpen);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
@@ -148,6 +152,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
   const navigateToSearch = usePlayerStore((s) => s.navigateToSearch);
+  const { t } = useT();
 
   const [livePosMs, setLivePosMs] = useState(() => audioEngine.getCurrentTimeMs());
   const [artistDetail, setArtistDetail] = useState<SpotifyArtistDetail | null>(null);
@@ -158,20 +163,22 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const lastTrackedLineIdxRef = useRef<number>(-1);
 
   useEffect(() => {
-    if (!open || tab !== 'lyrics') return;
-    const initialMs = audioEngine.getCurrentTimeMs();
-    setLivePosMs(initialMs);
+    if (!open || tab !== 'lyrics' || cinemaOpen) return;
+    if (!powerManager.isSleeping()) {
+      setLivePosMs(audioEngine.getCurrentTimeMs());
+    }
     const lines = lyrics?.lines ?? [];
     const offset = lyrics?.offset_ms ?? 0;
     const synced = lyrics?.sync_type === 'word' || lyrics?.sync_type === 'line';
     const needsSmooth =
       lyricsSettings.highlightMode === 'word' || lyricsSettings.highlightMode === 'fill';
+    const initialMs = audioEngine.getCurrentTimeMs();
     lastTrackedLineIdxRef.current =
       synced && lines.length > 0 ? findActiveLineIndex(lines, initialMs + offset) : -1;
 
     let lastEmitAt = 0;
-    return audioEngine.subscribeTime((ms) => {
-      if (document.hidden) return;
+    const unsubTime = audioEngine.subscribeTime((ms) => {
+      if (powerManager.isSleeping()) return;
       if (needsSmooth) {
         const now = performance.now();
         if (now - lastEmitAt < 66) return;
@@ -186,7 +193,21 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         setLivePosMs(ms);
       }
     });
-  }, [open, tab, lyrics, lyricsSettings.highlightMode]);
+
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (!ps.sleeping) {
+        const curMs = audioEngine.getCurrentTimeMs();
+        lastTrackedLineIdxRef.current =
+          synced && lines.length > 0 ? findActiveLineIndex(lines, curMs + offset) : -1;
+        setLivePosMs(curMs);
+      }
+    });
+
+    return () => {
+      unsubTime();
+      unsubPower();
+    };
+  }, [open, tab, cinemaOpen, lyrics, lyricsSettings.highlightMode]);
 
   const primaryArtist = useMemo(() => {
     if (!currentTrack?.artist) return '';
@@ -264,7 +285,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   }, [isSynced, syncedLines, effectiveMs]);
 
   useEffect(() => {
-    if (open && tab === 'lyrics' && activeLineRef.current) {
+    if (open && tab === 'lyrics' && !powerManager.isSleeping() && activeLineRef.current) {
       activeLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [activeLineIdx, tab, open]);
@@ -276,8 +297,6 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       setVisibleQueueCount(40);
     }
   }, [open, tab, queueIndex, queue.length]);
-
-  if (!open) return null;
 
   const cardArtUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'card', artworkQuality);
   const heroArtUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'hero', artworkQuality);
@@ -337,9 +356,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         <div className="flex min-w-0 items-center gap-1 rounded-full bg-white/[0.05] border border-white/[0.07] p-0.5">
           {(
             [
-              ['queue', 'Queue'],
-              ['lyrics', 'Lyrics'],
-              ['details', 'Details'],
+              ['queue', t('rightPanel.queue')],
+              ['lyrics', t('rightPanel.lyrics')],
+              ['details', t('rightPanel.details')],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -397,7 +416,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             {currentTrack && (
               <div className="space-y-1.5">
                 <div className="text-[10.5px] font-bold uppercase tracking-wider text-white/45 px-1">
-                  Now Playing
+                  {t('rightPanel.nowPlaying')}
                 </div>
                 <div className="flex items-center gap-2.5 rounded-xl bg-white/[0.08] border border-white/[0.09] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] p-2">
                   <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white/10">
@@ -423,7 +442,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
             <div className="space-y-1.5">
               <div className="text-[10.5px] font-bold uppercase tracking-wider text-white/45 px-1">
-                Up Next ({upNext.length})
+                {t('rightPanel.upNext')} ({upNext.length})
               </div>
               {upNext.length === 0 ? (
                 <div className="py-8 text-center text-xs text-white/45">
@@ -489,11 +508,25 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             transition={{ duration: 0.16, ease: APPLE_EASE }}
             className="space-y-3 lyrics-font-surface"
           >
-            <div className="flex items-center justify-between text-[11px] text-white/55 px-1">
-              <span>
-                {isSynced ? 'Synced' : lyrics ? 'Unsynced' : 'No lyrics'}
-              </span>
-              <div className="flex items-center gap-1">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-white/55 px-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <span>
+                  {isSynced ? 'Synced' : lyrics ? 'Unsynced' : 'No lyrics'}
+                </span>
+                {currentTrack && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('lyrics')}
+                    aria-label="Open Full Lyrics"
+                    title="Open Full Lyrics View (Switch Lyrics, .lrc Import, Quote Cards)"
+                    className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-white/85 hover:bg-white/[0.16] hover:text-white transition-colors active:scale-[0.97]"
+                  >
+                    <Maximize2 className="h-2.5 w-2.5" />
+                    <span>Full Lyrics</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => void adjustLyricsOffset(-100)}
@@ -576,14 +609,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <Type className="h-3 w-3" />
                   <span>Romanize</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveView('lyrics')}
-                  title="Open Full Lyrics View (Switch Lyrics, .lrc Import, Quote Cards)"
-                  className="ml-auto inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-white/70 hover:bg-white/[0.12] hover:text-white transition-colors active:scale-[0.97]"
-                >
-                  <Maximize2 className="h-3 w-3" />
-                </button>
+
               </div>
             )}
 
@@ -627,17 +653,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   const rtl = isRtlText(line.text);
                   const nextLine = syncedLines[i + 1];
 
-                  const lineEndMs =
-                    line.end_ms && line.end_ms > line.start_ms + 150
-                      ? line.end_ms
-                      : nextLine && nextLine.start_ms > line.start_ms + 250
-                        ? Math.min(line.start_ms + 6500, nextLine.start_ms - 80)
-                        : line.start_ms + 2500;
-                  const lineProgress = active
-                    ? Math.max(0, Math.min(1, (effectiveMs - line.start_ms) / Math.max(300, lineEndMs - line.start_ms)))
-                    : past
-                      ? 1
-                      : 0;
+                  const lineProgress = computeLineFillProgress(
+                    line,
+                    nextLine,
+                    effectiveMs,
+                    active,
+                    past
+                  );
 
                   const words =
                     lyricsSettings.highlightMode === 'word'
@@ -767,12 +789,24 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 <>
                   {/* Overglow Large Square Artwork + Title + Clickable Artist + Heart */}
                   <div className="rounded-2xl bg-white/[0.045] border border-white/[0.10] overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_12px_28px_-12px_rgba(0,0,0,0.55)]">
-                    <div className="relative w-full aspect-square bg-white/[0.05]">
+                    <div
+                      onClick={() => {
+                        if (heroArtUrl) {
+                          usePlayerStore.getState().openLightbox({
+                            url: heroArtUrl,
+                            title: currentTrack.title,
+                            subtitle: currentTrack.artist,
+                          });
+                        }
+                      }}
+                      title={heroArtUrl ? 'Click to view full artwork' : undefined}
+                      className={`relative w-full aspect-square bg-white/[0.05] ${heroArtUrl ? 'cursor-zoom-in group' : ''}`}
+                    >
                       {heroArtUrl ? (
                         <img
                           src={heroArtUrl}
                           alt={currentTrack.title}
-                          className="h-full w-full object-cover"
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                         />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-white/30">
@@ -819,7 +853,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         {currentTrack.album && (
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-white/45 flex items-center gap-1.5 shrink-0">
-                              <Disc3 className="h-3.5 w-3.5" /> Album
+                              <Disc3 className="h-3.5 w-3.5" /> {t('credits.album')}
                             </span>
                             <span className="truncate text-white/85 font-medium text-right">
                               {currentTrack.album}
@@ -829,7 +863,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         {releaseFormatted && (
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-white/45 flex items-center gap-1.5 shrink-0">
-                              <Calendar className="h-3.5 w-3.5" /> Released
+                              <Calendar className="h-3.5 w-3.5" /> {t('credits.releaseDate')}
                             </span>
                             <span className="text-white/85 font-medium">
                               {releaseFormatted}
@@ -838,7 +872,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         )}
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-white/45 flex items-center gap-1.5 shrink-0">
-                            <ListMusic className="h-3.5 w-3.5" /> Duration
+                            <ListMusic className="h-3.5 w-3.5" /> {t('credits.duration')}
                           </span>
                           <span className="text-white/85 font-medium tabular-nums">
                             {formatTime(currentTrack.duration_ms)}
@@ -950,10 +984,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-white/45 flex items-center gap-1.5">
-                          <Sliders className="h-3.5 w-3.5" /> Equalizer
+                          <Sliders className="h-3.5 w-3.5" /> {t('player.equalizer')}
                         </span>
                         <span className="truncate text-white/85 font-medium max-w-[145px]">
-                          {eqEnabled ? `${eqPreset}${autoPreamp ? ' · Auto' : ''}` : 'Off'}
+                          {eqEnabled ? `${eqPreset}${autoPreamp ? ' · Auto' : ''}` : t('player.off')}
                         </span>
                       </div>
 
@@ -968,7 +1002,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-white/45 flex items-center gap-1.5">
-                          <Gauge className="h-3.5 w-3.5" /> Speed
+                          <Gauge className="h-3.5 w-3.5" /> {t('player.playbackSpeed')}
                         </span>
                         <span className="text-white/85 font-medium tabular-nums">
                           {playbackRate.toFixed(2)}×{!preservesPitch ? ' · Varispeed' : ''}
@@ -1015,7 +1049,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                       className="glass-pill flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold text-white hover:bg-white/[0.14] transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                     >
                       <ArrowLeftRight className="h-3.5 w-3.5" />
-                      Swap Audio Source
+                      {t('player.swapAudioSource')}
                     </button>
                   </div>
                 </>
@@ -1027,4 +1061,4 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       </div>
     </aside>
   );
-};
+});

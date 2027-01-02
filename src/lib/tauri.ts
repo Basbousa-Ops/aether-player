@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AppInfo,
+  AppResourceUsage,
   AudioCacheInfo,
   BlockedArtist,
   CacheLimitMb,
@@ -14,6 +15,7 @@ import type {
   LyricsData,
   LyricsTranslationMode,
   LyricsTranslationResult,
+  MemoryTrimResult,
   PlayerSyncState,
   Playlist,
   ProxyType,
@@ -21,11 +23,17 @@ import type {
   SoundCloudAuthStatus,
   SpotifyArtistDetail,
   SpotifyAuthStatus,
+  SpotifyDeviceAuthSession,
+  SpotifyDevicePollResult,
   SpotifySearchResults,
   StartupLaunchMode,
   StreamResolution,
   Track,
+  UpdateCheckResult,
+  WindowPowerState,
   YtmAuthStatus,
+  YtmDeviceAuthSession,
+  YtmDevicePollResult,
 } from '../types/aether';
 
 export interface TrackBeatMap {
@@ -102,6 +110,8 @@ export const api = {
   soundcloudGetArtist: (uri: string) =>
     invoke<SpotifyArtistDetail>('soundcloud_get_artist', { uri }),
   soundcloudGetStatus: () => invoke<SoundCloudAuthStatus>('soundcloud_get_status'),
+  soundcloudLoginWindow: async () => invoke<void>('soundcloud_login_window'),
+  soundcloudStartOauth: () => invoke<string>('soundcloud_start_oauth'),
   soundcloudConnect: (tokenOrCookie: string) =>
     invoke<SoundCloudAuthStatus>('soundcloud_connect', { tokenOrCookie }),
   soundcloudDisconnect: () => invoke<void>('soundcloud_disconnect'),
@@ -110,6 +120,12 @@ export const api = {
   // YouTube Music (Google Account + InnerTube)
   ytmGetStatus: () => invoke<YtmAuthStatus>('ytm_get_status'),
   ytmLoginWindow: () => invoke<void>('ytm_login_window'),
+  ytmStartOauth: () => invoke<string>('ytm_start_oauth'),
+  ytmDevicePairStart: () => invoke<YtmDeviceAuthSession>('ytm_device_pair_start'),
+  ytmDevicePairPoll: (deviceCode: string) =>
+    invoke<YtmDevicePollResult>('ytm_device_pair_poll', { deviceCode }),
+  ytmDevicePairCancel: (deviceCode?: string | null) =>
+    invoke<void>('ytm_device_pair_cancel', { deviceCode: deviceCode ?? null }),
   ytmDisconnect: () => invoke<void>('ytm_disconnect'),
   ytmSyncLibrary: () => invoke<Playlist[]>('ytm_sync_library'),
   ytmHome: () => invoke<HomeSection[]>('ytm_home'),
@@ -119,6 +135,11 @@ export const api = {
     invoke<SpotifySearchResults>('ytm_search_all', {
       query,
       filter: filter ?? 'all',
+    }),
+  youtubeVideoSearch: (query: string, limit?: number) =>
+    invoke<Track[]>('youtube_video_search', {
+      query,
+      limit: limit ?? null,
     }),
   ytmPreviewEntity: (uri: string) =>
     invoke<Playlist>('ytm_preview_entity', { uri }),
@@ -202,6 +223,20 @@ export const api = {
     }),
   enrichReleaseDate: (track: Track) =>
     invoke<string | null>('enrich_release_date', { track }),
+  backfillTrackReleaseDate: async (
+    trackId: string,
+    track?: Track | null
+  ): Promise<string | null> => {
+    if (!isTauriEnv() || !trackId) return null;
+    try {
+      return await invoke<string | null>('backfill_track_release_date', {
+        trackId,
+        track: track ?? null,
+      });
+    } catch {
+      return null;
+    }
+  },
 
   // Spotify (Normal Login + Pathfinder v2 Feed/Library/Search + URL Fallback)
   spotifyLoginWindow: () => invoke<void>('spotify_login_window'),
@@ -224,13 +259,14 @@ export const api = {
   spotifySaveClientId: (clientId: string) =>
     invoke<void>('spotify_save_client_id', { clientId }),
   spotifyStartOauth: () => invoke<SpotifyAuthStatus>('spotify_start_oauth'),
+  spotifyDeviceAuthStart: () => invoke<SpotifyDeviceAuthSession>('spotify_device_auth_start'),
+  spotifyDeviceAuthPoll: (deviceCode: string) =>
+    invoke<SpotifyDevicePollResult>('spotify_device_auth_poll', { deviceCode }),
+  spotifyGetAccessToken: () => invoke<string | null>('spotify_get_access_token'),
+  openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
   spotifySyncLibrary: () => invoke<Playlist[]>('spotify_sync_library'),
   spotifyDisconnect: () => invoke<void>('spotify_disconnect'),
   syncAllAccounts: () => invoke<void>('sync_all_accounts'),
-
-  // Browser Connect (Chrome Existing Accounts)
-  openBrowserConnect: () => invoke<string>('open_browser_connect'),
-  openExtensionFolder: () => invoke<void>('open_extension_folder'),
 
   // Playlists & Favorites
   getPlaylists: () => invoke<Playlist[]>('get_playlists'),
@@ -545,8 +581,50 @@ export const api = {
       // ignore when running against older binary
     }
   },
-  openGoogleSystemBrowserLogin: async (): Promise<void> => {
-    if (!isTauriEnv()) return;
-    await invoke<void>('open_google_system_browser_login');
+
+  // Power Manager, Win32 Occlusion & Memory Trimmer
+  getAppResourceUsage: async (): Promise<AppResourceUsage | null> => {
+    if (!isTauriEnv()) return null;
+    try {
+      return await invoke<AppResourceUsage>('get_app_resource_usage');
+    } catch {
+      return null;
+    }
   },
+  trimAppMemory: async (): Promise<MemoryTrimResult | null> => {
+    if (!isTauriEnv()) return null;
+    try {
+      return await invoke<MemoryTrimResult>('trim_app_memory');
+    } catch {
+      return null;
+    }
+  },
+  getWindowPowerState: async (
+    windowLabel: 'main' | 'miniplayer' = 'main'
+  ): Promise<WindowPowerState | null> => {
+    if (!isTauriEnv()) return null;
+    try {
+      return await invoke<WindowPowerState>('get_window_power_state', {
+        window: windowLabel,
+      });
+    } catch {
+      return null;
+    }
+  },
+  setDeepSleepEnabled: async (enabled: boolean): Promise<void> => {
+    if (!isTauriEnv()) return;
+    try {
+      await invoke<void>('set_deep_sleep_enabled', { enabled });
+    } catch {
+      // ignore when running against older binary
+    }
+  },
+
+  // In-App GitHub Releases Updater
+  checkForUpdates: (includePrereleases?: boolean) =>
+    invoke<UpdateCheckResult>('check_for_updates', {
+      includePrereleases: includePrereleases ?? true,
+    }),
+  downloadAndInstallUpdate: (downloadUrl: string, assetName: string) =>
+    invoke<void>('download_and_install_update', { downloadUrl, assetName }),
 };

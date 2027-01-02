@@ -180,11 +180,55 @@ export interface SpotifyAuthStatus {
   avatar_url?: string | null;
 }
 
+export interface SpotifyDeviceAuthSession {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete: string;
+  expires_in: number;
+  interval: number;
+}
+
+export type SpotifyDevicePollStatus =
+  | 'pending'
+  | 'slow_down'
+  | 'authorized'
+  | 'expired'
+  | 'denied';
+
+export interface SpotifyDevicePollResult {
+  status: SpotifyDevicePollStatus;
+  auth?: SpotifyAuthStatus | null;
+  error?: string | null;
+}
+
 export interface YtmAuthStatus {
   connected: boolean;
   account_name: string | null;
   handle: string | null;
   avatar_url: string | null;
+  product?: string | null;
+}
+
+export interface YtmDeviceAuthSession {
+  device_code: string;
+  user_code: string;
+  verification_url: string;
+  expires_in: number;
+  interval: number;
+}
+
+export type YtmDevicePollStatus =
+  | 'pending'
+  | 'slow_down'
+  | 'authorized'
+  | 'expired'
+  | 'denied';
+
+export interface YtmDevicePollResult {
+  status: YtmDevicePollStatus;
+  auth?: YtmAuthStatus | null;
+  error?: string | null;
 }
 
 export interface SoundCloudAuthStatus {
@@ -192,6 +236,7 @@ export interface SoundCloudAuthStatus {
   username: string | null;
   permalink_url: string | null;
   avatar_url: string | null;
+  product?: string | null;
 }
 
 export interface StreamResolution {
@@ -398,11 +443,41 @@ export interface AppearanceSettings {
 }
 
 export type FrameRateLimit = '60' | '90' | 'adaptive';
+export type PerformanceProfile = 'ultra_light' | 'balanced' | 'full_visuals';
 
 export interface PerformanceSettings {
+  profile: PerformanceProfile;
   frameRateLimit: FrameRateLimit;
   autoPerformance: boolean;
   energySaver: boolean;
+  deepSleepEnabled: boolean;
+  gpuAcceleratedScenes: boolean;
+}
+
+export interface AppResourceUsage {
+  total_ram_mb: number;
+  rust_ram_mb: number;
+  webview_ram_mb: number;
+  gpu_ram_mb: number;
+  cpu_percent: number;
+  process_count: number;
+  deep_sleep_active: boolean;
+  occlusion_reason: string;
+}
+
+export interface MemoryTrimResult {
+  before_mb: number;
+  after_mb: number;
+  freed_mb: number;
+  process_count: number;
+}
+
+export interface WindowPowerState {
+  window: 'main' | 'miniplayer';
+  occluded: boolean;
+  reason: string;
+  miniplayerVisible: boolean;
+  deep_sleep_enabled: boolean;
 }
 
 export type StreamQuality = 'low' | 'normal' | 'high' | 'highest';
@@ -413,8 +488,30 @@ export interface StorageSettings {
   cacheLimitMb: CacheLimitMb;
 }
 
-export type DiscordShowAs = 'aether' | 'spotify';
+export type DiscordShowAs = 'aether' | 'artist' | 'song';
 export type ProxyType = 'auto' | 'none' | 'http' | 'socks5';
+
+export interface UpdateCheckResult {
+  available: boolean;
+  current_version: string;
+  current_tag: string;
+  latest_tag: string;
+  release_name: string;
+  notes: string;
+  published_at: string;
+  download_url: string | null;
+  asset_name: string | null;
+  asset_size: number | null;
+  html_url: string;
+  is_prerelease: boolean;
+}
+
+export interface UpdateProgress {
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  stage: 'downloading' | 'launching';
+}
 
 export interface ConnectionsSettings {
   discordShowAs: DiscordShowAs;

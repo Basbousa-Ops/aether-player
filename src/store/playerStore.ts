@@ -4,9 +4,12 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, isTauriEnv, type TrackBeatMap } from '../lib/tauri';
 import { applyDocumentLanguage } from '../lib/i18n';
 import { audioEngine, EQ_PRESETS, type NormalizationMode } from '../lib/audioEngine';
+import { powerManager } from '../lib/powerManager';
+import { spotifyPlayer } from '../lib/spotifyPlayer';
 import {
   clearFormatColorCache,
   extractColorsFromImage,
+  getContrastInkColor,
   setStoredArtworkQuality,
 } from '../lib/format';
 import {
@@ -19,6 +22,7 @@ import {
   saveAndApplyGlassPrefs,
   type CustomWindowTheme,
   type ElementColorKey,
+  type ElementColors,
   type GlassPrefs,
   type OverglowTheme,
 } from '../lib/themes';
@@ -48,6 +52,7 @@ import type {
   CinemaStyle,
   ConnectionsSettings,
   CustomEqPreset,
+  DiscordShowAs,
   FeedSourceFilter,
   GeneralSettings,
   GlassPresetId,
@@ -62,6 +67,7 @@ import type {
   LyricsTranslationMode,
   LyricsTranslationResult,
   MusicVibePresetId,
+  PerformanceProfile,
   PerformanceSettings,
   PlayerSyncState,
   Playlist,
@@ -79,6 +85,8 @@ import type {
   Track,
   TrackAnalysis,
   TrackSource,
+  UpdateCheckResult,
+  UpdateProgress,
   YtmAuthStatus,
   ZoomPresetId,
 } from '../types/aether';
@@ -92,11 +100,20 @@ export type ActiveView =
   | 'local'
   | 'playlist'
   | 'artist'
+  | 'radio'
   | 'recents'
   | 'themes'
   | 'stats'
   | 'settings'
   | 'expanded';
+
+export interface PlayingSourceContext {
+  view: ActiveView;
+  playlistId?: string | null;
+  previewPlaylist?: Playlist | null;
+  artistUri?: string | null;
+  label: string;
+}
 
 export interface NavEntry {
   view: ActiveView;
@@ -105,6 +122,12 @@ export interface NavEntry {
 }
 
 export type ToastType = 'info' | 'success' | 'error';
+
+export interface LightboxImage {
+  url: string;
+  title?: string;
+  subtitle?: string;
+}
 
 interface PlayerStoreState {
   initialized: boolean;
@@ -145,6 +168,10 @@ interface PlayerStoreState {
   artistLoading: boolean;
   savingPlaylistId: string | null;
   playingContextLabel: string;
+  playingSource: PlayingSourceContext | null;
+  radioSeedTrack: Track | null;
+  radioTracks: Track[];
+  radioLoading: boolean;
   cinemaOpen: boolean;
   cinemaStyle: CinemaStyle;
   cinemaDrawerOpen: boolean;
@@ -153,6 +180,8 @@ interface PlayerStoreState {
   eqOpen: boolean;
   queueOpen: boolean;
   quickSearchOpen: boolean;
+  spotifyPairModalOpen: boolean;
+  ytmPairModalOpen: boolean;
   swapSourceTrack: Track | null;
   rightOpen: boolean;
   rightTab: RightPanelTab;
@@ -204,19 +233,24 @@ interface PlayerStoreState {
   ytmStatus: YtmAuthStatus | null;
   soundcloudStatus: SoundCloudAuthStatus | null;
   isSyncingAccounts: boolean;
+  lastSyncedAt: number | null;
   discordRpcEnabled: boolean;
   toastMessage: string | null;
   toastType: ToastType;
   miniplayerOpen: boolean;
   isImporting: boolean;
   openingEntityUri: string | null;
-  browserConnectOpen: boolean;
-  extensionPath: string | null;
   trackAnalysis: Record<string, TrackAnalysis>;
   automixEnabled: boolean;
   audioCacheInfo: AudioCacheInfo | null;
   playlistFolders: PlaylistFolder[];
   creditsTrack: Track | null;
+  lightboxImage: LightboxImage | null;
+  updateInfo: UpdateCheckResult | null;
+  updateChecking: boolean;
+  updateDownloading: boolean;
+  updateProgress: UpdateProgress | null;
+  includeBetaUpdates: boolean;
 
   // Actions
   init: () => Promise<void>;
@@ -235,6 +269,7 @@ interface PlayerStoreState {
   syncYtmLibrary: () => Promise<void>;
   loginSpotify: () => Promise<void>;
   disconnectSpotify: () => Promise<void>;
+  loginSoundcloud: () => Promise<void>;
   connectSoundcloud: (tokenOrCookie: string) => Promise<SoundCloudAuthStatus | null>;
   disconnectSoundcloud: () => Promise<void>;
   syncSoundcloudLibrary: () => Promise<void>;
@@ -245,10 +280,6 @@ interface PlayerStoreState {
   previewEntity: (uri: string, source?: TrackSource | null) => Promise<Playlist | null>;
   openArtist: (uri: string, source?: TrackSource | null) => Promise<SpotifyArtistDetail | null>;
   savePlaylistToLibrary: (playlist: Playlist) => Promise<Playlist | null>;
-  openBrowserConnectModal: () => void;
-  closeBrowserConnectModal: () => void;
-  launchBrowserConnect: () => Promise<string | null>;
-  openExtensionFolder: () => Promise<void>;
 
   playTrack: (track: Track, newQueue?: Track[], startIndex?: number) => Promise<void>;
   playQueueIndex: (index: number) => Promise<void>;
@@ -305,6 +336,7 @@ interface PlayerStoreState {
 
   setActiveView: (view: ActiveView) => void;
   openPlaylist: (playlistId: string) => void;
+  openPlayingSource: () => Promise<void>;
   goBack: () => void;
   goForward: () => void;
   setCinemaOpen: (open: boolean) => void;
@@ -318,6 +350,8 @@ interface PlayerStoreState {
   setEqOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
   setQuickSearchOpen: (open: boolean) => void;
+  setSpotifyPairModalOpen: (open: boolean) => void;
+  setYtmPairModalOpen: (open: boolean) => void;
   setSwapSourceTrack: (track: Track | null) => void;
   setRightOpen: (open: boolean) => void;
   setRightTab: (tab: RightPanelTab) => void;
@@ -356,6 +390,7 @@ interface PlayerStoreState {
   updateAppearanceSettings: (patch: Partial<AppearanceSettings>) => void;
   setZoomPercent: (percent: number, preset?: ZoomPresetId | null) => void;
   applyGlassPreset: (presetId: GlassPresetId) => void;
+  applyPerformanceProfile: (profile: PerformanceProfile) => void;
   updatePerformanceSettings: (patch: Partial<PerformanceSettings>) => void;
   updateStorageSettings: (patch: Partial<StorageSettings>) => void;
   updateConnectionsSettings: (patch: Partial<ConnectionsSettings>) => void;
@@ -383,13 +418,124 @@ interface PlayerStoreState {
   togglePlaylistFolder: (folderId: string) => void;
   assignPlaylistToFolder: (playlistId: string, folderId: string | null) => void;
   setCreditsTrack: (track: Track | null) => void;
+  openLightbox: (image: LightboxImage) => void;
+  closeLightbox: () => void;
   startTrackRadio: (track: Track) => Promise<void>;
 
   showToast: (message: string, type?: ToastType) => void;
   clearToast: () => void;
+  checkForUpdates: (silent?: boolean) => Promise<UpdateCheckResult | null>;
+  installUpdate: () => Promise<void>;
+  setIncludeBetaUpdates: (enabled: boolean) => void;
 }
 
 let playRequestId = 0;
+const autoFallbackAttempted = new Set<number>();
+let activePlaybackEngine: 'audioEngine' | 'spotify' = 'audioEngine';
+
+async function attemptSilentAudioFallback(
+  track: Track,
+  reqId: number,
+  originalMessage: string
+): Promise<boolean> {
+  void originalMessage;
+  if (activePlaybackEngine !== 'audioEngine') return false;
+  if (!isTauriEnv()) return false;
+  if (track.id.startsWith('local:')) return false;
+  if (reqId !== playRequestId) return false;
+  if (autoFallbackAttempted.has(reqId)) return false;
+
+  if (autoFallbackAttempted.size > 50) {
+    autoFallbackAttempted.clear();
+  }
+  autoFallbackAttempted.add(reqId);
+  usePlayerStore.setState({ isLoadingStream: true, streamError: null });
+
+  const st = usePlayerStore.getState();
+  const failedVideoId = (
+    st.lastStreamResolution?.ytm_video_id ||
+    track.ytm_video_id ||
+    ''
+  ).replace(/^ytm:/, '');
+
+  try {
+    const candidates = await api.searchAudioMatches(track);
+    if (reqId !== playRequestId) return false;
+
+    const altVideoId = candidates
+      .map((c) => (c.ytm_video_id || c.id.replace(/^ytm:/, '')).trim())
+      .find((vid) => vid.length > 0 && vid !== failedVideoId);
+
+    if (altVideoId) {
+      const res = await api.resolveStream({ ...track, ytm_video_id: altVideoId });
+      if (reqId !== playRequestId) return false;
+      await audioEngine.loadUrl(res.proxy_url, true);
+      if (reqId !== playRequestId) return false;
+
+      void api.setTrackAudioOverride(track.id, altVideoId).catch(() => {});
+
+      const resolvedDuration =
+        res.duration_ms > 0 ? res.duration_ms : track.duration_ms;
+      usePlayerStore.setState((cur) => ({
+        lastStreamResolution: res,
+        durationMs: resolvedDuration,
+        currentTrack:
+          cur.currentTrack && cur.currentTrack.id === track.id
+            ? {
+                ...cur.currentTrack,
+                ytm_video_id: res.ytm_video_id || altVideoId,
+              }
+            : cur.currentTrack,
+        isLoadingStream: false,
+        streamError: null,
+      }));
+      broadcastState(usePlayerStore.getState(), true);
+      syncDiscordRpc(usePlayerStore.getState());
+      return true;
+    }
+  } catch {
+    // Fall through to SoundCloud fallback
+  }
+
+  if (reqId !== playRequestId) return false;
+
+  try {
+    const scResults = await api.soundcloudSearch(`${track.title} ${track.artist}`, 5);
+    if (reqId !== playRequestId) return false;
+
+    const scTrack = scResults[0];
+    if (scTrack) {
+      const res = await api.resolveStream(scTrack);
+      if (reqId !== playRequestId) return false;
+      await audioEngine.loadUrl(res.proxy_url, true);
+      if (reqId !== playRequestId) return false;
+
+      const resolvedDuration =
+        res.duration_ms > 0 ? res.duration_ms : track.duration_ms;
+      usePlayerStore.setState((cur) => ({
+        lastStreamResolution: res,
+        durationMs: resolvedDuration,
+        currentTrack:
+          cur.currentTrack && cur.currentTrack.id === track.id
+            ? {
+                ...cur.currentTrack,
+                ytm_video_id:
+                  res.ytm_video_id || cur.currentTrack.ytm_video_id,
+              }
+            : cur.currentTrack,
+        isLoadingStream: false,
+        streamError: null,
+      }));
+      broadcastState(usePlayerStore.getState(), true);
+      syncDiscordRpc(usePlayerStore.getState());
+      return true;
+    }
+  } catch {
+    // Fall through to surfacing original error
+  }
+
+  return false;
+}
 let beatMapRequestId = 0;
 let homeRequestId = 0;
 let inFlightHomePromise: Promise<void> | null = null;
@@ -402,6 +548,84 @@ const autoAiSyncedTracks = new Set<string>();
 
 function normalizeArtistKey(artistName: string): string {
   return artistName.split(',')[0].trim().toLowerCase();
+}
+
+function needsFullReleaseDate(rd?: string | null): boolean {
+  return !/^\d{4}-\d{2}-\d{2}$/.test(rd?.trim() ?? '');
+}
+
+function isYtmTrack(track: Track): boolean {
+  return (
+    track.source === 'ytm' ||
+    track.id.startsWith('ytm:') ||
+    (Boolean(track.ytm_video_id) &&
+      track.source !== 'spotify' &&
+      !track.id.startsWith('spotify:'))
+  );
+}
+
+function applyReleaseDatePatch(trackId: string, dateStr: string): void {
+  const trimmed = dateStr.trim();
+  if (!trimmed) return;
+  usePlayerStore.setState((st) => {
+    const patch = (t: Track): Track =>
+      t.id === trackId ? { ...t, release_date: trimmed } : t;
+    return {
+      currentTrack:
+        st.currentTrack && st.currentTrack.id === trackId
+          ? { ...st.currentTrack, release_date: trimmed }
+          : st.currentTrack,
+      queue: st.queue.map(patch),
+      favorites: st.favorites.map(patch),
+      playlists: st.playlists.map((p) => ({
+        ...p,
+        tracks: p.tracks.map(patch),
+      })),
+      homeSections: st.homeSections.map((section) => ({
+        ...section,
+        items: section.items.map(patch),
+        cards: section.cards
+          ? section.cards.map((card) =>
+              card.track && card.track.id === trackId
+                ? { ...card, track: patch(card.track) }
+                : card
+            )
+          : section.cards,
+      })),
+      stats: st.stats
+        ? {
+            ...st.stats,
+            recent_plays: st.stats.recent_plays.map(patch),
+          }
+        : st.stats,
+    };
+  });
+  broadcastState(usePlayerStore.getState(), true);
+}
+
+function triggerReleaseDateBackfill(track: Track): void {
+  if (!needsFullReleaseDate(track.release_date)) return;
+  void (async () => {
+    let dateStr: string | null = null;
+    try {
+      if (isYtmTrack(track)) {
+        dateStr = await api.backfillTrackReleaseDate(track.id, track);
+        if (!dateStr) {
+          dateStr = await api.enrichReleaseDate(track);
+        }
+      } else {
+        dateStr = await api.enrichReleaseDate(track);
+        if (!dateStr) {
+          dateStr = await api.backfillTrackReleaseDate(track.id, track);
+        }
+      }
+    } catch {
+      return;
+    }
+    if (dateStr && dateStr.trim().length > 0) {
+      applyReleaseDatePatch(track.id, dateStr);
+    }
+  })();
 }
 
 function pushNavHistory(
@@ -439,6 +663,9 @@ let unlistenAuth: (() => void) | null = null;
 let unlistenMediaToggle: (() => void) | null = null;
 let unlistenMediaNext: (() => void) | null = null;
 let unlistenMediaPrev: (() => void) | null = null;
+let unlistenUpdateProgress: (() => void) | null = null;
+let unsubPowerStore: (() => void) | null = null;
+let startupUpdateTimer: number | null = null;
 let keydownBound = false;
 
 let playTracker: {
@@ -455,11 +682,27 @@ let playTracker: {
   recorded: false,
 };
 
-function applyAccentCssVars(accent: string, secondary: string) {
+function applyAccentCssVars(
+  accent: string,
+  secondary: string,
+  elementColors?: ElementColors
+) {
   if (typeof document === 'undefined') return;
-  document.documentElement.style.setProperty('--accent', accent);
-  document.documentElement.style.setProperty('--aether-accent', accent);
-  document.documentElement.style.setProperty('--aether-secondary', secondary);
+  const root = document.documentElement;
+  root.style.setProperty('--accent', accent);
+  root.style.setProperty('--aether-accent', accent);
+  root.style.setProperty('--aether-secondary', secondary);
+
+  const ec = elementColors ?? usePlayerStore.getState().glassPrefs?.elementColors;
+  const hasCustomPlayAttr = root.getAttribute('data-custom-play') === 'true';
+  const contrastInk = getContrastInkColor(accent);
+
+  if (!hasCustomPlayAttr && !ec?.playIcon && !ec?.playButton) {
+    root.style.setProperty('--play-color', contrastInk);
+  }
+  if (!ec?.activeButtonText && !ec?.activeButtons) {
+    root.style.setProperty('--button-active-color', contrastInk);
+  }
 }
 
 function applyThemeAttribute(theme: InterfaceTheme) {
@@ -485,8 +728,12 @@ function buildSyncState(state: PlayerStoreState, includeLyrics: boolean): Player
 
 function broadcastState(state: PlayerStoreState, force = false) {
   if (!isTauriEnv()) return;
+  const sleeping = powerManager.isSleeping();
+  const miniVisible = powerManager.isMiniplayerVisible();
+  if (sleeping && !miniVisible) return;
   const now = performance.now();
-  if (!force && now - lastBroadcastAt < 250) return;
+  const minInterval = sleeping ? 1000 : 250;
+  if (!force && now - lastBroadcastAt < minInterval) return;
   lastBroadcastAt = now;
   const trackId = state.currentTrack?.id ?? null;
   const lyricsChanged =
@@ -522,6 +769,7 @@ const LS_APPEARANCE = 'aether_appearance_settings_v1';
 const LS_PERFORMANCE = 'aether_performance_settings_v1';
 const LS_STORAGE = 'aether_storage_settings_v1';
 const LS_CONNECTIONS = 'aether_connections_settings_v1';
+const LS_INCLUDE_BETA_UPDATES = 'aether_include_beta_updates_v1';
 const LS_KEYBOARD = 'aether_keyboard_settings_v1';
 const LS_SIDEBAR_W = 'aether_sidebar_w';
 const LS_AUDIO_OUTPUT = 'aether_audio_output_v1';
@@ -584,10 +832,22 @@ function syncAutomixToEngine(enabled: boolean): void {
 
 let sleepFadeActive = false;
 
+function applyActiveEngineVolume(volume: number): void {
+  if (activePlaybackEngine === 'spotify') {
+    void spotifyPlayer.setVolume(volume);
+  } else {
+    audioEngine.setVolume(volume);
+  }
+}
+
 function restoreSleepFadeVolume(volume: number): void {
   if (!sleepFadeActive) return;
   sleepFadeActive = false;
-  audioEngine.setVolume(volume);
+  const target = usePlayerStore.getState().muted ? 0 : volume;
+  audioEngine.setVolume(target);
+  if (activePlaybackEngine === 'spotify') {
+    void spotifyPlayer.setVolume(target);
+  }
 }
 
 function loadInitialAudioDynamics(): {
@@ -710,10 +970,135 @@ function getDefaultAppearanceSettings(): AppearanceSettings {
 }
 
 const DEFAULT_PERFORMANCE_SETTINGS: PerformanceSettings = {
-  frameRateLimit: '60',
+  profile: 'balanced',
+  frameRateLimit: 'adaptive',
   autoPerformance: true,
   energySaver: false,
+  deepSleepEnabled: true,
+  gpuAcceleratedScenes: true,
 };
+
+const PERFORMANCE_PROFILE_PRESETS: Record<PerformanceProfile, PerformanceSettings> = {
+  ultra_light: {
+    profile: 'ultra_light',
+    frameRateLimit: 'adaptive',
+    autoPerformance: true,
+    energySaver: true,
+    deepSleepEnabled: true,
+    gpuAcceleratedScenes: true,
+  },
+  balanced: {
+    profile: 'balanced',
+    frameRateLimit: 'adaptive',
+    autoPerformance: true,
+    energySaver: false,
+    deepSleepEnabled: true,
+    gpuAcceleratedScenes: true,
+  },
+  full_visuals: {
+    profile: 'full_visuals',
+    frameRateLimit: '60',
+    autoPerformance: true,
+    energySaver: false,
+    deepSleepEnabled: true,
+    gpuAcceleratedScenes: true,
+  },
+};
+
+function normalizePerformanceSettings(
+  raw?: Partial<PerformanceSettings> | null
+): PerformanceSettings {
+  const p = raw ?? {};
+  const profile: PerformanceProfile =
+    p.profile === 'ultra_light' ||
+    p.profile === 'balanced' ||
+    p.profile === 'full_visuals'
+      ? p.profile
+      : DEFAULT_PERFORMANCE_SETTINGS.profile;
+  const frameRateLimit =
+    p.frameRateLimit === '60' ||
+    p.frameRateLimit === '90' ||
+    p.frameRateLimit === 'adaptive'
+      ? p.frameRateLimit
+      : DEFAULT_PERFORMANCE_SETTINGS.frameRateLimit;
+  return {
+    profile,
+    frameRateLimit,
+    autoPerformance:
+      typeof p.autoPerformance === 'boolean'
+        ? p.autoPerformance
+        : DEFAULT_PERFORMANCE_SETTINGS.autoPerformance,
+    energySaver:
+      typeof p.energySaver === 'boolean'
+        ? p.energySaver
+        : DEFAULT_PERFORMANCE_SETTINGS.energySaver,
+    deepSleepEnabled:
+      typeof p.deepSleepEnabled === 'boolean'
+        ? p.deepSleepEnabled
+        : DEFAULT_PERFORMANCE_SETTINGS.deepSleepEnabled,
+    gpuAcceleratedScenes:
+      typeof p.gpuAcceleratedScenes === 'boolean'
+        ? p.gpuAcceleratedScenes
+        : DEFAULT_PERFORMANCE_SETTINGS.gpuAcceleratedScenes,
+  };
+}
+
+function applyPerformanceToDom(perf: PerformanceSettings): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.setAttribute('data-perf-profile', perf.profile);
+}
+
+function stopSleepInterval(): void {
+  if (sleepInterval !== null && typeof window !== 'undefined') {
+    window.clearInterval(sleepInterval);
+    sleepInterval = null;
+  }
+}
+
+function startSleepIntervalIfNeeded(
+  get: () => PlayerStoreState,
+  set: (partial: Partial<PlayerStoreState>) => void
+): void {
+  if (typeof window === 'undefined') return;
+  const st = get();
+  if (st.sleepTimerMode !== 'duration' || st.sleepTimerEndsAt == null) {
+    stopSleepInterval();
+    return;
+  }
+  if (sleepInterval !== null) return;
+  sleepInterval = window.setInterval(() => {
+    const cur = get();
+    if (cur.sleepTimerMode !== 'duration' || cur.sleepTimerEndsAt == null) {
+      stopSleepInterval();
+      return;
+    }
+    const remainingMs = cur.sleepTimerEndsAt - Date.now();
+    if (remainingMs <= 0) {
+      stopSleepInterval();
+      if (activePlaybackEngine === 'spotify') {
+        void spotifyPlayer.pause();
+      } else {
+        audioEngine.pause();
+      }
+      sleepFadeActive = false;
+      const restoreVol = cur.muted ? 0 : cur.volume;
+      audioEngine.setVolume(restoreVol);
+      if (activePlaybackEngine === 'spotify') {
+        void spotifyPlayer.setVolume(restoreVol);
+      }
+      set({ sleepTimerEndsAt: null, sleepTimerMode: 'off', isPlaying: false });
+      broadcastState(get(), true);
+      cur.showToast('Sleep timer ended — playback paused', 'info');
+    } else if (cur.fallAsleepGently && remainingMs <= 8000 && cur.isPlaying) {
+      const factor = Math.max(0.02, remainingMs / 8000);
+      sleepFadeActive = true;
+      const baseVol = cur.muted ? 0 : cur.volume;
+      applyActiveEngineVolume(baseVol * factor);
+    } else if (remainingMs > 8000) {
+      restoreSleepFadeVolume(cur.volume);
+    }
+  }, 1000);
+}
 
 const DEFAULT_STORAGE_SETTINGS: StorageSettings = {
   quality: 'high',
@@ -725,6 +1110,33 @@ const DEFAULT_CONNECTIONS_SETTINGS: ConnectionsSettings = {
   proxyType: 'auto',
   proxyUrl: '',
 };
+
+function normalizeDiscordShowAs(value: unknown): DiscordShowAs {
+  if (value === 'aether' || value === 'artist' || value === 'song') {
+    return value;
+  }
+  return 'aether';
+}
+
+function normalizeConnectionsSettings(
+  raw?: Partial<ConnectionsSettings> | null
+): ConnectionsSettings {
+  const merged = { ...DEFAULT_CONNECTIONS_SETTINGS, ...(raw ?? {}) };
+  return {
+    ...merged,
+    discordShowAs: normalizeDiscordShowAs(merged.discordShowAs),
+  };
+}
+
+function loadInitialIncludeBetaUpdates(): boolean {
+  try {
+    const raw = localStorage.getItem(LS_INCLUDE_BETA_UPDATES);
+    if (raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
 
 function getDefaultKeyboardSettings(): KeyboardSettings {
   return {
@@ -763,8 +1175,14 @@ function applyAppearanceToDom(app: AppearanceSettings): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.style.setProperty('--aether-font', resolveAppFontCss(app.appFont));
-  const zoomRatio = Math.max(0.7, Math.min(1.3, app.zoomPercent / 100));
+  const zoomPercent = Math.max(70, Math.min(130, Math.round(app.zoomPercent || 100)));
+  const zoomRatio = zoomPercent / 100;
   root.style.setProperty('--app-zoom', zoomRatio.toFixed(2));
+  if (zoomPercent !== 100) {
+    root.setAttribute('data-custom-zoom', 'true');
+  } else {
+    root.removeAttribute('data-custom-zoom');
+  }
   setStoredArtworkQuality(app.artworkQuality);
 }
 
@@ -854,6 +1272,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   artistLoading: false,
   savingPlaylistId: null,
   playingContextLabel: 'Now Playing',
+  playingSource: null,
+  radioSeedTrack: null,
+  radioTracks: [],
+  radioLoading: false,
   cinemaOpen: false,
   cinemaStyle: 'lyric-focus',
   cinemaDrawerOpen: false,
@@ -862,6 +1284,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   eqOpen: false,
   queueOpen: false,
   quickSearchOpen: false,
+  spotifyPairModalOpen: false,
+  ytmPairModalOpen: false,
   swapSourceTrack: null,
   rightOpen: false,
   rightTab: 'lyrics',
@@ -900,9 +1324,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   generalSettings: readStoredJson(LS_GENERAL, DEFAULT_GENERAL_SETTINGS),
   lyricsSettings: readStoredJson(LS_LYRICS, DEFAULT_LYRICS_SETTINGS),
   appearanceSettings: readStoredJson(LS_APPEARANCE, getDefaultAppearanceSettings()),
-  performanceSettings: readStoredJson(LS_PERFORMANCE, DEFAULT_PERFORMANCE_SETTINGS),
+  performanceSettings: normalizePerformanceSettings(
+    readStoredJson(LS_PERFORMANCE, DEFAULT_PERFORMANCE_SETTINGS)
+  ),
   storageSettings: readStoredJson(LS_STORAGE, DEFAULT_STORAGE_SETTINGS),
-  connectionsSettings: readStoredJson(LS_CONNECTIONS, DEFAULT_CONNECTIONS_SETTINGS),
+  connectionsSettings: normalizeConnectionsSettings(
+    readStoredJson(LS_CONNECTIONS, DEFAULT_CONNECTIONS_SETTINGS)
+  ),
   keyboardSettings: loadInitialKeyboardSettings(),
   isCapturingShortcut: false,
   lastStreamResolution: null,
@@ -925,14 +1353,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   ytmStatus: null,
   soundcloudStatus: null,
   isSyncingAccounts: false,
+  lastSyncedAt: null,
   discordRpcEnabled: true,
   toastMessage: null,
   toastType: 'info',
   miniplayerOpen: false,
   isImporting: false,
   openingEntityUri: null,
-  browserConnectOpen: false,
-  extensionPath: null,
   trackAnalysis: loadInitialTrackAnalysis(),
   automixEnabled: (() => {
     try {
@@ -944,15 +1371,26 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   audioCacheInfo: null,
   playlistFolders: loadInitialPlaylistFolders(),
   creditsTrack: null,
+  lightboxImage: null,
+  updateInfo: null,
+  updateChecking: false,
+  updateDownloading: false,
+  updateProgress: null,
+  includeBetaUpdates: loadInitialIncludeBetaUpdates(),
 
   init: async () => {
     if (get().initialized) return;
     set({ initialized: true });
     const initState = get();
-    applyAccentCssVars(initState.accentColor, initState.secondaryColor);
+    applyAccentCssVars(
+      initState.accentColor,
+      initState.secondaryColor,
+      initState.glassPrefs.elementColors
+    );
     applyThemeAttribute(initState.interfaceTheme);
     applyGlassPrefsToDom(initState.glassPrefs);
     applyAppearanceToDom(initState.appearanceSettings);
+    applyPerformanceToDom(initState.performanceSettings);
     applyLyricsToDom(initState.lyricsSettings);
     applyDocumentLanguage(initState.generalSettings.language);
     syncAutomixToEngine(initState.automixEnabled);
@@ -972,6 +1410,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     audioEngine.setCallbacks({
       onTimeUpdate: (posMs, durMs) => {
+        if (activePlaybackEngine !== 'audioEngine') return;
         const prev = get();
         const nextDur = durMs > 0 ? durMs : prev.durationMs;
         set({ positionMs: posMs, durationMs: nextDur });
@@ -1015,12 +1454,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         );
       },
       onLoadedMetadata: (durMs) => {
+        if (activePlaybackEngine !== 'audioEngine') return;
         if (durMs > 0) {
           set({ durationMs: durMs });
           broadcastState(get(), true);
         }
       },
       onPlayingChange: (playing) => {
+        if (activePlaybackEngine !== 'audioEngine') return;
         playTracker.lastTickAt = Date.now();
         set({ isPlaying: playing });
         const st = get();
@@ -1034,6 +1475,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         syncDiscordRpc(st);
       },
       onEnded: () => {
+        if (activePlaybackEngine !== 'audioEngine') return;
         const st = get();
         flushPlayRecord(10000);
 
@@ -1064,6 +1506,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         void get().nextTrack();
       },
       onError: (message) => {
+        if (activePlaybackEngine !== 'audioEngine') return;
+        const track = get().currentTrack;
+        const reqId = playRequestId;
+        if (track) {
+          void attemptSilentAudioFallback(track, reqId, message).then((recovered) => {
+            if (recovered || reqId !== playRequestId) return;
+            set({ isLoadingStream: false, streamError: message, isPlaying: false });
+            get().showToast(message, 'error');
+          });
+          return;
+        }
         set({ isLoadingStream: false, streamError: message, isPlaying: false });
         get().showToast(message, 'error');
       },
@@ -1072,6 +1525,102 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       },
       onMediaPrev: () => {
         void get().prevTrack();
+      },
+    });
+
+    spotifyPlayer.setCallbacks({
+      onTimeUpdate: (posMs, durMs) => {
+        if (activePlaybackEngine !== 'spotify') return;
+        const prev = get();
+        const nextDur = durMs > 0 ? durMs : prev.durationMs;
+        set({ positionMs: posMs, durationMs: nextDur });
+
+        // Fall asleep gently fade during final 8 seconds for End-of-Track sleep mode
+        if (prev.sleepTimerMode === 'end_of_track' && prev.fallAsleepGently && nextDur > 10000) {
+          const remainingMs = nextDur - posMs;
+          if (prev.isPlaying && remainingMs > 0 && remainingMs <= 8000) {
+            const factor = Math.max(0.02, remainingMs / 8000);
+            sleepFadeActive = true;
+            const baseVol = prev.muted ? 0 : prev.volume;
+            void spotifyPlayer.setVolume(baseVol * factor);
+          } else if (remainingMs > 8000) {
+            restoreSleepFadeVolume(prev.volume);
+          }
+        } else if (prev.sleepTimerMode === 'duration' && prev.sleepTimerEndsAt != null) {
+          const remainingMs = prev.sleepTimerEndsAt - Date.now();
+          if (remainingMs > 8000) {
+            restoreSleepFadeVolume(prev.volume);
+          }
+        } else {
+          restoreSleepFadeVolume(prev.volume);
+        }
+
+        if (prev.isPlaying && playTracker.track) {
+          const now = Date.now();
+          const delta = Math.min(1000, Math.max(0, now - playTracker.lastTickAt));
+          playTracker.lastTickAt = now;
+          playTracker.accumulatedMs += delta;
+          if (!playTracker.recorded && playTracker.accumulatedMs >= 20000) {
+            flushPlayRecord(20000);
+          }
+        }
+
+        const current = get();
+        broadcastState(current, false);
+        audioEngine.updateMediaSession(
+          current.currentTrack,
+          current.isPlaying,
+          posMs,
+          nextDur
+        );
+      },
+      onPlayingChange: (playing) => {
+        if (activePlaybackEngine !== 'spotify') return;
+        playTracker.lastTickAt = Date.now();
+        set({ isPlaying: playing });
+        const st = get();
+        audioEngine.updateMediaSession(
+          st.currentTrack,
+          playing,
+          st.positionMs,
+          st.durationMs
+        );
+        broadcastState(st, true);
+        syncDiscordRpc(st);
+      },
+      onEnded: () => {
+        if (activePlaybackEngine !== 'spotify') return;
+        const endedReqId = playRequestId;
+        const st = get();
+        flushPlayRecord(10000);
+
+        if (st.sleepTimerMode === 'end_of_track') {
+          void spotifyPlayer.pause();
+          sleepFadeActive = false;
+          const restoreVol = st.muted ? 0 : st.volume;
+          audioEngine.setVolume(restoreVol);
+          void spotifyPlayer.setVolume(restoreVol);
+          set({ sleepTimerMode: 'off', sleepTimerEndsAt: null, isPlaying: false });
+          broadcastState(get(), true);
+          get().showToast('Sleep timer ended — playback paused', 'info');
+          return;
+        }
+
+        if (st.repeatMode === 'one' && st.currentTrack) {
+          void spotifyPlayer.seek(0).then(() => spotifyPlayer.resume()).catch(() => {});
+          return;
+        }
+
+        if (!st.autoAdvance) {
+          void spotifyPlayer.pause();
+          set({ isPlaying: false });
+          broadcastState(get(), true);
+          return;
+        }
+
+        if (endedReqId === playRequestId) {
+          void get().nextTrack();
+        }
       },
     });
 
@@ -1107,7 +1656,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
         const isBlockingModalOpen =
           st.quickSearchOpen ||
-          st.browserConnectOpen ||
           Boolean(st.swapSourceTrack) ||
           Boolean(st.creditsTrack) ||
           st.eqOpen;
@@ -1120,7 +1668,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
         if (e.key === 'Escape') {
           if (st.quickSearchOpen) set({ quickSearchOpen: false });
-          else if (st.browserConnectOpen) set({ browserConnectOpen: false });
           else if (st.creditsTrack) set({ creditsTrack: null });
           else if (st.swapSourceTrack) set({ swapSourceTrack: null });
           else if (st.eqOpen) set({ eqOpen: false });
@@ -1243,29 +1790,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       });
     }
 
-    if (sleepInterval === null && typeof window !== 'undefined') {
-      sleepInterval = window.setInterval(() => {
-        const st = get();
-        if (st.sleepTimerMode !== 'duration' || st.sleepTimerEndsAt == null) return;
-        const remainingMs = st.sleepTimerEndsAt - Date.now();
-        if (remainingMs <= 0) {
-          audioEngine.pause();
-          sleepFadeActive = false;
-          audioEngine.setVolume(st.volume);
-          set({ sleepTimerEndsAt: null, sleepTimerMode: 'off', isPlaying: false });
+    if (!unsubPowerStore) {
+      let prevSleeping = powerManager.isSleeping();
+      unsubPowerStore = powerManager.subscribe((pmState) => {
+        if (prevSleeping && !pmState.sleeping) {
           broadcastState(get(), true);
-          get().showToast('Sleep timer ended — playback paused', 'info');
-        } else if (st.fallAsleepGently && remainingMs <= 8000 && st.isPlaying) {
-          const factor = Math.max(0.02, remainingMs / 8000);
-          sleepFadeActive = true;
-          audioEngine.setVolume(st.volume * factor);
-        } else if (remainingMs > 8000) {
-          restoreSleepFadeVolume(st.volume);
         }
-      }, 1000);
+        prevSleeping = pmState.sleeping;
+      });
     }
 
-    if (!isTauriEnv()) return;
+    startSleepIntervalIfNeeded(get, set);
+
+    if (!isTauriEnv()) {
+      powerManager.setDeepSleepEnabled(initState.performanceSettings.deepSleepEnabled);
+      return;
+    }
 
     // Listen to Miniplayer commands
     try {
@@ -1409,24 +1949,37 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       // ignore outside Tauri
     }
 
-    // Listen to Google / Spotify Auth Completion events
+    // Listen to Google / Spotify / SoundCloud Auth Completion events
     try {
       if (unlistenAuth) unlistenAuth();
       unlistenAuth = await listen<{
-        provider?: 'ytm' | 'spotify' | 'soundcloud';
+        provider?: 'ytm' | 'spotify' | 'soundcloud' | 'all';
         connected?: boolean;
+        synced?: boolean;
       }>(
         'aether://auth-updated',
         (event) => {
-          const { provider, connected } = event.payload ?? {};
+          const { provider, connected, synced } = event.payload ?? {};
           void (async () => {
+            if (provider === 'all' && synced === true) {
+              if (inFlightSyncPromise) return;
+              await Promise.allSettled([
+                get().refreshYtmStatus(),
+                get().refreshSpotifyStatus(),
+                get().refreshSoundcloudStatus(),
+                get().refreshLibrary(),
+                get().refreshHome(),
+              ]);
+              return;
+            }
+
             await Promise.allSettled([
               get().refreshYtmStatus(),
               get().refreshSpotifyStatus(),
               get().refreshSoundcloudStatus(),
             ]);
 
-            if (connected) {
+            if (connected === true) {
               const label =
                 provider === 'spotify'
                   ? 'Spotify'
@@ -1437,7 +1990,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
                       : 'your account';
               get().showToast(`Signed in to ${label} — syncing your library…`, 'info');
               await get().syncAllAccounts(false);
-            } else {
+            } else if (connected === false) {
               await Promise.allSettled([
                 get().refreshLibrary(),
                 get().refreshHome(),
@@ -1464,6 +2017,24 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       unlistenMediaPrev = await listen('aether://media-prev', () => {
         void get().prevTrack();
       });
+    } catch {
+      // ignore outside Tauri
+    }
+
+    // Listen to In-App Updater download progress events
+    try {
+      if (unlistenUpdateProgress) unlistenUpdateProgress();
+      unlistenUpdateProgress = await listen<UpdateProgress>(
+        'aether://update-progress',
+        (event) => {
+          const payload = event.payload;
+          if (!payload) return;
+          set({
+            updateProgress: payload,
+            updateDownloading: payload.stage === 'downloading' || payload.stage === 'launching',
+          });
+        }
+      );
     } catch {
       // ignore outside Tauri
     }
@@ -1689,9 +2260,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       api.getSetting('performance_settings').then((raw) => {
         if (!raw) return;
         try {
-          set({
-            performanceSettings: { ...DEFAULT_PERFORMANCE_SETTINGS, ...JSON.parse(raw) },
-          });
+          const normalized = normalizePerformanceSettings(
+            JSON.parse(raw) as Partial<PerformanceSettings>
+          );
+          set({ performanceSettings: normalized });
+          applyPerformanceToDom(normalized);
+          try {
+            localStorage.setItem(LS_PERFORMANCE, JSON.stringify(normalized));
+          } catch {
+            // ignore
+          }
         } catch {
           // ignore
         }
@@ -1707,11 +2285,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       api.getSetting('connections_settings').then((raw) => {
         if (!raw) return;
         try {
+          const normalized = normalizeConnectionsSettings(
+            JSON.parse(raw) as Partial<ConnectionsSettings>
+          );
           set({
-            connectionsSettings: { ...DEFAULT_CONNECTIONS_SETTINGS, ...JSON.parse(raw) },
+            connectionsSettings: normalized,
           });
         } catch {
           // ignore
+        }
+      }),
+      api.getSetting('include_beta_updates').then((val) => {
+        if (val === 'true' || val === 'false') {
+          const enabled = val === 'true';
+          set({ includeBetaUpdates: enabled });
+          try {
+            localStorage.setItem(LS_INCLUDE_BETA_UPDATES, String(enabled));
+          } catch {
+            // ignore
+          }
         }
       }),
       api.getSetting('keyboard_settings').then((raw) => {
@@ -1739,6 +2331,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     ]);
 
     const afterHydrate = get();
+    const resolvedPerf = normalizePerformanceSettings(afterHydrate.performanceSettings);
+    applyPerformanceToDom(resolvedPerf);
+    powerManager.setDeepSleepEnabled(resolvedPerf.deepSleepEnabled);
+    void api.setDeepSleepEnabled(resolvedPerf.deepSleepEnabled);
+
     const matchedVibe = findMatchingVibePreset(
       afterHydrate.playbackRate,
       afterHydrate.preservesPitch,
@@ -1747,6 +2344,48 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({ vibePreset: matchedVibe });
 
     broadcastState(get(), true);
+    if (
+      afterHydrate.currentTrack &&
+      afterHydrate.isPlaying &&
+      afterHydrate.discordRpcEnabled
+    ) {
+      syncDiscordRpc(afterHydrate);
+    }
+
+    if (typeof window !== 'undefined') {
+      if (startupUpdateTimer !== null) {
+        window.clearTimeout(startupUpdateTimer);
+      }
+      startupUpdateTimer = window.setTimeout(() => {
+        startupUpdateTimer = null;
+        void get().checkForUpdates(true);
+      }, 6000);
+    }
+
+    if (
+      afterHydrate.currentTrack &&
+      needsFullReleaseDate(afterHydrate.currentTrack.release_date)
+    ) {
+      triggerReleaseDateBackfill(afterHydrate.currentTrack);
+    }
+
+    if (
+      typeof window !== 'undefined' &&
+      (afterHydrate.spotifyStatus?.connected ||
+        afterHydrate.ytmStatus?.connected ||
+        afterHydrate.soundcloudStatus?.connected)
+    ) {
+      window.setTimeout(() => {
+        const st = get();
+        if (
+          st.spotifyStatus?.connected ||
+          st.ytmStatus?.connected ||
+          st.soundcloudStatus?.connected
+        ) {
+          void st.syncAllAccounts(true);
+        }
+      }, 2500);
+    }
   },
 
   setSearchQuery: (q) => set({ searchQuery: q }),
@@ -1842,18 +2481,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   loginYtm: async () => {
     if (!isTauriEnv()) return;
-    try {
-      await api.ytmLoginWindow();
-      get().showToast(
-        'Sign in with your Google account in the popup window',
-        'info'
-      );
-    } catch (err) {
-      get().showToast(
-        `Could not open Google sign-in: ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
-    }
+    set({ ytmPairModalOpen: true });
   },
 
   disconnectYtm: async () => {
@@ -1896,20 +2524,19 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   loginSpotify: async () => {
     if (!isTauriEnv()) return;
-    try {
-      await api.spotifyLoginWindow();
-      get().showToast('Sign in to Spotify in the popup window', 'info');
-    } catch (err) {
-      get().showToast(
-        `Could not open Spotify sign-in: ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
-    }
+    spotifyPlayer.resetUnavailable();
+    set({ spotifyPairModalOpen: true });
   },
 
   disconnectSpotify: async () => {
     if (!isTauriEnv()) return;
     try {
+      spotifyPlayer.disconnect();
+      spotifyPlayer.resetUnavailable();
+      if (activePlaybackEngine === 'spotify') {
+        activePlaybackEngine = 'audioEngine';
+        set({ isPlaying: false });
+      }
       await api.spotifyDisconnect();
       await Promise.allSettled([
         get().refreshSpotifyStatus(),
@@ -1922,6 +2549,29 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         `Could not sign out of Spotify: ${err instanceof Error ? err.message : String(err)}`,
         'error'
       );
+    }
+  },
+
+  loginSoundcloud: async () => {
+    if (!isTauriEnv()) return;
+    try {
+      const mode = await api.soundcloudStartOauth();
+      get().showToast(
+        mode === 'oauth'
+          ? 'Complete SoundCloud sign-in in your browser'
+          : 'Sign in to SoundCloud in the popup window',
+        'info'
+      );
+    } catch {
+      try {
+        await api.soundcloudLoginWindow();
+        get().showToast('Sign in to SoundCloud in the popup window', 'info');
+      } catch (err) {
+        get().showToast(
+          `Could not open SoundCloud sign-in: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
     }
   },
 
@@ -2014,6 +2664,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           get().refreshLibrary(),
           get().refreshHome(),
         ]);
+        set({ lastSyncedAt: Date.now() });
         if (!silent) {
           get().showToast('Synced your Liked Songs, Playlists & Home feed!', 'success');
         }
@@ -2182,43 +2833,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
   },
 
-  openBrowserConnectModal: () => set({ browserConnectOpen: true }),
-  closeBrowserConnectModal: () => set({ browserConnectOpen: false }),
-
-  launchBrowserConnect: async () => {
-    if (!isTauriEnv()) return null;
-    try {
-      const extPath = await api.openBrowserConnect();
-      if (extPath) {
-        set({ extensionPath: extPath });
-      }
-      get().showToast(
-        'Opened Chrome Connect page — connect your existing Google & Spotify accounts!',
-        'info'
-      );
-      return extPath || null;
-    } catch (err) {
-      get().showToast(
-        `Could not open Chrome Connect: ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
-      return null;
-    }
-  },
-
-  openExtensionFolder: async () => {
-    if (!isTauriEnv()) return;
-    try {
-      await api.openExtensionFolder();
-      get().showToast('Opened Aether Chrome extension folder', 'info');
-    } catch (err) {
-      get().showToast(
-        `Could not open extension folder: ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
-    }
-  },
-
   playTrack: async (track, newQueue, startIndex) => {
     const reqId = ++playRequestId;
     restoreSleepFadeVolume(get().volume);
@@ -2235,33 +2849,76 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     let nextQueue = get().queue;
     let nextIndex = get().queueIndex;
     let nextContextLabel = get().playingContextLabel;
+    let nextPlayingSource = get().playingSource;
 
-    const derivePlayingContext = (): string => {
+    const derivePlayingContext = (): { label: string; source: PlayingSourceContext | null } => {
       const st = get();
       switch (st.activeView) {
         case 'playlist': {
+          const isPreview =
+            Boolean(st.previewPlaylist && st.previewPlaylist.id === st.selectedPlaylistId);
           const pl =
-            (st.previewPlaylist && st.previewPlaylist.id === st.selectedPlaylistId
+            (isPreview
               ? st.previewPlaylist
               : st.playlists.find((p) => p.id === st.selectedPlaylistId)) ?? null;
-          return pl?.name ? `From ${pl.name}` : 'From Playlist';
+          const label = pl?.name ? `From ${pl.name}` : 'From Playlist';
+          return {
+            label,
+            source: {
+              view: 'playlist',
+              playlistId: st.selectedPlaylistId,
+              previewPlaylist: isPreview ? st.previewPlaylist : null,
+              label,
+            },
+          };
         }
         case 'liked':
-          return 'From Liked Songs';
-        case 'artist':
-          return st.activeArtist?.name ? `From ${st.activeArtist.name}` : 'From Artist';
+          return {
+            label: 'From Liked Songs',
+            source: { view: 'liked', label: 'From Liked Songs' },
+          };
+        case 'artist': {
+          const label = st.activeArtist?.name ? `From ${st.activeArtist.name}` : 'From Artist';
+          return {
+            label,
+            source: {
+              view: 'artist',
+              artistUri: st.activeArtist?.uri ?? null,
+              label,
+            },
+          };
+        }
+        case 'radio': {
+          const label = st.radioSeedTrack ? `${st.radioSeedTrack.title} Radio` : 'Track Radio';
+          return {
+            label,
+            source: { view: 'radio', label },
+          };
+        }
         case 'home':
-          return 'From Home';
+          return { label: 'Now Playing', source: null };
         case 'search':
-          return 'From Search';
+          return { label: 'From Search', source: null };
         case 'recents':
-          return 'From Recents';
+          return {
+            label: 'From Recents',
+            source: { view: 'recents', label: 'From Recents' },
+          };
         case 'local':
-          return 'From Local Files';
+          return {
+            label: 'From Local Files',
+            source: { view: 'local', label: 'From Local Files' },
+          };
         case 'library':
-          return 'From Library';
+          return {
+            label: 'From Library',
+            source: { view: 'library', label: 'From Library' },
+          };
         default:
-          return st.playingContextLabel || 'Now Playing';
+          return {
+            label: st.playingContextLabel || 'Now Playing',
+            source: st.playingSource,
+          };
       }
     };
 
@@ -2273,7 +2930,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         const found = nextQueue.findIndex((t) => t.id === track.id);
         nextIndex = found >= 0 ? found : 0;
       }
-      nextContextLabel = derivePlayingContext();
+      const ctx = derivePlayingContext();
+      nextContextLabel = ctx.label;
+      nextPlayingSource = ctx.source;
     } else {
       const existingIdx = nextQueue.findIndex((t) => t.id === track.id);
       if (existingIdx >= 0) {
@@ -2281,7 +2940,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       } else {
         nextQueue = [track];
         nextIndex = 0;
-        nextContextLabel = derivePlayingContext();
+        const ctx = derivePlayingContext();
+        nextContextLabel = ctx.label;
+        nextPlayingSource = ctx.source;
       }
     }
 
@@ -2314,6 +2975,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       queue: nextQueue,
       queueIndex: nextIndex,
       playingContextLabel: nextContextLabel,
+      playingSource: nextPlayingSource,
       cinemaConfig: nextCinemaCfg,
       isLoadingStream: true,
       streamError: null,
@@ -2336,7 +2998,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       if (reqId !== playRequestId) return;
       const gp = get().glassPrefs;
       if (gp.themeId === 'from_song' && !gp.accentOverride && !gp.elementColors?.accent) {
-        applyAccentCssVars(accent, secondary);
+        applyAccentCssVars(accent, secondary, gp.elementColors);
       }
       set({ accentColor: accent, secondaryColor: secondary });
       broadcastState(get(), true);
@@ -2394,30 +3056,67 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         set({ lyricsLoading: false });
       });
 
-    if (!track.release_date) {
-      void api
-        .enrichReleaseDate(track)
-        .then((dateStr) => {
-          if (!dateStr) return;
-          set((st) => {
-            const patch = (t: Track): Track =>
-              t.id === track.id ? { ...t, release_date: dateStr } : t;
-            return {
-              currentTrack:
-                st.currentTrack && st.currentTrack.id === track.id
-                  ? { ...st.currentTrack, release_date: dateStr }
-                  : st.currentTrack,
-              queue: st.queue.map(patch),
-              favorites: st.favorites.map(patch),
-              playlists: st.playlists.map((p) => ({
-                ...p,
-                tracks: p.tracks.map(patch),
-              })),
-            };
-          });
-          broadcastState(get(), true);
-        })
-        .catch(() => {});
+    triggerReleaseDateBackfill(track);
+
+    const spotifyTrackId =
+      track.spotify_id ||
+      (track.source === 'spotify' && track.id.startsWith('spotify:')
+        ? track.id.split(':').pop() || null
+        : track.source === 'spotify'
+          ? track.id
+          : null);
+    const spStatus = get().spotifyStatus;
+    const isSpotifyPremiumEligible =
+      Boolean(spotifyTrackId) &&
+      Boolean(spStatus?.connected) &&
+      spStatus?.product?.toLowerCase() === 'premium' &&
+      !spotifyPlayer.isUnavailable();
+
+    if (isSpotifyPremiumEligible && spotifyTrackId) {
+      try {
+        // Strict mutual exclusion: stop audioEngine before starting Spotify SDK
+        audioEngine.pause();
+        const effectiveVol = get().muted ? 0 : get().volume;
+        await spotifyPlayer.playTrack(spotifyTrackId, effectiveVol);
+        if (reqId !== playRequestId) {
+          void spotifyPlayer.pause();
+          return;
+        }
+        activePlaybackEngine = 'spotify';
+        console.info(
+          '[INFO] [Playback] Playing via Spotify Official (Premium):',
+          track.title,
+          '—',
+          track.artist
+        );
+        set({ isLoadingStream: false, streamError: null, isPlaying: true });
+        broadcastState(get(), true);
+        syncDiscordRpc(get());
+        return;
+      } catch (spErr) {
+        if (reqId !== playRequestId) return;
+        const reason = spErr instanceof Error ? spErr.message : String(spErr);
+        console.info(
+          '[INFO] [Playback] Spotify Official unavailable (',
+          reason,
+          ') — falling back to Fallback Resolver (Free/YTM):',
+          track.title
+        );
+        void spotifyPlayer.pause();
+        activePlaybackEngine = 'audioEngine';
+      }
+    } else {
+      // Strict mutual exclusion: pause Spotify SDK before playing via audioEngine
+      if (activePlaybackEngine === 'spotify') {
+        void spotifyPlayer.pause();
+      }
+      activePlaybackEngine = 'audioEngine';
+      console.info(
+        '[INFO] [Playback] Playing via Fallback Resolver (Free/YTM):',
+        track.title,
+        '—',
+        track.artist
+      );
     }
 
     try {
@@ -2441,28 +3140,39 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
       const bmReqId = ++beatMapRequestId;
       const localPath = track.id.startsWith('local:') ? track.id.slice('local:'.length) : null;
-      void api
-        .getTrackBeatMap(track.id, resolution.proxy_url, localPath)
-        .then((map) => {
-          if (bmReqId !== beatMapRequestId || get().currentTrack?.id !== track.id) return;
-          set({ trackBeatMap: map });
-          if (map) {
-            audioEngine.setTrackReplayGainDb(
-              typeof map.gain_db === 'number' ? map.gain_db : null
-            );
-            audioEngine.setTrimCues(map.intro_end_ms ?? 0, map.outro_start_ms ?? 0);
-            if ((map.bpm && map.bpm > 0) || map.key_name || map.camelot) {
-              get().setTrackAnalysis({
-                trackId: track.id,
-                bpm: map.bpm && map.bpm > 0 ? Math.round(map.bpm) : null,
-                camelotKey: map.camelot || null,
-                musicalKey: map.key_name || null,
-                analyzedAt: Date.now(),
-              });
-            }
+      const fetchBeatMapWithRetry = async () => {
+        const retryDelaysMs = [0, 1500, 3000];
+        for (const delay of retryDelaysMs) {
+          if (delay > 0) {
+            await new Promise((r) => window.setTimeout(r, delay));
           }
-        })
-        .catch(() => {});
+          if (bmReqId !== beatMapRequestId || get().currentTrack?.id !== track.id) return;
+          try {
+            const map = await api.getTrackBeatMap(track.id, resolution.proxy_url, localPath);
+            if (bmReqId !== beatMapRequestId || get().currentTrack?.id !== track.id) return;
+            if (map) {
+              set({ trackBeatMap: map });
+              audioEngine.setTrackReplayGainDb(
+                typeof map.gain_db === 'number' ? map.gain_db : null
+              );
+              audioEngine.setTrimCues(map.intro_end_ms ?? 0, map.outro_start_ms ?? 0);
+              if ((map.bpm && map.bpm > 0) || map.key_name || map.camelot) {
+                get().setTrackAnalysis({
+                  trackId: track.id,
+                  bpm: map.bpm && map.bpm > 0 ? Math.round(map.bpm) : null,
+                  camelotKey: map.camelot || null,
+                  musicalKey: map.key_name || null,
+                  analyzedAt: Date.now(),
+                });
+              }
+              return;
+            }
+          } catch {
+            // retry if attempts remain
+          }
+        }
+      };
+      void fetchBeatMapWithRetry();
 
       await audioEngine.loadUrl(resolution.proxy_url, true);
       if (reqId !== playRequestId) return;
@@ -2500,6 +3210,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           : typeof err === 'string'
             ? err
             : 'Could not resolve audio stream';
+      const recovered = await attemptSilentAudioFallback(track, reqId, msg);
+      if (recovered || reqId !== playRequestId) return;
       set({ isLoadingStream: false, streamError: msg, isPlaying: false });
       get().showToast(`Stream failed: ${msg}`, 'error');
     }
@@ -2551,6 +3263,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   togglePlay: async () => {
     const st = get();
     if (!st.currentTrack) return;
+    if (activePlaybackEngine === 'spotify') {
+      if (st.isPlaying) {
+        await spotifyPlayer.pause();
+        restoreSleepFadeVolume(st.volume);
+        set({ isPlaying: false });
+        broadcastState(get(), true);
+        syncDiscordRpc(get());
+      } else {
+        try {
+          await spotifyPlayer.resume();
+          set({ isPlaying: true });
+          broadcastState(get(), true);
+          syncDiscordRpc(get());
+        } catch {
+          await get().playTrack(st.currentTrack, st.queue, st.queueIndex);
+        }
+      }
+      return;
+    }
     if (st.isPlaying) {
       audioEngine.pause();
       restoreSleepFadeVolume(st.volume);
@@ -2603,6 +3334,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     audioEngine.pause();
+    if (activePlaybackEngine === 'spotify') {
+      void spotifyPlayer.pause();
+    }
     set({ isPlaying: false });
     broadcastState(get(), true);
   },
@@ -2632,7 +3366,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     if (prev.sleepTimerMode === 'end_of_track' && prev.durationMs - clamped > 8000) {
       restoreSleepFadeVolume(prev.volume);
     }
-    audioEngine.seek(clamped / 1000);
+    if (activePlaybackEngine === 'spotify') {
+      void spotifyPlayer.seek(clamped);
+    } else {
+      audioEngine.seek(clamped / 1000);
+    }
     set({ positionMs: clamped });
     const st = get();
     broadcastState(st, true);
@@ -2660,6 +3398,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const clamped = Math.max(0, Math.min(1, v));
     audioEngine.setVolume(clamped);
     audioEngine.setMuted(false);
+    if (activePlaybackEngine === 'spotify') {
+      void spotifyPlayer.setVolume(clamped);
+    }
     set({ volume: clamped, muted: false });
     broadcastState(get(), false);
     if (isTauriEnv()) {
@@ -2670,6 +3411,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   toggleMute: () => {
     const nextMuted = !get().muted;
     audioEngine.setMuted(nextMuted);
+    if (activePlaybackEngine === 'spotify') {
+      void spotifyPlayer.setVolume(nextMuted ? 0 : get().volume);
+    }
     set({ muted: nextMuted });
     broadcastState(get(), true);
   },
@@ -2744,6 +3488,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   setSleepTimerEndOfTrack: () => {
+    stopSleepInterval();
     restoreSleepFadeVolume(get().volume);
     set({ sleepTimerMode: 'end_of_track', sleepTimerEndsAt: null });
     get().showToast('Sleep timer: will pause at end of track', 'success');
@@ -3028,28 +3773,39 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         const res = await api.resolveStream({ ...current, ytm_video_id: videoId });
         if (get().currentTrack?.id !== track.id) return;
         const bmReqId = ++beatMapRequestId;
-        void api
-          .getTrackBeatMap(track.id, res.proxy_url, null)
-          .then((map) => {
-            if (bmReqId !== beatMapRequestId || get().currentTrack?.id !== track.id) return;
-            set({ trackBeatMap: map });
-            if (map) {
-              audioEngine.setTrackReplayGainDb(
-                typeof map.gain_db === 'number' ? map.gain_db : null
-              );
-              audioEngine.setTrimCues(map.intro_end_ms ?? 0, map.outro_start_ms ?? 0);
-              if ((map.bpm && map.bpm > 0) || map.key_name || map.camelot) {
-                get().setTrackAnalysis({
-                  trackId: track.id,
-                  bpm: map.bpm && map.bpm > 0 ? Math.round(map.bpm) : null,
-                  camelotKey: map.camelot || null,
-                  musicalKey: map.key_name || null,
-                  analyzedAt: Date.now(),
-                });
-              }
+        const fetchSwappedBeatMap = async () => {
+          const retryDelaysMs = [0, 1500, 3000];
+          for (const delay of retryDelaysMs) {
+            if (delay > 0) {
+              await new Promise((r) => window.setTimeout(r, delay));
             }
-          })
-          .catch(() => {});
+            if (bmReqId !== beatMapRequestId || get().currentTrack?.id !== track.id) return;
+            try {
+              const map = await api.getTrackBeatMap(track.id, res.proxy_url, null);
+              if (bmReqId !== beatMapRequestId || get().currentTrack?.id !== track.id) return;
+              if (map) {
+                set({ trackBeatMap: map });
+                audioEngine.setTrackReplayGainDb(
+                  typeof map.gain_db === 'number' ? map.gain_db : null
+                );
+                audioEngine.setTrimCues(map.intro_end_ms ?? 0, map.outro_start_ms ?? 0);
+                if ((map.bpm && map.bpm > 0) || map.key_name || map.camelot) {
+                  get().setTrackAnalysis({
+                    trackId: track.id,
+                    bpm: map.bpm && map.bpm > 0 ? Math.round(map.bpm) : null,
+                    camelotKey: map.camelot || null,
+                    musicalKey: map.key_name || null,
+                    analyzedAt: Date.now(),
+                  });
+                }
+                return;
+              }
+            } catch {
+              // retry if attempts remain
+            }
+          }
+        };
+        void fetchSwappedBeatMap();
         await audioEngine.loadUrl(res.proxy_url, wasPlaying, resumeSec);
         set({
           isLoadingStream: false,
@@ -3213,6 +3969,68 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       ...pushNavHistory(st, { view: 'playlist', playlistId }),
     })),
 
+  openPlayingSource: async () => {
+    const st = get();
+    const src = st.playingSource;
+    const track = st.currentTrack;
+
+    if (src?.view === 'playlist') {
+      if (src.previewPlaylist && !st.playlists.some((p) => p.id === src.previewPlaylist?.id)) {
+        set((cur) => ({
+          activeView: 'playlist',
+          selectedPlaylistId: src.previewPlaylist!.id,
+          previewPlaylist: src.previewPlaylist!,
+          ...pushNavHistory(cur, { view: 'playlist', playlistId: src.previewPlaylist!.id }),
+        }));
+        return;
+      }
+      if (src.playlistId && st.playlists.some((p) => p.id === src.playlistId)) {
+        get().openPlaylist(src.playlistId);
+        return;
+      }
+    }
+
+    if (src?.view === 'artist' && src.artistUri) {
+      await get().openSpotifyArtist(src.artistUri);
+      return;
+    }
+
+    if (
+      src?.view === 'liked' ||
+      src?.view === 'radio' ||
+      src?.view === 'local' ||
+      src?.view === 'recents' ||
+      src?.view === 'library'
+    ) {
+      get().setActiveView(src.view);
+      return;
+    }
+
+    // Fallback when played outside a playlist/album: try opening the track's album
+    if (track?.album && isTauriEnv()) {
+      try {
+        const primaryArtist = track.artist.split(',')[0]?.trim() || '';
+        const query = primaryArtist ? `${track.album} ${primaryArtist}` : track.album;
+        const res = await api.spotifySearchAll(query, 'albums');
+        const albumUri =
+          res.albums?.[0]?.uri ||
+          (res.top_result?.kind === 'album' ? res.top_result.uri : null);
+        if (albumUri) {
+          await get().previewSpotifyEntity(albumUri);
+          return;
+        }
+      } catch {
+        // fall through to search/library
+      }
+    }
+
+    if (track?.album || track?.title) {
+      get().navigateToSearch(track.album || track.title);
+    } else {
+      get().setActiveView('library');
+    }
+  },
+
   goBack: () => {
     const { navHistory, navIndex } = get();
     if (navIndex <= 0) return;
@@ -3285,6 +4103,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   setEqOpen: (open) => set({ eqOpen: open }),
   setQueueOpen: (open) => set({ queueOpen: open }),
   setQuickSearchOpen: (open) => set({ quickSearchOpen: open }),
+  setSpotifyPairModalOpen: (open) => set({ spotifyPairModalOpen: open }),
+  setYtmPairModalOpen: (open) => set({ ytmPairModalOpen: open }),
   setSwapSourceTrack: (track) => set({ swapSourceTrack: track }),
 
   setRightOpen: (open) => set({ rightOpen: open }),
@@ -3380,7 +4200,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       !next.accentOverride &&
       !next.elementColors?.accent
     ) {
-      applyAccentCssVars(get().accentColor, get().secondaryColor);
+      applyAccentCssVars(get().accentColor, get().secondaryColor, next.elementColors);
     }
     if (isTauriEnv()) {
       void api.setSetting('overglow_glass_prefs', JSON.stringify(next)).catch(() => {});
@@ -3397,7 +4217,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     applyAppearanceToDom(nextApp);
     persistLocalAndTauri(LS_APPEARANCE, 'appearance_settings', JSON.stringify(nextApp));
     saveAndApplyGlassPrefs(def);
-    applyAccentCssVars(get().accentColor, get().secondaryColor);
+    applyAccentCssVars(get().accentColor, get().secondaryColor, def.elementColors);
     if (isTauriEnv()) {
       void api.setSetting('overglow_glass_prefs', JSON.stringify(def)).catch(() => {});
     }
@@ -3728,9 +4548,39 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     });
   },
 
-  updatePerformanceSettings: (patch) => {
-    const next = { ...get().performanceSettings, ...patch };
+  applyPerformanceProfile: (profile) => {
+    const preset = PERFORMANCE_PROFILE_PRESETS[profile];
+    if (!preset) return;
+    const prev = get().performanceSettings;
+    const next: PerformanceSettings = {
+      ...preset,
+      deepSleepEnabled: prev.deepSleepEnabled,
+      gpuAcceleratedScenes: prev.gpuAcceleratedScenes,
+    };
     set({ performanceSettings: next });
+    applyPerformanceToDom(next);
+    powerManager.setDeepSleepEnabled(next.deepSleepEnabled);
+    void api.setDeepSleepEnabled(next.deepSleepEnabled);
+    persistLocalAndTauri(LS_PERFORMANCE, 'performance_settings', JSON.stringify(next));
+  },
+
+  updatePerformanceSettings: (patch) => {
+    const prev = get().performanceSettings;
+    const base =
+      patch.profile && patch.profile !== prev.profile
+        ? {
+            ...PERFORMANCE_PROFILE_PRESETS[patch.profile],
+            deepSleepEnabled: prev.deepSleepEnabled,
+            gpuAcceleratedScenes: prev.gpuAcceleratedScenes,
+          }
+        : prev;
+    const next = normalizePerformanceSettings({ ...base, ...patch });
+    set({ performanceSettings: next });
+    applyPerformanceToDom(next);
+    if (patch.deepSleepEnabled !== undefined) {
+      powerManager.setDeepSleepEnabled(next.deepSleepEnabled);
+      void api.setDeepSleepEnabled(next.deepSleepEnabled);
+    }
     persistLocalAndTauri(LS_PERFORMANCE, 'performance_settings', JSON.stringify(next));
   },
 
@@ -3746,12 +4596,34 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   updateConnectionsSettings: (patch) => {
-    const next = { ...get().connectionsSettings, ...patch };
+    const normalizedPatch: Partial<ConnectionsSettings> =
+      patch.discordShowAs !== undefined
+        ? { ...patch, discordShowAs: normalizeDiscordShowAs(patch.discordShowAs) }
+        : patch;
+    const next = normalizeConnectionsSettings({
+      ...get().connectionsSettings,
+      ...normalizedPatch,
+    });
     set({ connectionsSettings: next });
-    if (patch.proxyType !== undefined || patch.proxyUrl !== undefined) {
+    if (normalizedPatch.proxyType !== undefined || normalizedPatch.proxyUrl !== undefined) {
       void api.setProxyConfig(next.proxyType, next.proxyUrl);
     }
-    persistLocalAndTauri(LS_CONNECTIONS, 'connections_settings', JSON.stringify(next));
+    const serialized = JSON.stringify(next);
+    try {
+      localStorage.setItem(LS_CONNECTIONS, serialized);
+    } catch {
+      // ignore
+    }
+    if (isTauriEnv()) {
+      void api
+        .setSetting('connections_settings', serialized)
+        .catch(() => {})
+        .then(() => {
+          if (normalizedPatch.discordShowAs !== undefined) {
+            syncDiscordRpc(get());
+          }
+        });
+    }
   },
 
   updateKeyboardSettings: (patch) => {
@@ -3837,24 +4709,30 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   setSleepTimer: (minutes) => {
     restoreSleepFadeVolume(get().volume);
     if (!minutes || minutes <= 0) {
+      stopSleepInterval();
       set({ sleepTimerEndsAt: null, sleepTimerMode: 'off' });
       get().showToast('Sleep timer cancelled', 'info');
       return;
     }
     const endsAt = Date.now() + minutes * 60 * 1000;
     set({ sleepTimerEndsAt: endsAt, sleepTimerMode: 'duration' });
+    startSleepIntervalIfNeeded(get, set);
     get().showToast(`Sleep timer set for ${minutes} min`, 'success');
   },
 
   setDiscordRpcEnabled: (enabled) => {
     set({ discordRpcEnabled: enabled });
     if (isTauriEnv()) {
-      void api.setSetting('discord_rpc', String(enabled)).catch(() => {});
-      if (!enabled) {
-        void api.updateDiscordRpc(null, false, 0).catch(() => {});
-      } else {
-        syncDiscordRpc(get());
-      }
+      void api
+        .setSetting('discord_rpc', String(enabled))
+        .catch(() => {})
+        .then(() => {
+          if (!enabled) {
+            void api.updateDiscordRpc(null, false, 0).catch(() => {});
+          } else {
+            syncDiscordRpc(get());
+          }
+        });
     }
   },
 
@@ -3970,9 +4848,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   setCreditsTrack: (track) => set({ creditsTrack: track }),
+  openLightbox: (image) => set({ lightboxImage: image }),
+  closeLightbox: () => set({ lightboxImage: null }),
 
   startTrackRadio: async (track) => {
     if (!track) return;
+    const radioLabel = `${track.title} Radio`;
+    set((st) => ({
+      radioSeedTrack: track,
+      radioTracks: [track],
+      radioLoading: true,
+      playingContextLabel: radioLabel,
+      playingSource: { view: 'radio', label: radioLabel },
+      activeView: 'radio',
+      ...pushNavHistory(st, { view: 'radio' }),
+    }));
     get().showToast(`Starting radio for "${track.title}"…`, 'info');
     const collected: Track[] = [track];
     const seenIds = new Set<string>([track.id]);
@@ -4029,8 +4919,27 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       }
     }
 
-    set({ playingContextLabel: `${track.title} Radio` });
-    await get().playTrack(collected[0], collected, 0);
+    const isCurrentSeed = get().currentTrack?.id === track.id;
+    if (isCurrentSeed) {
+      set({
+        radioSeedTrack: track,
+        radioTracks: collected,
+        radioLoading: false,
+        playingContextLabel: radioLabel,
+        playingSource: { view: 'radio', label: radioLabel },
+        queue: collected,
+        queueIndex: 0,
+      });
+    } else {
+      set({
+        radioSeedTrack: track,
+        radioTracks: collected,
+        radioLoading: false,
+        playingContextLabel: radioLabel,
+        playingSource: { view: 'radio', label: radioLabel },
+      });
+      await get().playTrack(collected[0], collected, 0);
+    }
     get().showToast(`Track Radio ready (${collected.length} tracks)`, 'success');
   },
 
@@ -4047,5 +4956,76 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     if (toastTimer !== null) window.clearTimeout(toastTimer);
     toastTimer = null;
     set({ toastMessage: null });
+  },
+
+  checkForUpdates: async (silent = false) => {
+    if (!isTauriEnv()) {
+      if (!silent) {
+        get().showToast('Update checks require the desktop app', 'info');
+      }
+      return null;
+    }
+    if (get().updateChecking) return get().updateInfo;
+    set({ updateChecking: true });
+    try {
+      const res = await api.checkForUpdates(get().includeBetaUpdates);
+      set({ updateInfo: res, updateChecking: false });
+      if (res.available) {
+        get().showToast(`Update available: ${res.latest_tag}`, 'info');
+      } else if (!silent) {
+        get().showToast('Aether is up to date', 'success');
+      }
+      return res;
+    } catch (err) {
+      set({ updateChecking: false });
+      if (!silent) {
+        get().showToast(
+          `Could not check for updates: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
+      return null;
+    }
+  },
+
+  installUpdate: async () => {
+    const { updateInfo, updateDownloading } = get();
+    if (!isTauriEnv()) {
+      get().showToast('Installing updates requires the desktop app', 'info');
+      return;
+    }
+    if (updateDownloading || !updateInfo?.available || !updateInfo.download_url) {
+      return;
+    }
+    set({
+      updateDownloading: true,
+      updateProgress: {
+        downloaded_bytes: 0,
+        total_bytes: updateInfo.asset_size ?? 0,
+        percent: 0,
+        stage: 'downloading',
+      },
+    });
+    try {
+      await api.downloadAndInstallUpdate(
+        updateInfo.download_url,
+        updateInfo.asset_name || 'Aether-Setup.exe'
+      );
+    } catch (err) {
+      set({ updateDownloading: false, updateProgress: null });
+      get().showToast(
+        `Update failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  },
+
+  setIncludeBetaUpdates: (enabled) => {
+    set({ includeBetaUpdates: enabled });
+    persistLocalAndTauri(
+      LS_INCLUDE_BETA_UPDATES,
+      'include_beta_updates',
+      String(enabled)
+    );
   },
 }));

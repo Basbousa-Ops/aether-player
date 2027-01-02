@@ -2,13 +2,24 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::Query;
+use axum::response::Html;
+use axum::routing::get;
+use axum::Router;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use chrono::Utc;
 use once_cell::sync::Lazy;
+use rand::RngCore;
 use regex::Regex;
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest as _, Sha1};
+use sha2::Sha256;
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
+use tokio::sync::{oneshot, Mutex};
 
 use crate::db::Database;
 use crate::models::{
@@ -23,6 +34,112 @@ const KEY_YTM_SAPISID: &str = "ytm_sapisid";
 const KEY_YTM_ACCOUNT_NAME: &str = "ytm_account_name";
 const KEY_YTM_HANDLE: &str = "ytm_handle";
 const KEY_YTM_AVATAR_URL: &str = "ytm_avatar_url";
+const KEY_YTM_PRODUCT: &str = "ytm_product";
+const KEY_YTM_OAUTH_CLIENT_ID: &str = "google_oauth_client_id";
+const KEY_YTM_OAUTH_CLIENT_SECRET: &str = "google_oauth_client_secret";
+const KEY_YTM_OAUTH_ACCESS_TOKEN: &str = "ytm_oauth_access_token";
+const KEY_YTM_OAUTH_REFRESH_TOKEN: &str = "ytm_oauth_refresh_token";
+const KEY_YTM_OAUTH_EXPIRES_AT: &str = "ytm_oauth_expires_at";
+const YTM_OAUTH_REDIRECT_URI: &str = "http://127.0.0.1:43822/callback";
+const YTM_OAUTH_SCOPES: &str = "openid profile email https://www.googleapis.com/auth/youtube.readonly";
+const YTM_DEVICE_DEFAULT_CLIENT_ID: &str =
+    "861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com";
+const YTM_DEVICE_DEFAULT_CLIENT_SECRET: &str = "SboVhoG9s0rNafixCSGGKXAT";
+const YTM_DEVICE_SCOPE: &str = "https://www.googleapis.com/auth/youtube";
+const YTM_DEVICE_CODE_URL: &str = "https://oauth2.googleapis.com/device/code";
+const YTM_OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
+static ACTIVE_YTM_DEVICE_CODE: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmDeviceAuthSession {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_url: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmDevicePollResult {
+    pub status: String,
+    pub auth: Option<YtmAuthStatus>,
+    pub error: Option<String>,
+}
+
+fn collect_account_items<'a>(val: &'a Value, out: &mut Vec<&'a Value>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(item) = map.get("accountItem") {
+                out.push(item);
+            }
+            for v in map.values() {
+                collect_account_items(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_account_items(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn find_selected_account_item(val: &Value) -> Option<&Value> {
+    let mut items = Vec::new();
+    collect_account_items(val, &mut items);
+    items
+        .iter()
+        .copied()
+        .find(|item| item.get("isSelected").and_then(|v| v.as_bool()) == Some(true))
+        .or_else(|| items.into_iter().next())
+}
+
+fn detect_ytm_product(data: &Value) -> Option<String> {
+    if let Some(item) = find_selected_account_item(data) {
+        if item
+            .get("shouldShowPremiumLogo")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            return Some("Premium".to_string());
+        }
+        if let Some(statuses) = item.get("unlimitedStatus").and_then(|v| v.as_array()) {
+            for st in statuses {
+                let txt = runs_text(Some(st)).to_lowercase();
+                if txt.contains("premium") {
+                    return Some("Premium".to_string());
+                }
+            }
+        }
+        return Some("Free".to_string());
+    }
+
+    let lower = data.to_string().to_lowercase();
+    if lower.contains("get music premium")
+        || lower.contains("get youtube premium")
+        || lower.contains("upgrade to music premium")
+        || lower.contains("upgrade to premium")
+        || lower.contains("get premium")
+        || lower.contains("try it free")
+        || lower.contains("\"text\":\"upgrade\"")
+        || lower.contains("\"simpletext\":\"upgrade\"")
+    {
+        return Some("Free".to_string());
+    }
+    if lower.contains("music premium")
+        || lower.contains("youtube premium")
+        || lower.contains("paid memberships")
+        || lower.contains("manage membership")
+        || lower.contains("purchases and memberships")
+        || lower.contains("premium benefits")
+        || lower.contains("youtube_music_premium")
+    {
+        return Some("Premium".to_string());
+    }
+    None
+}
 
 const GOOGLE_YTM_LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26hl%3Den%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
 
@@ -59,18 +176,119 @@ impl YtmAuth {
     }
 }
 
+fn has_ytm_oauth_tokens(db: &Database) -> bool {
+    db.get_setting(KEY_YTM_OAUTH_ACCESS_TOKEN)
+        .ok()
+        .flatten()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || db
+            .get_setting(KEY_YTM_OAUTH_REFRESH_TOKEN)
+            .ok()
+            .flatten()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+}
+
 pub fn ytm_get_status(db: &Database) -> Result<YtmAuthStatus, String> {
-    let connected = YtmAuth::load(db).is_some();
+    let connected = YtmAuth::load(db).is_some() || has_ytm_oauth_tokens(db);
     let account_name = db.get_setting(KEY_YTM_ACCOUNT_NAME)?;
     let handle = db.get_setting(KEY_YTM_HANDLE)?;
     let avatar_url = db.get_setting(KEY_YTM_AVATAR_URL)?;
+    let product = db.get_setting(KEY_YTM_PRODUCT)?;
 
     Ok(YtmAuthStatus {
         connected,
         account_name,
         handle,
         avatar_url,
+        product,
     })
+}
+
+fn persist_ytm_account_profile(
+    db: &Database,
+    account_name: &str,
+    handle: &Option<String>,
+    avatar_url: &Option<String>,
+    product: &Option<String>,
+) {
+    let trimmed_name = account_name.trim();
+    if !trimmed_name.is_empty() {
+        let existing_name = db.get_setting(KEY_YTM_ACCOUNT_NAME).ok().flatten();
+        let should_write_name = trimmed_name != "YouTube Music User"
+            || existing_name
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true);
+        if should_write_name {
+            let _ = db.set_setting(KEY_YTM_ACCOUNT_NAME, trimmed_name);
+        }
+    }
+    if let Some(ref h) = handle {
+        if !h.trim().is_empty() {
+            let _ = db.set_setting(KEY_YTM_HANDLE, h.trim());
+        }
+    }
+    if let Some(ref av) = avatar_url {
+        if !av.trim().is_empty() {
+            let _ = db.set_setting(KEY_YTM_AVATAR_URL, av.trim());
+        }
+    }
+    if let Some(ref prod) = product {
+        if !prod.trim().is_empty() {
+            let _ = db.set_setting(KEY_YTM_PRODUCT, prod.trim());
+        }
+    }
+}
+
+pub async fn ytm_get_status_with_backfill(
+    db: &Database,
+    http: &Client,
+) -> Result<YtmAuthStatus, String> {
+    let status = ytm_get_status(db)?;
+    if !status.connected {
+        return Ok(status);
+    }
+
+    let needs_backfill = status.product.is_none()
+        || status
+            .account_name
+            .as_deref()
+            .map(|s| s.trim().is_empty() || s == "YouTube Music User")
+            .unwrap_or(true);
+    if !needs_backfill {
+        return Ok(status);
+    }
+
+    if let Some(auth) = YtmAuth::load(db) {
+        let (account_name, handle, avatar_url, product) = fetch_ytm_account_info(http, &auth).await;
+        persist_ytm_account_profile(db, &account_name, &handle, &avatar_url, &product);
+        return Ok(ytm_get_status(db).unwrap_or(status));
+    }
+
+    if has_ytm_oauth_tokens(db) {
+        match ensure_valid_ytm_oauth_token(db, http).await {
+            Ok(Some(token)) if !token.trim().is_empty() => {
+                let (account_name, handle, avatar_url, product) =
+                    fetch_ytm_oauth_account_info(http, token.trim()).await;
+                persist_ytm_account_profile(db, &account_name, &handle, &avatar_url, &product);
+                tracing::info!(
+                    "[YTM] Backfilled OAuth profile: name='{}', handle={:?}, product={:?}",
+                    account_name,
+                    handle,
+                    product
+                );
+                return Ok(ytm_get_status(db).unwrap_or(status));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!("[YTM] Soft-failing status backfill token refresh: {e}");
+            }
+        }
+    }
+
+    Ok(status)
 }
 
 pub fn ytm_disconnect(db: &Database) -> Result<(), String> {
@@ -79,8 +297,842 @@ pub fn ytm_disconnect(db: &Database) -> Result<(), String> {
     let _ = db.delete_setting(KEY_YTM_ACCOUNT_NAME);
     let _ = db.delete_setting(KEY_YTM_HANDLE);
     let _ = db.delete_setting(KEY_YTM_AVATAR_URL);
+    let _ = db.delete_setting(KEY_YTM_PRODUCT);
+    let _ = db.delete_setting(KEY_YTM_OAUTH_ACCESS_TOKEN);
+    let _ = db.delete_setting(KEY_YTM_OAUTH_REFRESH_TOKEN);
+    let _ = db.delete_setting(KEY_YTM_OAUTH_EXPIRES_AT);
     tracing::info!("[YTM] Disconnected Google / YouTube Music session");
     Ok(())
+}
+
+fn resolve_google_oauth_client_id(db: &Database) -> Option<String> {
+    db.get_setting(KEY_YTM_OAUTH_CLIENT_ID)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("AETHER_GOOGLE_CLIENT_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("GOOGLE_OAUTH_CLIENT_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn resolve_google_oauth_client_secret(db: &Database) -> Option<String> {
+    db.get_setting(KEY_YTM_OAUTH_CLIENT_SECRET)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("AETHER_GOOGLE_CLIENT_SECRET")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("GOOGLE_OAUTH_CLIENT_SECRET")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn resolve_ytm_device_client(db: &Database) -> (String, String) {
+    if let Some(cid) = resolve_google_oauth_client_id(db) {
+        let secret = resolve_google_oauth_client_secret(db).unwrap_or_default();
+        (cid, secret)
+    } else {
+        (
+            YTM_DEVICE_DEFAULT_CLIENT_ID.to_string(),
+            YTM_DEVICE_DEFAULT_CLIENT_SECRET.to_string(),
+        )
+    }
+}
+
+async fn ytm_post_bearer(
+    http: &Client,
+    bearer_token: &str,
+    endpoint: &str,
+    body: Value,
+) -> Result<Value, String> {
+    let url = format!("https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
+    let resp = http
+        .post(&url)
+        .header("User-Agent", YTM_USER_AGENT)
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Authorization", format!("Bearer {bearer_token}"))
+        .header("X-Origin", "https://music.youtube.com")
+        .header("X-Goog-AuthUser", "0")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("YTM {endpoint} Bearer request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "YTM {endpoint} Bearer returned HTTP {}",
+            resp.status()
+        ));
+    }
+
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("YTM {endpoint} Bearer JSON decode failed: {e}"))
+}
+
+fn ytm_tv_context() -> Value {
+    json!({
+        "client": {
+            "clientName": "TVHTML5",
+            "clientVersion": "7.20250101.00.00",
+            "hl": "en",
+            "gl": "US"
+        }
+    })
+}
+
+async fn ytm_post_tv_bearer(
+    http: &Client,
+    bearer_token: &str,
+    endpoint: &str,
+    body: Value,
+) -> Result<Value, String> {
+    let url = format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
+    let resp = http
+        .post(&url)
+        .header("User-Agent", YTM_USER_AGENT)
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Authorization", format!("Bearer {bearer_token}"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("YTM TV {endpoint} Bearer request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "YTM TV {endpoint} Bearer returned HTTP {}",
+            resp.status()
+        ));
+    }
+
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("YTM TV {endpoint} Bearer JSON decode failed: {e}"))
+}
+
+async fn fetch_ytm_oauth_account_info(
+    http: &Client,
+    access_token: &str,
+) -> (String, Option<String>, Option<String>, Option<String>) {
+    // Primary: TVHTML5 InnerTube account/accounts_list with Bearer token (works with Device Pairing OAuth tokens)
+    let tv_body = json!({
+        "context": ytm_tv_context()
+    });
+    if let Ok(data) = ytm_post_tv_bearer(http, access_token, "account/accounts_list", tv_body).await {
+        let product = detect_ytm_product(&data);
+        if let Some(item) = find_selected_account_item(&data) {
+            let name = runs_text(item.get("accountName"));
+            let handle = runs_text(item.get("channelHandle"));
+            let avatar = best_thumbnail(item.pointer("/accountPhoto/thumbnails"));
+            if !name.is_empty() || !handle.is_empty() || !avatar.is_empty() || product.is_some() {
+                return (
+                    if name.is_empty() {
+                        "YouTube Music User".to_string()
+                    } else {
+                        name
+                    },
+                    if handle.is_empty() {
+                        None
+                    } else {
+                        Some(handle)
+                    },
+                    if avatar.is_empty() {
+                        None
+                    } else {
+                        Some(avatar)
+                    },
+                    product,
+                );
+            }
+        }
+    }
+
+    // Secondary: InnerTube WEB_REMIX account/account_menu with Bearer token
+    let body = json!({
+        "context": ytm_context(),
+        "deviceTheme": "DEVICE_THEME_SUPPORTED",
+        "userInterfaceTheme": "USER_INTERFACE_THEME_DARK"
+    });
+    if let Ok(data) = ytm_post_bearer(http, access_token, "account/account_menu", body).await {
+        let product = detect_ytm_product(&data);
+        if let Some(hdr) = find_active_account_header(&data) {
+            let name = runs_text(hdr.get("accountName"));
+            let handle = runs_text(hdr.get("channelHandle"));
+            let avatar = best_thumbnail(hdr.pointer("/accountPhoto/thumbnails"));
+            if !name.is_empty() || !handle.is_empty() || !avatar.is_empty() {
+                return (
+                    if name.is_empty() {
+                        "YouTube Music User".to_string()
+                    } else {
+                        name
+                    },
+                    if handle.is_empty() {
+                        None
+                    } else {
+                        Some(handle)
+                    },
+                    if avatar.is_empty() {
+                        None
+                    } else {
+                        Some(avatar)
+                    },
+                    product,
+                );
+            }
+        }
+        if product.is_some() {
+            // Try Data API v3 for name/handle/avatar while preserving detected product
+            if let Some((name, handle, avatar)) = fetch_yt_channel_snippet(http, access_token).await {
+                return (name, handle, avatar, product);
+            }
+            return ("YouTube Music User".to_string(), None, None, product);
+        }
+    }
+
+    // Fallback: YouTube Data API v3 channels?part=snippet&mine=true
+    if let Some((name, handle, avatar)) = fetch_yt_channel_snippet(http, access_token).await {
+        return (name, handle, avatar, None);
+    }
+
+    ("YouTube Music User".to_string(), None, None, None)
+}
+
+async fn fetch_yt_channel_snippet(
+    http: &Client,
+    access_token: &str,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let resp = http
+        .get("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true")
+        .bearer_auth(access_token)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val = resp.json::<Value>().await.ok()?;
+    let snippet = val.pointer("/items/0/snippet")?;
+    let title = snippet
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("YouTube Music User")
+        .to_string();
+    let custom_url = snippet
+        .get("customUrl")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let avatar = snippet
+        .pointer("/thumbnails/high/url")
+        .or_else(|| snippet.pointer("/thumbnails/medium/url"))
+        .or_else(|| snippet.pointer("/thumbnails/default/url"))
+        .and_then(|v| v.as_str())
+        .map(upscale_thumbnail)
+        .filter(|s| !s.is_empty());
+    Some((title, custom_url, avatar))
+}
+
+pub async fn ensure_valid_ytm_oauth_token(
+    db: &Database,
+    http: &Client,
+) -> Result<Option<String>, String> {
+    let access_token = db
+        .get_setting(KEY_YTM_OAUTH_ACCESS_TOKEN)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let refresh_token = db
+        .get_setting(KEY_YTM_OAUTH_REFRESH_TOKEN)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let expires_at = db
+        .get_setting(KEY_YTM_OAUTH_EXPIRES_AT)
+        .ok()
+        .flatten()
+        .and_then(|s| s.trim().parse::<i64>().ok());
+
+    let now = Utc::now().timestamp();
+    let is_fresh = match (&access_token, expires_at) {
+        (Some(_), Some(exp)) => now + 60 < exp,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if is_fresh {
+        return Ok(access_token);
+    }
+
+    let Some(rt) = refresh_token else {
+        return Ok(access_token);
+    };
+
+    let (client_id, client_secret) = resolve_ytm_device_client(db);
+    let mut form_fields: Vec<(&str, &str)> = vec![
+        ("client_id", client_id.as_str()),
+        ("refresh_token", rt.as_str()),
+        ("grant_type", "refresh_token"),
+    ];
+    if !client_secret.is_empty() {
+        form_fields.push(("client_secret", client_secret.as_str()));
+    }
+
+    tracing::info!("[YTM] Refreshing expired Google OAuth access token");
+    let resp = http
+        .post(YTM_OAUTH_TOKEN_URL)
+        .form(&form_fields)
+        .send()
+        .await
+        .map_err(|e| format!("Google OAuth token refresh failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        tracing::warn!("[YTM] Token refresh HTTP {status}: {body}");
+        return Err(format!("Google OAuth token refresh failed (HTTP {status})"));
+    }
+
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse Google OAuth refresh JSON: {e}"))?;
+
+    let fresh_token = val
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Google OAuth refresh response missing access_token".to_string())?
+        .to_string();
+
+    let expires_in = val
+        .get("expires_in")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(3600);
+    let new_expires_at = Utc::now().timestamp() + expires_in.saturating_sub(60);
+
+    let _ = db.set_setting(KEY_YTM_OAUTH_ACCESS_TOKEN, &fresh_token);
+    let _ = db.set_setting(KEY_YTM_OAUTH_EXPIRES_AT, &new_expires_at.to_string());
+    if let Some(new_rt) = val
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = db.set_setting(KEY_YTM_OAUTH_REFRESH_TOKEN, new_rt);
+    }
+
+    tracing::info!("[YTM] Refreshed Google OAuth access token successfully");
+    Ok(Some(fresh_token))
+}
+
+pub async fn ytm_device_pair_start(
+    db: &Database,
+    http: &Client,
+) -> Result<YtmDeviceAuthSession, String> {
+    let (client_id, _) = resolve_ytm_device_client(db);
+    let form_fields = [
+        ("client_id", client_id.as_str()),
+        ("scope", YTM_DEVICE_SCOPE),
+    ];
+
+    let resp = http
+        .post(YTM_DEVICE_CODE_URL)
+        .form(&form_fields)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to request Google device code: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Google device code request failed (HTTP {status}): {body}"
+        ));
+    }
+
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse Google device code JSON: {e}"))?;
+
+    let device_code = val
+        .get("device_code")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Google device code response missing device_code".to_string())?
+        .to_string();
+    let user_code = val
+        .get("user_code")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Google device code response missing user_code".to_string())?
+        .to_string();
+    let verification_url = val
+        .get("verification_url")
+        .or_else(|| val.get("verification_uri"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("https://www.google.com/device")
+        .to_string();
+    let expires_in = val
+        .get("expires_in")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1800);
+    let interval = val.get("interval").and_then(|v| v.as_u64()).unwrap_or(5);
+
+    {
+        let mut active = ACTIVE_YTM_DEVICE_CODE.lock().await;
+        *active = Some(device_code.clone());
+    }
+
+    tracing::info!(
+        "[YTM] Device pairing started (user_code={}, url={}, expires_in={}s, interval={}s)",
+        user_code,
+        verification_url,
+        expires_in,
+        interval
+    );
+
+    Ok(YtmDeviceAuthSession {
+        device_code,
+        user_code,
+        verification_url,
+        expires_in,
+        interval,
+    })
+}
+
+pub async fn ytm_device_pair_poll(
+    app: &AppHandle,
+    db: &Database,
+    http: &Client,
+    device_code: &str,
+) -> Result<YtmDevicePollResult, String> {
+    let code = device_code.trim();
+    if code.is_empty() {
+        return Err("Missing device_code".to_string());
+    }
+
+    let (client_id, client_secret) = resolve_ytm_device_client(db);
+    let mut form_fields: Vec<(&str, &str)> = vec![
+        ("client_id", client_id.as_str()),
+        ("device_code", code),
+        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+    ];
+    if !client_secret.is_empty() {
+        form_fields.push(("client_secret", client_secret.as_str()));
+    }
+
+    let resp = http
+        .post(YTM_OAUTH_TOKEN_URL)
+        .form(&form_fields)
+        .send()
+        .await
+        .map_err(|e| format!("Google device token poll failed: {e}"))?;
+
+    let status_code = resp.status();
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse Google device token JSON: {e}"))?;
+
+    if !status_code.is_success() {
+        let err_code = val
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown_error");
+        let err_desc = val
+            .get("error_description")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
+        return match err_code {
+            "authorization_pending" => Ok(YtmDevicePollResult {
+                status: "pending".to_string(),
+                auth: None,
+                error: None,
+            }),
+            "slow_down" => Ok(YtmDevicePollResult {
+                status: "slow_down".to_string(),
+                auth: None,
+                error: None,
+            }),
+            "access_denied" => {
+                let mut active = ACTIVE_YTM_DEVICE_CODE.lock().await;
+                if active.as_deref() == Some(code) {
+                    *active = None;
+                }
+                Ok(YtmDevicePollResult {
+                    status: "denied".to_string(),
+                    auth: None,
+                    error: err_desc.or_else(|| Some("Authorization was denied.".to_string())),
+                })
+            }
+            "expired_token" => {
+                let mut active = ACTIVE_YTM_DEVICE_CODE.lock().await;
+                if active.as_deref() == Some(code) {
+                    *active = None;
+                }
+                Ok(YtmDevicePollResult {
+                    status: "expired".to_string(),
+                    auth: None,
+                    error: err_desc.or_else(|| Some("Pairing code expired.".to_string())),
+                })
+            }
+            other => Err(format!(
+                "Google device authorization error ({other}): {}",
+                err_desc.unwrap_or_else(|| format!("HTTP {status_code}"))
+            )),
+        };
+    }
+
+    let access_token = val
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Google device token response missing access_token".to_string())?;
+
+    let expires_in = val
+        .get("expires_in")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(3600);
+    let expires_at = Utc::now().timestamp() + expires_in.saturating_sub(60);
+
+    let _ = db.set_setting(KEY_YTM_OAUTH_ACCESS_TOKEN, access_token);
+    let _ = db.set_setting(KEY_YTM_OAUTH_EXPIRES_AT, &expires_at.to_string());
+    if let Some(rt) = val
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = db.set_setting(KEY_YTM_OAUTH_REFRESH_TOKEN, rt);
+    }
+
+    {
+        let mut active = ACTIVE_YTM_DEVICE_CODE.lock().await;
+        if active.as_deref() == Some(code) {
+            *active = None;
+        }
+    }
+
+    let (account_name, handle, avatar_url, product) =
+        fetch_ytm_oauth_account_info(http, access_token).await;
+    let _ = db.set_setting(KEY_YTM_ACCOUNT_NAME, &account_name);
+    if let Some(ref h) = handle {
+        let _ = db.set_setting(KEY_YTM_HANDLE, h);
+    } else {
+        let _ = db.delete_setting(KEY_YTM_HANDLE);
+    }
+    if let Some(ref av) = avatar_url {
+        let _ = db.set_setting(KEY_YTM_AVATAR_URL, av);
+    } else {
+        let _ = db.delete_setting(KEY_YTM_AVATAR_URL);
+    }
+    if let Some(ref prod) = product {
+        let _ = db.set_setting(KEY_YTM_PRODUCT, prod);
+    } else {
+        let _ = db.delete_setting(KEY_YTM_PRODUCT);
+    }
+
+    tracing::info!(
+        "[YTM] Device pairing authorized as '{}' (handle={:?}, product={:?})",
+        account_name,
+        handle,
+        product
+    );
+
+    let auth_status = YtmAuthStatus {
+        connected: true,
+        account_name: Some(account_name),
+        handle,
+        avatar_url,
+        product,
+    };
+
+    let _ = app.emit(
+        "aether://auth-updated",
+        json!({ "provider": "ytm", "connected": true }),
+    );
+
+    Ok(YtmDevicePollResult {
+        status: "authorized".to_string(),
+        auth: Some(auth_status),
+        error: None,
+    })
+}
+
+pub async fn ytm_device_pair_cancel(device_code: Option<String>) -> Result<(), String> {
+    let mut active = ACTIVE_YTM_DEVICE_CODE.lock().await;
+    match device_code {
+        Some(code) => {
+            if active.as_deref() == Some(code.trim()) {
+                *active = None;
+            }
+        }
+        None => {
+            *active = None;
+        }
+    }
+    tracing::info!("[YTM] Device pairing cancelled/cleared");
+    Ok(())
+}
+
+fn generate_ytm_pkce_pair() -> (String, String, String) {
+    let mut rng = rand::thread_rng();
+    let mut verifier_bytes = [0u8; 48];
+    rng.fill_bytes(&mut verifier_bytes);
+    let verifier = URL_SAFE_NO_PAD.encode(verifier_bytes);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let mut state_bytes = [0u8; 16];
+    rng.fill_bytes(&mut state_bytes);
+    let state = URL_SAFE_NO_PAD.encode(state_bytes);
+    (verifier, challenge, state)
+}
+
+pub async fn ytm_start_oauth(
+    app: &AppHandle,
+    db: Arc<Database>,
+    http: Client,
+) -> Result<String, String> {
+    let Some(client_id) = resolve_google_oauth_client_id(&db) else {
+        tracing::info!("[YTM] No Google OAuth client_id configured; falling back to native sign-in window");
+        ytm_login_window(app, db, http)?;
+        return Ok("webview".to_string());
+    };
+    let client_secret = resolve_google_oauth_client_secret(&db);
+    let (code_verifier, code_challenge, expected_state) = generate_ytm_pkce_pair();
+
+    let (code_tx, code_rx) = oneshot::channel::<Result<(String, String), String>>();
+    let shared_tx = Arc::new(Mutex::new(Some(code_tx)));
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+    let callback_router = Router::new().route(
+        "/callback",
+        get({
+            let shared_tx = shared_tx.clone();
+            move |Query(params): Query<HashMap<String, String>>| {
+                let shared_tx = shared_tx.clone();
+                async move {
+                    if let Some(tx) = shared_tx.lock().await.take() {
+                        if let Some(err) = params.get("error") {
+                            let _ = tx.send(Err(format!("Google authorization denied: {err}")));
+                        } else if let (Some(code), Some(state)) =
+                            (params.get("code"), params.get("state"))
+                        {
+                            let _ = tx.send(Ok((code.clone(), state.clone())));
+                        } else {
+                            let _ = tx.send(Err("Missing authorization code in callback".to_string()));
+                        }
+                    }
+
+                    Html(
+                        r#"<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Aether — YouTube Connected</title>
+<style>
+body { background:#0b0c12; color:#f4f4f8; font-family:system-ui,-apple-system,sans-serif; display:flex; align-items:center; justify-content:center; height:100vh; margin:0; }
+.card { background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.14); border-radius:20px; padding:32px 40px; text-align:center; backdrop-filter:blur(24px); box-shadow:0 24px 60px rgba(0,0,0,0.45); max-width:420px; }
+h1 { margin:0 0 8px; font-size:20px; font-weight:600; }
+p { margin:0; color:#a1a1b5; font-size:14px; line-height:1.5; }
+</style></head>
+<body><div class="card"><h1>You're all set!</h1><p>You can close this tab and return to Aether.</p></div></body>
+</html>"#,
+                    )
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:43822")
+        .await
+        .map_err(|e| {
+            format!("Could not bind Google OAuth callback port 43822 (is another login in progress?): {e}")
+        })?;
+
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, callback_router)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    let auth_url = format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&state={}&access_type=offline&prompt=consent",
+        urlencoding::encode(&client_id),
+        urlencoding::encode(YTM_OAUTH_REDIRECT_URI),
+        urlencoding::encode(YTM_OAUTH_SCOPES),
+        urlencoding::encode(&code_challenge),
+        urlencoding::encode(&expected_state),
+    );
+
+    tracing::info!("[YTM] Opening default browser for Google OAuth PKCE (127.0.0.1:43822)");
+    app.opener()
+        .open_url(&auth_url, None::<&str>)
+        .map_err(|e| format!("Failed to open browser for Google sign-in: {e}"))?;
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let callback_result = tokio::time::timeout(Duration::from_secs(180), code_rx).await;
+        let _ = shutdown_tx.send(());
+        let _ = server_handle.await;
+
+        let (auth_code, returned_state) = match callback_result {
+            Ok(Ok(Ok(pair))) => pair,
+            Ok(Ok(Err(e))) => {
+                tracing::warn!("[YTM] Google OAuth callback error: {e}");
+                return;
+            }
+            Ok(Err(_)) => {
+                tracing::warn!("[YTM] Google OAuth callback channel closed");
+                return;
+            }
+            Err(_) => {
+                tracing::warn!("[YTM] Google OAuth timed out after 3 minutes");
+                return;
+            }
+        };
+
+        if returned_state != expected_state {
+            tracing::warn!("[YTM] Google OAuth state mismatch");
+            return;
+        }
+
+        let mut form_fields: Vec<(&str, String)> = vec![
+            ("grant_type", "authorization_code".to_string()),
+            ("code", auth_code),
+            ("redirect_uri", YTM_OAUTH_REDIRECT_URI.to_string()),
+            ("client_id", client_id),
+            ("code_verifier", code_verifier),
+        ];
+        if let Some(secret) = client_secret {
+            form_fields.push(("client_secret", secret));
+        }
+        let form_refs: Vec<(&str, &str)> = form_fields
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+
+        let token_resp = match http
+            .post("https://oauth2.googleapis.com/token")
+            .form(&form_refs)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("[YTM] Google token exchange request failed: {e}");
+                return;
+            }
+        };
+
+        if !token_resp.status().is_success() {
+            let body = token_resp.text().await.unwrap_or_default();
+            tracing::warn!("[YTM] Google token exchange failed: {body}");
+            return;
+        }
+
+        let token_json: Value = match token_resp.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("[YTM] Failed to parse Google token JSON: {e}");
+                return;
+            }
+        };
+
+        let Some(access_token) = token_json
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            tracing::warn!("[YTM] Google token response missing access_token");
+            return;
+        };
+
+        let expires_in = token_json
+            .get("expires_in")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(3600);
+        let expires_at = Utc::now().timestamp() + expires_in.saturating_sub(60);
+        let _ = db.set_setting(KEY_YTM_OAUTH_ACCESS_TOKEN, access_token);
+        let _ = db.set_setting(KEY_YTM_OAUTH_EXPIRES_AT, &expires_at.to_string());
+        if let Some(rt) = token_json
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            let _ = db.set_setting(KEY_YTM_OAUTH_REFRESH_TOKEN, rt);
+        }
+
+        if let Ok(info_resp) = http
+            .get("https://www.googleapis.com/oauth2/v3/userinfo")
+            .bearer_auth(access_token)
+            .send()
+            .await
+        {
+            if info_resp.status().is_success() {
+                if let Ok(info) = info_resp.json::<Value>().await {
+                    let name = info
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| info.get("email").and_then(|v| v.as_str()))
+                        .unwrap_or("YouTube User")
+                        .to_string();
+                    let _ = db.set_setting(KEY_YTM_ACCOUNT_NAME, &name);
+                    if let Some(pic) = info
+                        .get("picture")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        let _ = db.set_setting(KEY_YTM_AVATAR_URL, pic);
+                    }
+                    if let Some(email) = info
+                        .get("email")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        let _ = db.set_setting(KEY_YTM_HANDLE, email);
+                    }
+                    tracing::info!("[YTM] Google OAuth PKCE connected as '{}'", name);
+                }
+            }
+        }
+
+        let _ = app_handle.emit(
+            "aether://auth-updated",
+            json!({ "provider": "ytm", "connected": true }),
+        );
+    });
+
+    Ok("oauth".to_string())
 }
 
 fn find_active_account_header(val: &Value) -> Option<&Value> {
@@ -111,7 +1163,7 @@ fn find_active_account_header(val: &Value) -> Option<&Value> {
 async fn fetch_ytm_account_info(
     http: &Client,
     auth: &YtmAuth,
-) -> (String, Option<String>, Option<String>) {
+) -> (String, Option<String>, Option<String>, Option<String>) {
     let body = json!({
         "context": ytm_context(),
         "deviceTheme": "DEVICE_THEME_SUPPORTED",
@@ -120,6 +1172,7 @@ async fn fetch_ytm_account_info(
 
     match ytm_post(http, Some(auth), "account/account_menu", body).await {
         Ok(data) => {
+            let product = detect_ytm_product(&data);
             if let Some(hdr) = find_active_account_header(&data) {
                 let name = runs_text(hdr.get("accountName"));
                 let handle = runs_text(hdr.get("channelHandle"));
@@ -140,7 +1193,11 @@ async fn fetch_ytm_account_info(
                     } else {
                         Some(avatar)
                     },
+                    product,
                 );
+            }
+            if product.is_some() {
+                return ("YouTube Music User".to_string(), None, None, product);
             }
         }
         Err(e) => {
@@ -148,9 +1205,19 @@ async fn fetch_ytm_account_info(
         }
     }
 
-    ("YouTube Music User".to_string(), None, None)
+    ("YouTube Music User".to_string(), None, None, None)
 }
 
+#[cfg(target_os = "android")]
+pub fn ytm_login_window(
+    _app: &AppHandle,
+    _db: Arc<Database>,
+    _http: Client,
+) -> Result<(), String> {
+    Err("Not supported on Android".to_string())
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn ytm_login_window(
     app: &AppHandle,
     db: Arc<Database>,
@@ -248,7 +1315,7 @@ pub fn ytm_login_window(
             let _ = db.set_setting(KEY_YTM_COOKIES, &cookie_header);
             let _ = db.set_setting(KEY_YTM_SAPISID, &sapisid);
 
-            let (account_name, handle, avatar_url) = fetch_ytm_account_info(&http, &auth).await;
+            let (account_name, handle, avatar_url, product) = fetch_ytm_account_info(&http, &auth).await;
             let _ = db.set_setting(KEY_YTM_ACCOUNT_NAME, &account_name);
             if let Some(ref h) = handle {
                 let _ = db.set_setting(KEY_YTM_HANDLE, h);
@@ -259,6 +1326,11 @@ pub fn ytm_login_window(
                 let _ = db.set_setting(KEY_YTM_AVATAR_URL, av);
             } else {
                 let _ = db.delete_setting(KEY_YTM_AVATAR_URL);
+            }
+            if let Some(ref prod) = product {
+                let _ = db.set_setting(KEY_YTM_PRODUCT, prod);
+            } else {
+                let _ = db.delete_setting(KEY_YTM_PRODUCT);
             }
 
             tracing::info!(
@@ -349,7 +1421,7 @@ pub async fn ytm_save_browser_session(
     let _ = db.set_setting(KEY_YTM_COOKIES, &cookies);
     let _ = db.set_setting(KEY_YTM_SAPISID, &sapisid);
 
-    let (account_name, handle, avatar_url) = fetch_ytm_account_info(http, &auth).await;
+    let (account_name, handle, avatar_url, product) = fetch_ytm_account_info(http, &auth).await;
     let _ = db.set_setting(KEY_YTM_ACCOUNT_NAME, &account_name);
     if let Some(ref h) = handle {
         let _ = db.set_setting(KEY_YTM_HANDLE, h);
@@ -360,6 +1432,11 @@ pub async fn ytm_save_browser_session(
         let _ = db.set_setting(KEY_YTM_AVATAR_URL, av);
     } else {
         let _ = db.delete_setting(KEY_YTM_AVATAR_URL);
+    }
+    if let Some(ref prod) = product {
+        let _ = db.set_setting(KEY_YTM_PRODUCT, prod);
+    } else {
+        let _ = db.delete_setting(KEY_YTM_PRODUCT);
     }
 
     tracing::info!(
@@ -373,6 +1450,7 @@ pub async fn ytm_save_browser_session(
         account_name: Some(account_name),
         handle,
         avatar_url,
+        product,
     })
 }
 
@@ -611,6 +1689,10 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
             } else if let Some(ms) = parse_duration_ms(&text) {
                 if duration_ms == 0 {
                     duration_ms = ms;
+                }
+            } else if is_release_year(&text) {
+                if release_date.is_none() {
+                    release_date = Some(text);
                 }
             } else if album.is_empty() {
                 let bid = group_browse_id(&grp);
@@ -1611,8 +2693,141 @@ fn collect_playlist_browse_ids(val: &Value, out: &mut Vec<String>, seen: &mut Ha
 }
 
 pub async fn ytm_sync_library(db: &Database, http: &Client) -> Result<Vec<Playlist>, String> {
-    let auth = YtmAuth::load(db)
-        .ok_or_else(|| "Sign in to YouTube Music first to sync your library.".to_string())?;
+    let Some(auth) = YtmAuth::load(db) else {
+        // OAuth-only session (Device Pairing or PKCE): auto-refresh Bearer token if needed
+        if let Some(oauth_token) = ensure_valid_ytm_oauth_token(db, http).await? {
+            let token = oauth_token.trim();
+            if !token.is_empty() {
+                tracing::info!("[YTM] OAuth-only session detected; syncing Liked Songs + Playlists with Bearer token");
+                let missing_profile = db.get_setting(KEY_YTM_PRODUCT).ok().flatten().is_none()
+                    || db
+                        .get_setting(KEY_YTM_ACCOUNT_NAME)
+                        .ok()
+                        .flatten()
+                        .map(|s| s.trim().is_empty() || s == "YouTube Music User")
+                        .unwrap_or(true);
+                if missing_profile {
+                    let (account_name, handle, avatar_url, product) =
+                        fetch_ytm_oauth_account_info(http, token).await;
+                    persist_ytm_account_profile(db, &account_name, &handle, &avatar_url, &product);
+                }
+                let mut synced = Vec::new();
+                let now = Utc::now().to_rfc3339();
+
+                // 1. Try InnerTube Liked Songs (VLLM / FEmusic_liked_videos) with Bearer token
+                let mut liked_tracks: Vec<Track> = Vec::new();
+                for browse_id in ["VLLM", "FEmusic_liked_videos"] {
+                    let body = json!({
+                        "context": ytm_context(),
+                        "browseId": browse_id
+                    });
+                    if let Ok(data) = ytm_post_bearer(http, token, "browse", body).await {
+                        let mut seen = HashSet::new();
+                        let candidate_sections = data
+                            .pointer("/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer/contents")
+                            .or_else(|| {
+                                data.pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+                            })
+                            .and_then(|v| v.as_array());
+                        if let Some(secs) = candidate_sections {
+                            for sec in secs {
+                                let items = sec
+                                    .pointer("/musicPlaylistShelfRenderer/contents")
+                                    .or_else(|| sec.pointer("/musicShelfRenderer/contents"))
+                                    .and_then(|v| v.as_array());
+                                if let Some(arr) = items {
+                                    for entry in arr {
+                                        if let Some(track) = entry
+                                            .get("musicResponsiveListItemRenderer")
+                                            .and_then(parse_responsive_item)
+                                        {
+                                            if seen.insert(track.id.clone()) {
+                                                liked_tracks.push(track);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !liked_tracks.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                if !liked_tracks.is_empty() {
+                    if let Err(e) = db.add_favorites_batch(&liked_tracks) {
+                        tracing::warn!("[YTM] Failed to add OAuth liked songs to favorites: {e}");
+                    }
+                    let artwork = liked_tracks
+                        .first()
+                        .map(|t| t.artwork_url.clone())
+                        .unwrap_or_default();
+                    let liked = Playlist {
+                        id: "ytm:liked".to_string(),
+                        name: "YouTube Music Liked Songs".to_string(),
+                        description: "Synced from your YouTube Music Liked Songs".to_string(),
+                        artwork_url: artwork,
+                        source: "ytm".to_string(),
+                        source_url: Some("https://music.youtube.com/playlist?list=LM".to_string()),
+                        track_count: liked_tracks.len(),
+                        tracks: liked_tracks,
+                        created_at: now.clone(),
+                    };
+                    if let Ok(saved) = db.upsert_playlist_with_tracks(&liked) {
+                        tracing::info!("[YTM] Synced {} Liked Songs via OAuth", saved.track_count);
+                        synced.push(saved);
+                    }
+                }
+
+                // 2. Sync playlists via InnerTube FEmusic_liked_playlists with Bearer token, falling back to Data API v3
+                let mut playlist_ids: Vec<String> = Vec::new();
+                let mut seen_ids: HashSet<String> = HashSet::new();
+                let pl_body = json!({
+                    "context": ytm_context(),
+                    "browseId": "FEmusic_liked_playlists"
+                });
+                if let Ok(data) = ytm_post_bearer(http, token, "browse", pl_body).await {
+                    collect_playlist_browse_ids(&data, &mut playlist_ids, &mut seen_ids);
+                }
+
+                if playlist_ids.is_empty() {
+                    if let Ok(resp) = http
+                        .get("https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&maxResults=50")
+                        .bearer_auth(token)
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            if let Ok(val) = resp.json::<Value>().await {
+                                if let Some(items) = val.get("items").and_then(|v| v.as_array()) {
+                                    for item in items.iter().take(15) {
+                                        if let Some(pl_id) = item.get("id").and_then(|v| v.as_str()) {
+                                            if seen_ids.insert(pl_id.to_string()) {
+                                                playlist_ids.push(pl_id.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for pl_id in playlist_ids.into_iter().take(15) {
+                    if let Ok(mut pl) = ytm_playlist_inner(http, None, &pl_id).await {
+                        if !pl.tracks.is_empty() {
+                            pl.created_at = now.clone();
+                            if let Ok(saved) = db.upsert_playlist_with_tracks(&pl) {
+                                synced.push(saved);
+                            }
+                        }
+                    }
+                }
+                return Ok(synced);
+            }
+        }
+        return Err("Sign in to YouTube Music first to sync your library.".to_string());
+    };
 
     tracing::info!("[YTM] Starting YouTube Music library sync (Liked Songs + Playlists)");
     let mut synced = Vec::new();
@@ -2013,6 +3228,227 @@ async fn ytm_search_raw(
     ytm_post(http, auth, "search", body).await
 }
 
+fn collect_video_renderers<'a>(val: &'a Value, out: &mut Vec<&'a Value>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(vr) = map.get("videoRenderer") {
+                out.push(vr);
+            }
+            for v in map.values() {
+                collect_video_renderers(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_video_renderers(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_live_video_renderer(vr: &Value) -> bool {
+    if let Some(badges) = vr.get("badges").and_then(|v| v.as_array()) {
+        for b in badges {
+            let style = b
+                .pointer("/metadataBadgeRenderer/style")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let label = b
+                .pointer("/metadataBadgeRenderer/label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if style.contains("LIVE") || label.eq_ignore_ascii_case("LIVE") {
+                return true;
+            }
+        }
+    }
+    if let Some(overlays) = vr.get("thumbnailOverlays").and_then(|v| v.as_array()) {
+        for ov in overlays {
+            let style = ov
+                .pointer("/thumbnailOverlayTimeStatusRenderer/style")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if style.eq_ignore_ascii_case("LIVE") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub async fn youtube_video_search(
+    http: &Client,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<Track>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cap = limit.clamp(1, 50);
+    const PARAMS_VIDEOS: &str = "EgWKAQIQAWoKEAkQBRAKEAMQBA%3D%3D";
+
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20250219.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "query": trimmed
+    });
+
+    let web_result: Result<Vec<Track>, String> = async {
+        let resp = http
+            .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header("User-Agent", YTM_USER_AGENT)
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("YouTube WEB search request failed: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!(
+                "YouTube WEB search returned HTTP {}",
+                resp.status()
+            ));
+        }
+
+        let data: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("YouTube WEB search JSON decode failed: {e}"))?;
+
+        let mut renderers = Vec::new();
+        collect_video_renderers(&data, &mut renderers);
+
+        let mut tracks = Vec::new();
+        let mut seen = HashSet::new();
+
+        for vr in renderers {
+            if tracks.len() >= cap {
+                break;
+            }
+            if is_live_video_renderer(vr) {
+                continue;
+            }
+            let Some(video_id) = vr
+                .get("videoId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let length_str = runs_text(vr.get("lengthText"));
+            let Some(duration_ms) = parse_duration_ms(&length_str) else {
+                // Skip live streams / premieres with no finite duration
+                continue;
+            };
+            if duration_ms <= 0 {
+                continue;
+            }
+            let title = runs_text(vr.get("title"));
+            if title.is_empty() {
+                continue;
+            }
+            let artist = {
+                let owner = runs_text(vr.get("ownerText"));
+                if !owner.is_empty() {
+                    owner
+                } else {
+                    let byline = runs_text(vr.get("longBylineText"));
+                    if !byline.is_empty() {
+                        byline
+                    } else {
+                        "YouTube".to_string()
+                    }
+                }
+            };
+            let artwork_url = best_thumbnail(vr.pointer("/thumbnail/thumbnails"));
+            if !seen.insert(video_id.to_string()) {
+                continue;
+            }
+            tracks.push(Track {
+                id: format!("ytm:{video_id}"),
+                source: "ytm".to_string(),
+                title,
+                artist,
+                album: "YouTube".to_string(),
+                album_id: None,
+                duration_ms,
+                artwork_url,
+                release_date: None,
+                added_at: None,
+                ytm_video_id: Some(video_id.to_string()),
+                spotify_id: None,
+                is_explicit: false,
+                play_count_text: None,
+            });
+        }
+
+        Ok(tracks)
+    }
+    .await;
+
+    match web_result {
+        Ok(tracks) if !tracks.is_empty() => {
+            tracing::info!(
+                "[YouTube] WEB video search '{}' -> {} tracks",
+                trimmed,
+                tracks.len()
+            );
+            return Ok(tracks);
+        }
+        Ok(_) => {
+            tracing::warn!(
+                "[YouTube] WEB video search '{}' returned 0 tracks; falling back to WEB_REMIX videos",
+                trimmed
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                "[YouTube] WEB video search '{}' failed ({}); falling back to WEB_REMIX videos",
+                trimmed,
+                e
+            );
+        }
+    }
+
+    // Fallback: WEB_REMIX videos filter
+    let data = ytm_search_raw(http, None, trimmed, Some(PARAMS_VIDEOS)).await?;
+    let mut top_result = None;
+    let mut tracks = Vec::new();
+    let mut playlists = Vec::new();
+    let mut albums = Vec::new();
+    let mut artists = Vec::new();
+    let mut seen_tracks = HashSet::new();
+    let mut seen_entities = HashSet::new();
+    collect_ytm_search_response(
+        &data,
+        &mut top_result,
+        &mut tracks,
+        &mut playlists,
+        &mut albums,
+        &mut artists,
+        &mut seen_tracks,
+        &mut seen_entities,
+    );
+    for t in &mut tracks {
+        if t.album.is_empty() {
+            t.album = "YouTube".to_string();
+        }
+    }
+    tracks.truncate(cap);
+    Ok(tracks)
+}
+
 pub async fn ytm_search_all(
     db: &Database,
     http: &Client,
@@ -2038,6 +3474,7 @@ pub async fn ytm_search_all(
     const PARAMS_ALBUMS: &str = "EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D";
     const PARAMS_ARTISTS: &str = "EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D";
     const PARAMS_PLAYLISTS: &str = "EgeKAQQoAEABagoQAxAEEAoQCRAF";
+    let timeout_dur = Duration::from_secs(7);
 
     let mut top_result: Option<SpotifySearchEntity> = None;
     let mut tracks: Vec<Track> = Vec::new();
@@ -2048,8 +3485,28 @@ pub async fn ytm_search_all(
     let mut seen_entities: HashSet<String> = HashSet::new();
 
     match f.as_str() {
+        "videos" => {
+            if let Ok(Ok(video_tracks)) =
+                tokio::time::timeout(timeout_dur, youtube_video_search(http, trimmed, 20)).await
+            {
+                for t in video_tracks {
+                    let dedup_key = t
+                        .ytm_video_id
+                        .clone()
+                        .unwrap_or_else(|| t.id.clone());
+                    if seen_tracks.insert(dedup_key) && seen_tracks.insert(t.id.clone()) {
+                        tracks.push(t);
+                    }
+                }
+            }
+        }
         "songs" => {
-            if let Ok(data) = ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_SONGS)).await {
+            if let Ok(Ok(data)) = tokio::time::timeout(
+                timeout_dur,
+                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_SONGS)),
+            )
+            .await
+            {
                 collect_ytm_search_response(
                     &data,
                     &mut top_result,
@@ -2063,7 +3520,12 @@ pub async fn ytm_search_all(
             }
         }
         "albums" => {
-            if let Ok(data) = ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ALBUMS)).await {
+            if let Ok(Ok(data)) = tokio::time::timeout(
+                timeout_dur,
+                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ALBUMS)),
+            )
+            .await
+            {
                 collect_ytm_search_response(
                     &data,
                     &mut top_result,
@@ -2077,7 +3539,12 @@ pub async fn ytm_search_all(
             }
         }
         "artists" => {
-            if let Ok(data) = ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ARTISTS)).await {
+            if let Ok(Ok(data)) = tokio::time::timeout(
+                timeout_dur,
+                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ARTISTS)),
+            )
+            .await
+            {
                 collect_ytm_search_response(
                     &data,
                     &mut top_result,
@@ -2091,7 +3558,12 @@ pub async fn ytm_search_all(
             }
         }
         "playlists" => {
-            if let Ok(data) = ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_PLAYLISTS)).await {
+            if let Ok(Ok(data)) = tokio::time::timeout(
+                timeout_dur,
+                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_PLAYLISTS)),
+            )
+            .await
+            {
                 collect_ytm_search_response(
                     &data,
                     &mut top_result,
@@ -2105,15 +3577,29 @@ pub async fn ytm_search_all(
             }
         }
         _ => {
-            let (all_res, songs_res, albums_res, artists_res, playlists_res) = tokio::join!(
-                ytm_search_raw(http, auth.as_ref(), trimmed, None),
-                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_SONGS)),
-                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ALBUMS)),
-                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ARTISTS)),
-                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_PLAYLISTS)),
-            );
+            let (all_res, songs_res, albums_res, artists_res, playlists_res, videos_res) =
+                tokio::join!(
+                    tokio::time::timeout(timeout_dur, ytm_search_raw(http, auth.as_ref(), trimmed, None)),
+                    tokio::time::timeout(
+                        timeout_dur,
+                        ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_SONGS)),
+                    ),
+                    tokio::time::timeout(
+                        timeout_dur,
+                        ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ALBUMS)),
+                    ),
+                    tokio::time::timeout(
+                        timeout_dur,
+                        ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_ARTISTS)),
+                    ),
+                    tokio::time::timeout(
+                        timeout_dur,
+                        ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_PLAYLISTS)),
+                    ),
+                    tokio::time::timeout(timeout_dur, youtube_video_search(http, trimmed, 10)),
+                );
             for res in [all_res, songs_res, albums_res, artists_res, playlists_res] {
-                if let Ok(data) = res {
+                if let Ok(Ok(data)) = res {
                     collect_ytm_search_response(
                         &data,
                         &mut top_result,
@@ -2124,6 +3610,22 @@ pub async fn ytm_search_all(
                         &mut seen_tracks,
                         &mut seen_entities,
                     );
+                }
+            }
+            if let Ok(Ok(video_tracks)) = videos_res {
+                let mut existing_vids: HashSet<String> = tracks
+                    .iter()
+                    .filter_map(|t| t.ytm_video_id.clone())
+                    .collect();
+                for t in video_tracks {
+                    let vid_unique = t
+                        .ytm_video_id
+                        .as_ref()
+                        .map(|v| existing_vids.insert(v.clone()))
+                        .unwrap_or(true);
+                    if vid_unique && seen_tracks.insert(t.id.clone()) {
+                        tracks.push(t);
+                    }
                 }
             }
         }
@@ -2378,4 +3880,178 @@ pub async fn ytm_get_artist(
         albums,
         source: Some("ytm".to_string()),
     })
+}
+
+fn normalize_release_date(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let date_part = trimmed.split('T').next().unwrap_or(trimmed).trim();
+    let bytes = date_part.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year_str = &date_part[0..4];
+    let month_str = &date_part[5..7];
+    let day_str = &date_part[8..10];
+    if !year_str.bytes().all(|b| b.is_ascii_digit())
+        || !month_str.bytes().all(|b| b.is_ascii_digit())
+        || !day_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let year: u32 = year_str.parse().ok()?;
+    let month: u32 = month_str.parse().ok()?;
+    let day: u32 = day_str.parse().ok()?;
+    if !(1900..=2099).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(date_part.to_string())
+}
+
+fn extract_release_date_from_player_json(val: &Value) -> Option<String> {
+    const POINTERS: [&str; 4] = [
+        "/microformat/microformatDataRenderer/publishDate",
+        "/microformat/microformatDataRenderer/uploadDate",
+        "/microformat/playerMicroformatRenderer/publishDate",
+        "/microformat/playerMicroformatRenderer/uploadDate",
+    ];
+    for ptr in POINTERS {
+        if let Some(date) = val
+            .pointer(ptr)
+            .and_then(|v| v.as_str())
+            .and_then(normalize_release_date)
+        {
+            return Some(date);
+        }
+    }
+    None
+}
+
+pub async fn fetch_ytm_release_date(http: &Client, video_id: &str) -> Option<String> {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return None;
+    }
+
+    let body = json!({
+        "videoId": vid,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20250101.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    });
+
+    let resp = match http
+        .post("https://music.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header("User-Agent", YTM_USER_AGENT)
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("X-YouTube-Client-Name", "67")
+        .header("X-YouTube-Client-Version", "1.20250101.01.00")
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("[YTM] player release_date request failed for {vid}: {e}");
+            return None;
+        }
+    };
+
+    if !resp.status().is_success() {
+        tracing::warn!(
+            "[YTM] player release_date HTTP {} for {vid}",
+            resp.status()
+        );
+        return None;
+    }
+
+    let val: Value = match resp.json().await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("[YTM] player release_date JSON decode failed for {vid}: {e}");
+            return None;
+        }
+    };
+
+    extract_release_date_from_player_json(&val)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{extract_release_date_from_player_json, normalize_release_date};
+
+    #[test]
+    fn normalizes_plain_yyyy_mm_dd() {
+        assert_eq!(
+            normalize_release_date("2014-05-19"),
+            Some("2014-05-19".to_string())
+        );
+        assert_eq!(
+            normalize_release_date("  2023-11-03  "),
+            Some("2023-11-03".to_string())
+        );
+    }
+
+    #[test]
+    fn normalizes_iso8601_timestamps() {
+        assert_eq!(
+            normalize_release_date("2014-05-19T00:00:00-07:00"),
+            Some("2014-05-19".to_string())
+        );
+        assert_eq!(
+            normalize_release_date("2021-08-15T14:30:00Z"),
+            Some("2021-08-15".to_string())
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_or_partial_dates() {
+        assert_eq!(normalize_release_date(""), None);
+        assert_eq!(normalize_release_date("2014"), None);
+        assert_eq!(normalize_release_date("2014-13-01"), None);
+        assert_eq!(normalize_release_date("2014-00-10"), None);
+        assert_eq!(normalize_release_date("2014-05-32"), None);
+        assert_eq!(normalize_release_date("2014/05/19"), None);
+        assert_eq!(normalize_release_date("not-a-date"), None);
+    }
+
+    #[test]
+    fn extracts_from_microformat_data_and_player_microformat_renderers() {
+        let ytm_payload = json!({
+            "microformat": {
+                "microformatDataRenderer": {
+                    "publishDate": "2014-03-21T09:09:22-07:00"
+                }
+            }
+        });
+        assert_eq!(
+            extract_release_date_from_player_json(&ytm_payload),
+            Some("2014-03-21".to_string())
+        );
+
+        let yt_payload = json!({
+            "microformat": {
+                "playerMicroformatRenderer": {
+                    "publishDate": "2019-11-08T00:00:00-08:00"
+                }
+            }
+        });
+        assert_eq!(
+            extract_release_date_from_player_json(&yt_payload),
+            Some("2019-11-08".to_string())
+        );
+    }
 }

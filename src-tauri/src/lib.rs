@@ -4,10 +4,12 @@ pub mod db;
 pub mod discord_rpc;
 pub mod lyrics;
 pub mod models;
+pub mod power;
 pub mod soundcloud;
 pub mod spotify;
 pub mod system_integration;
 pub mod taskbar;
+pub mod updater;
 pub mod ytm;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,9 +17,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+#[cfg(not(target_os = "android"))]
 use tauri::menu::{Menu, MenuItem};
+#[cfg(not(target_os = "android"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(target_os = "android"))]
+use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
 
 use once_cell::sync::Lazy;
@@ -148,6 +154,7 @@ async fn unified_search(
     match src.as_str() {
         "spotify" => spotify::spotify_search(&app_state.db, &http, trimmed).await,
         "ytm" => ytm::ytm_search(&app_state.db, &http, trimmed, ytm_filter).await,
+        "youtube" | "videos" => ytm::youtube_video_search(&http, trimmed, 20).await,
         "soundcloud" => soundcloud::soundcloud_search(&http, trimmed, 25).await,
         "local" => {
             let q_lower = trimmed.to_ascii_lowercase();
@@ -162,14 +169,39 @@ async fn unified_search(
             Ok(tracks)
         }
         _ => {
-            let (sp_res, ytm_res, sc_res) = tokio::join!(
-                spotify::spotify_search(&app_state.db, &http, trimmed),
-                ytm::ytm_search(&app_state.db, &http, trimmed, ytm_filter),
-                soundcloud::soundcloud_search(&http, trimmed, 20),
+            let timeout_dur = Duration::from_secs(7);
+            let (sp_res, ytm_res, yt_vid_res, sc_res) = tokio::join!(
+                tokio::time::timeout(
+                    timeout_dur,
+                    spotify::spotify_search(&app_state.db, &http, trimmed),
+                ),
+                tokio::time::timeout(
+                    timeout_dur,
+                    ytm::ytm_search(&app_state.db, &http, trimmed, ytm_filter),
+                ),
+                tokio::time::timeout(timeout_dur, ytm::youtube_video_search(&http, trimmed, 12)),
+                tokio::time::timeout(timeout_dur, soundcloud::soundcloud_search(&http, trimmed, 20)),
             );
-            let sp = sp_res.unwrap_or_default();
-            let yt = ytm_res.unwrap_or_default();
-            let sc = sc_res.unwrap_or_default();
+            let sp = sp_res.ok().and_then(Result::ok).unwrap_or_default();
+            let mut yt = ytm_res.ok().and_then(Result::ok).unwrap_or_default();
+            let yt_vids = yt_vid_res.ok().and_then(Result::ok).unwrap_or_default();
+            let sc = sc_res.ok().and_then(Result::ok).unwrap_or_default();
+
+            let mut seen_vids: std::collections::HashSet<String> = yt
+                .iter()
+                .filter_map(|t| t.ytm_video_id.clone())
+                .collect();
+            for v in yt_vids {
+                let is_new = v
+                    .ytm_video_id
+                    .as_ref()
+                    .map(|id| seen_vids.insert(id.clone()))
+                    .unwrap_or(true);
+                if is_new {
+                    yt.push(v);
+                }
+            }
+
             Ok(interleave_three(sp, yt, sc))
         }
     }
@@ -191,7 +223,26 @@ async fn soundcloud_search(
 async fn soundcloud_get_status(
     app_state: State<'_, AppState>,
 ) -> Result<SoundCloudAuthStatus, String> {
-    soundcloud::soundcloud_get_status(&app_state.db)
+    let http = app_state.http_client().await;
+    soundcloud::soundcloud_get_status_with_backfill(&app_state.db, &http).await
+}
+
+#[tauri::command]
+async fn soundcloud_login_window(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+) -> Result<(), String> {
+    let http = app_state.http_client().await;
+    soundcloud::soundcloud_login_window(&app, app_state.db.clone(), http)
+}
+
+#[tauri::command]
+async fn soundcloud_start_oauth(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+) -> Result<String, String> {
+    let http = app_state.http_client().await;
+    soundcloud::soundcloud_start_oauth(&app, app_state.db.clone(), http).await
 }
 
 #[tauri::command]
@@ -262,7 +313,8 @@ async fn soundcloud_get_artist(
 
 #[tauri::command]
 async fn ytm_get_status(app_state: State<'_, AppState>) -> Result<YtmAuthStatus, String> {
-    ytm::ytm_get_status(&app_state.db)
+    let http = app_state.http_client().await;
+    ytm::ytm_get_status_with_backfill(&app_state.db, &http).await
 }
 
 #[tauri::command]
@@ -272,8 +324,42 @@ async fn ytm_login_window(app: AppHandle, app_state: State<'_, AppState>) -> Res
 }
 
 #[tauri::command]
-async fn ytm_disconnect(app_state: State<'_, AppState>) -> Result<(), String> {
-    ytm::ytm_disconnect(&app_state.db)
+async fn ytm_start_oauth(app: AppHandle, app_state: State<'_, AppState>) -> Result<String, String> {
+    let http = app_state.http_client().await;
+    ytm::ytm_start_oauth(&app, app_state.db.clone(), http).await
+}
+
+#[tauri::command]
+async fn ytm_device_pair_start(
+    app_state: State<'_, AppState>,
+) -> Result<ytm::YtmDeviceAuthSession, String> {
+    let http = app_state.http_client().await;
+    ytm::ytm_device_pair_start(&app_state.db, &http).await
+}
+
+#[tauri::command]
+async fn ytm_device_pair_poll(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+    device_code: String,
+) -> Result<ytm::YtmDevicePollResult, String> {
+    let http = app_state.http_client().await;
+    ytm::ytm_device_pair_poll(&app, &app_state.db, &http, &device_code).await
+}
+
+#[tauri::command]
+async fn ytm_device_pair_cancel(device_code: Option<String>) -> Result<(), String> {
+    ytm::ytm_device_pair_cancel(device_code).await
+}
+
+#[tauri::command]
+async fn ytm_disconnect(app: AppHandle, app_state: State<'_, AppState>) -> Result<(), String> {
+    ytm::ytm_disconnect(&app_state.db)?;
+    let _ = app.emit(
+        "aether://auth-updated",
+        json!({ "provider": "ytm", "connected": false }),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -297,6 +383,16 @@ async fn ytm_search(
     let f = filter.unwrap_or_else(|| "songs".to_string());
     let http = app_state.http_client().await;
     ytm::ytm_search(&app_state.db, &http, &query, &f).await
+}
+
+#[tauri::command]
+async fn youtube_video_search(
+    app_state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<Track>, String> {
+    let http = app_state.http_client().await;
+    ytm::youtube_video_search(&http, &query, limit.unwrap_or(20)).await
 }
 
 #[tauri::command]
@@ -452,6 +548,169 @@ async fn prefetch_stream(app_state: State<'_, AppState>, track: Track) -> Result
     Ok(())
 }
 
+fn normalize_match_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn contains_phrase_boundary(haystack: &str, phrase: &str) -> bool {
+    if phrase.is_empty() || haystack.len() < phrase.len() {
+        return false;
+    }
+    let padded_haystack = format!(" {haystack} ");
+    let padded_phrase = format!(" {phrase} ");
+    padded_haystack.contains(&padded_phrase)
+}
+
+fn token_f1_similarity(a: &str, b: &str) -> f64 {
+    let a_tokens: std::collections::HashSet<&str> = a.split_whitespace().collect();
+    let b_tokens: std::collections::HashSet<&str> = b.split_whitespace().collect();
+    if a_tokens.is_empty() || b_tokens.is_empty() {
+        return 0.0;
+    }
+    let inter = a_tokens.intersection(&b_tokens).count() as f64;
+    if inter == 0.0 {
+        return 0.0;
+    }
+    let prec = inter / b_tokens.len() as f64;
+    let rec = inter / a_tokens.len() as f64;
+    2.0 * prec * rec / (prec + rec)
+}
+
+fn score_audio_match_candidate(target: &Track, cand: &Track) -> f64 {
+    let mut score = 0.0f64;
+
+    // 1. Title similarity
+    let target_title_norm = normalize_match_text(&target.title);
+    let target_title_clean = normalize_match_text(&lyrics::clean_title(&target.title));
+    let cand_title_norm = normalize_match_text(&cand.title);
+    let cand_title_clean = normalize_match_text(&lyrics::clean_title(&cand.title));
+
+    if !target_title_clean.is_empty() && cand_title_clean == target_title_clean {
+        score += 45.0;
+    } else if !target_title_norm.is_empty() && cand_title_norm == target_title_norm {
+        score += 42.0;
+    } else {
+        let sim_clean = token_f1_similarity(&target_title_clean, &cand_title_clean);
+        let sim_raw = token_f1_similarity(&target_title_norm, &cand_title_norm);
+        score += sim_clean.max(sim_raw) * 36.0;
+        if !target_title_clean.is_empty()
+            && (cand_title_clean.contains(&target_title_clean)
+                || target_title_clean.contains(&cand_title_clean))
+        {
+            score += 8.0;
+        }
+    }
+
+    // 2. Artist similarity
+    let target_artist_full = normalize_match_text(&target.artist);
+    let target_artist_primary = normalize_match_text(&lyrics::primary_artist(&target.artist));
+    let cand_artist_stripped = cand
+        .artist
+        .trim_end_matches(" - Topic")
+        .trim_end_matches(" - topic");
+    let cand_artist_full = normalize_match_text(cand_artist_stripped);
+    let cand_artist_primary = normalize_match_text(&lyrics::primary_artist(cand_artist_stripped));
+
+    if !target_artist_primary.is_empty()
+        && (cand_artist_primary == target_artist_primary || cand_artist_full == target_artist_full)
+    {
+        score += 30.0;
+    } else {
+        let art_sim = token_f1_similarity(&target_artist_primary, &cand_artist_primary)
+            .max(token_f1_similarity(&target_artist_full, &cand_artist_full));
+        score += art_sim * 24.0;
+        if !target_artist_primary.is_empty()
+            && (cand_artist_full.contains(&target_artist_primary)
+                || target_artist_full.contains(&cand_artist_primary))
+        {
+            score += 8.0;
+        } else if !target_artist_primary.is_empty()
+            && contains_phrase_boundary(&cand_title_norm, &target_artist_primary)
+        {
+            score += 6.0;
+        }
+    }
+
+    // 3. Duration proximity
+    if target.duration_ms > 0 && cand.duration_ms > 0 {
+        let diff_sec = (cand.duration_ms as i64 - target.duration_ms as i64).abs() as f64 / 1000.0;
+        if diff_sec <= 2.0 {
+            score += 25.0;
+        } else if diff_sec <= 5.0 {
+            score += 18.0;
+        } else if diff_sec <= 10.0 {
+            score += 10.0;
+        } else if diff_sec <= 20.0 {
+            score += 3.0;
+        } else {
+            score -= ((diff_sec - 20.0) * 0.6).min(35.0);
+            if diff_sec > 90.0 {
+                score -= 10.0;
+            }
+        }
+    }
+
+    // 4. Penalize unwanted variants unless target title explicitly requests them
+    const VARIANT_PHRASES: &[&str] = &[
+        "cover",
+        "remix",
+        "slowed",
+        "reverb",
+        "sped up",
+        "speed up",
+        "nightcore",
+        "daycore",
+        "live",
+        "karaoke",
+        "instrumental",
+        "acoustic",
+        "8d",
+        "pitched",
+        "mashup",
+        "tribute",
+        "bass boosted",
+        "acapella",
+        "a cappella",
+    ];
+
+    let mut unmatched_variants = 0usize;
+    for &variant in VARIANT_PHRASES {
+        let cand_has = contains_phrase_boundary(&cand_title_norm, variant);
+        if !cand_has {
+            continue;
+        }
+        let target_has = contains_phrase_boundary(&target_title_norm, variant);
+        if target_has {
+            score += 10.0;
+        } else {
+            unmatched_variants += 1;
+        }
+    }
+    if unmatched_variants > 0 {
+        score -= 35.0 + ((unmatched_variants - 1) as f64 * 12.0);
+    }
+
+    // Small tie-breaker bonus for official Topic / audio uploads
+    if cand.artist.ends_with(" - Topic") || contains_phrase_boundary(&cand_title_norm, "official audio") {
+        score += 4.0;
+    }
+
+    score
+}
+
 #[tauri::command]
 async fn search_audio_matches(
     app_state: State<'_, AppState>,
@@ -479,7 +738,22 @@ async fn search_audio_matches(
             }
         }
     }
-    Ok(songs)
+
+    let mut scored: Vec<(usize, f64, Track)> = songs
+        .into_iter()
+        .enumerate()
+        .map(|(idx, cand)| {
+            let s = score_audio_match_candidate(&track, &cand);
+            (idx, s, cand)
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    Ok(scored.into_iter().map(|(_, _, t)| t).collect())
 }
 
 #[tauri::command]
@@ -547,6 +821,78 @@ async fn enrich_release_date(
 ) -> Result<Option<String>, String> {
     let http = app_state.http_client().await;
     lyrics::enrich_release_date(&app_state.db, &http, &track).await
+}
+
+#[tauri::command]
+async fn backfill_track_release_date(
+    app_state: State<'_, AppState>,
+    track_id: String,
+    track: Option<Track>,
+) -> Result<Option<String>, String> {
+    let db_track = app_state.db.get_track(&track_id)?;
+    let existing_release_date = db_track
+        .as_ref()
+        .and_then(|t| t.release_date.clone())
+        .filter(|d| !d.trim().is_empty());
+
+    if let Some(ref existing) = existing_release_date {
+        if existing.trim().len() >= 10 {
+            return Ok(Some(existing.trim().to_string()));
+        }
+    }
+
+    let video_id = db_track
+        .as_ref()
+        .and_then(|t| t.ytm_video_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            track
+                .as_ref()
+                .and_then(|t| t.ytm_video_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            track_id
+                .strip_prefix("ytm:")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            app_state
+                .db
+                .get_audio_match(&track_id)
+                .ok()
+                .flatten()
+                .map(|m| m.ytm_video_id.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+
+    let Some(vid) = video_id else {
+        return Ok(existing_release_date);
+    };
+
+    let http = app_state.http_client().await;
+    if let Some(date) = ytm::fetch_ytm_release_date(&http, &vid).await {
+        if db_track.is_none() {
+            if let Some(ref t) = track {
+                let _ = app_state.db.upsert_track(t);
+            }
+        }
+        app_state.db.update_track_release_date(&track_id, &date)?;
+        tracing::info!(
+            "[Metadata] Backfilled release_date={} for track_id={}",
+            date,
+            track_id
+        );
+        return Ok(Some(date));
+    }
+
+    Ok(existing_release_date)
 }
 
 #[tauri::command]
@@ -695,6 +1041,13 @@ async fn open_browser_connect(
     Ok(url)
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn open_extension_folder(_app: AppHandle) -> Result<(), String> {
+    Err("Not supported on Android".to_string())
+}
+
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_extension_folder(app: AppHandle) -> Result<(), String> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
@@ -743,7 +1096,20 @@ async fn spotify_import_url(
 
 #[tauri::command]
 async fn spotify_get_status(app_state: State<'_, AppState>) -> Result<SpotifyAuthStatus, String> {
-    spotify::spotify_get_status(&app_state.db)
+    let mut status = spotify::spotify_get_status(&app_state.db)?;
+    if status.connected
+        && status
+            .product
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+    {
+        let http = app_state.http_client().await;
+        if let Some(prod) = spotify::ensure_spotify_product_backfill(&app_state.db, &http).await {
+            status.product = Some(prod);
+        }
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -764,14 +1130,56 @@ async fn spotify_start_oauth(
 }
 
 #[tauri::command]
+async fn spotify_device_auth_start(
+    app_state: State<'_, AppState>,
+) -> Result<spotify::SpotifyDeviceAuthSession, String> {
+    let http = app_state.http_client().await;
+    spotify::spotify_device_auth_start(&app_state.db, &http).await
+}
+
+#[tauri::command]
+async fn spotify_device_auth_poll(
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+    device_code: String,
+) -> Result<spotify::SpotifyDevicePollResult, String> {
+    let http = app_state.http_client().await;
+    spotify::spotify_device_auth_poll(&app, &app_state.db, &http, &device_code).await
+}
+
+#[tauri::command]
+async fn spotify_get_access_token(
+    app_state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let http = app_state.http_client().await;
+    spotify::spotify_get_access_token(&app_state.db, &http).await
+}
+
+#[tauri::command]
+async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("Only http/https URLs are supported".to_string());
+    }
+    tauri_plugin_opener::OpenerExt::opener(&app)
+        .open_url(trimmed, None::<&str>)
+        .map_err(|e| format!("Failed to open URL in browser: {e}"))
+}
+
+#[tauri::command]
 async fn spotify_sync_library(app_state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
     let http = app_state.http_client().await;
     spotify::spotify_sync_library(&app_state.db, &http).await
 }
 
 #[tauri::command]
-async fn spotify_disconnect(app_state: State<'_, AppState>) -> Result<(), String> {
-    spotify::spotify_disconnect(&app_state.db)
+async fn spotify_disconnect(app: AppHandle, app_state: State<'_, AppState>) -> Result<(), String> {
+    spotify::spotify_disconnect(&app_state.db)?;
+    let _ = app.emit(
+        "aether://auth-updated",
+        json!({ "provider": "spotify", "connected": false }),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -990,8 +1398,12 @@ async fn set_setting(
     value: String,
 ) -> Result<(), String> {
     app_state.db.set_setting(&key, &value)?;
-    if key == "discord_rpc_enabled" && value.eq_ignore_ascii_case("false") {
-        app_state.discord_rpc.update(None, false, 0, false);
+    if (key == "discord_rpc" || key == "discord_rpc_enabled")
+        && value.eq_ignore_ascii_case("false")
+    {
+        app_state
+            .discord_rpc
+            .update(None, false, 0, false, "aether");
     }
     Ok(())
 }
@@ -1169,11 +1581,18 @@ async fn clear_search_history(app_state: State<'_, AppState>) -> Result<(), Stri
 
 // ─── On-Demand Miniplayer & Discord RPC Commands ──────────────────────────────
 
+#[cfg(target_os = "android")]
+fn toggle_miniplayer_inner(_app: &AppHandle) -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(not(target_os = "android"))]
 fn toggle_miniplayer_inner(app: &AppHandle) -> Result<bool, String> {
     if let Some(win) = app.get_webview_window("miniplayer") {
         // Close & destroy miniplayer WebView2 completely to free idle RAM!
         win.close()
             .map_err(|e| format!("Failed to close miniplayer: {e}"))?;
+        power::notify_window_event(app);
         tracing::info!("[Window] Miniplayer closed & destroyed (RAM freed)");
         Ok(false)
     } else {
@@ -1223,11 +1642,18 @@ fn toggle_miniplayer_inner(app: &AppHandle) -> Result<bool, String> {
                 }
             }
         }
+        power::notify_window_event(app);
         tracing::info!("[Window] Created miniplayer window on-demand");
         Ok(true)
     }
 }
 
+#[cfg(target_os = "android")]
+fn expand_from_miniplayer_inner(_app: &AppHandle) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 fn expand_from_miniplayer_inner(app: &AppHandle) -> Result<(), String> {
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.unminimize();
@@ -1237,6 +1663,7 @@ fn expand_from_miniplayer_inner(app: &AppHandle) -> Result<(), String> {
     if let Some(mini_win) = app.get_webview_window("miniplayer") {
         let _ = mini_win.close();
     }
+    power::notify_window_event(app);
     tracing::info!("[Window] Expanded back to main window and closed miniplayer");
     Ok(())
 }
@@ -1251,6 +1678,13 @@ async fn expand_from_miniplayer(app: AppHandle) -> Result<(), String> {
     expand_from_miniplayer_inner(&app)
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn set_miniplayer_always_on_top(_app: AppHandle, _enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn set_miniplayer_always_on_top(app: AppHandle, enabled: bool) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("miniplayer") {
@@ -1298,11 +1732,19 @@ async fn send_miniplayer_command(
         "action": action,
         "payload": payload,
     });
-    if let Some(main_win) = app.get_webview_window("main") {
-        main_win
-            .emit("aether://miniplayer-cmd", msg)
-            .map_err(|e| format!("Failed to emit miniplayer cmd to main: {e}"))?;
-    } else {
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(main_win) = app.get_webview_window("main") {
+            main_win
+                .emit("aether://miniplayer-cmd", msg)
+                .map_err(|e| format!("Failed to emit miniplayer cmd to main: {e}"))?;
+        } else {
+            app.emit("aether://miniplayer-cmd", msg)
+                .map_err(|e| format!("Failed to broadcast miniplayer cmd: {e}"))?;
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
         app.emit("aether://miniplayer-cmd", msg)
             .map_err(|e| format!("Failed to broadcast miniplayer cmd: {e}"))?;
     }
@@ -1318,14 +1760,27 @@ async fn update_discord_rpc(
 ) -> Result<(), String> {
     let enabled = app_state
         .db
-        .get_setting("discord_rpc_enabled")
+        .get_setting("discord_rpc")
         .ok()
         .flatten()
+        .or_else(|| app_state.db.get_setting("discord_rpc_enabled").ok().flatten())
         .map(|v| !v.eq_ignore_ascii_case("false"))
         .unwrap_or(true);
+    let show_as = app_state
+        .db
+        .get_setting("connections_settings")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("discordShowAs")
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| "aether".to_string());
     app_state
         .discord_rpc
-        .update(track, is_playing, position_ms, enabled);
+        .update(track, is_playing, position_ms, enabled, &show_as);
     Ok(())
 }
 
@@ -1519,9 +1974,11 @@ async fn open_google_system_browser_login(
 
 // ─── Tauri Entrypoint ─────────────────────────────────────────────────────────
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Low-RAM WebView2 browser flags applied uniformly across all windows before Tauri initializes
     // (avoids 0x8007139F mismatch between main and child WebView2 windows)
+    #[cfg(not(target_os = "android"))]
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -1536,25 +1993,36 @@ pub fn run() {
         )
         .try_init();
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
-                    let close_to_tray = window
-                        .app_handle()
-                        .try_state::<AppState>()
-                        .map(|s| s.close_to_tray.load(Ordering::Relaxed))
-                        .unwrap_or(false);
-                    if close_to_tray {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    } else {
-                        window.app_handle().exit(0);
-                    }
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.on_window_event(|window, event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            if window.label() == "main" {
+                let close_to_tray = window
+                    .app_handle()
+                    .try_state::<AppState>()
+                    .map(|s| s.close_to_tray.load(Ordering::Relaxed))
+                    .unwrap_or(false);
+                if close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    window.app_handle().exit(0);
                 }
             }
-        })
+            power::notify_window_event(window.app_handle());
+        }
+        tauri::WindowEvent::Focused(_)
+        | tauri::WindowEvent::Resized(_)
+        | tauri::WindowEvent::Moved(_)
+        | tauri::WindowEvent::Destroyed => {
+            power::notify_window_event(window.app_handle());
+        }
+        _ => {}
+    });
+
+    builder
         .setup(|app| {
             let app_data_dir = app
                 .path()
@@ -1613,6 +2081,17 @@ pub fn run() {
             }
 
             let start_minimized = std::env::args().any(|a| a == "--minimized");
+            let deep_sleep_enabled = db
+                .get_setting("performance_settings")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| v.get("deepSleepEnabled").and_then(|b| b.as_bool()))
+                .unwrap_or(true);
+            app.manage(Arc::new(power::PowerState::new(
+                deep_sleep_enabled,
+                start_minimized,
+            )));
 
             // Pre-warm YouTube visitorData in background so the very first song plays in ~350ms
             {
@@ -1623,6 +2102,7 @@ pub fn run() {
             }
 
             // Safety fallback: ensure main window becomes visible unless launched with --minimized
+            #[cfg(not(target_os = "android"))]
             if start_minimized {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.hide();
@@ -1633,6 +2113,7 @@ pub fn run() {
                     tokio::time::sleep(Duration::from_millis(650)).await;
                     if let Some(win) = app_show.get_webview_window("main") {
                         let _ = win.show();
+                        power::notify_window_event(&app_show);
                     }
                 });
             }
@@ -1649,92 +2130,96 @@ pub fn run() {
                 close_to_tray,
             });
 
-            // Build System Tray
-            let play_pause_item =
-                MenuItem::with_id(app, "play_pause", "Play/Pause", true, None::<&str>)?;
-            let next_item = MenuItem::with_id(app, "next", "Next", true, None::<&str>)?;
-            let prev_item = MenuItem::with_id(app, "prev", "Previous", true, None::<&str>)?;
-            let show_item = MenuItem::with_id(app, "show", "Show Aether", true, None::<&str>)?;
-            let mini_item =
-                MenuItem::with_id(app, "miniplayer", "Toggle Miniplayer", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit Aether", true, None::<&str>)?;
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &play_pause_item,
-                    &next_item,
-                    &prev_item,
-                    &show_item,
-                    &mini_item,
-                    &quit_item,
-                ],
-            )?;
+            // Build System Tray (desktop only)
+            #[cfg(not(target_os = "android"))]
+            {
+                let play_pause_item =
+                    MenuItem::with_id(app, "play_pause", "Play/Pause", true, None::<&str>)?;
+                let next_item = MenuItem::with_id(app, "next", "Next", true, None::<&str>)?;
+                let prev_item = MenuItem::with_id(app, "prev", "Previous", true, None::<&str>)?;
+                let show_item = MenuItem::with_id(app, "show", "Show Aether", true, None::<&str>)?;
+                let mini_item =
+                    MenuItem::with_id(app, "miniplayer", "Toggle Miniplayer", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "Quit Aether", true, None::<&str>)?;
+                let menu = Menu::with_items(
+                    app,
+                    &[
+                        &play_pause_item,
+                        &next_item,
+                        &prev_item,
+                        &show_item,
+                        &mini_item,
+                        &quit_item,
+                    ],
+                )?;
 
-            let mut tray_builder = TrayIconBuilder::new()
-                .tooltip("Aether Music Player")
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "play_pause" => {
-                        let _ = app.emit("aether://media-toggle", ());
-                    }
-                    "next" => {
-                        let _ = app.emit("aether://media-next", ());
-                    }
-                    "prev" => {
-                        let _ = app.emit("aether://media-prev", ());
-                    }
-                    "show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.unminimize();
-                            let _ = win.show();
-                            let _ = win.set_focus();
+                let mut tray_builder = TrayIconBuilder::new()
+                    .tooltip("Aether Music Player")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "play_pause" => {
+                            let _ = app.emit("aether://media-toggle", ());
                         }
-                    }
-                    "miniplayer" => {
-                        let app_clone = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Err(e) = toggle_miniplayer_inner(&app_clone) {
-                                tracing::warn!("[Tray] toggle_miniplayer failed: {e}");
+                        "next" => {
+                            let _ = app.emit("aether://media-next", ());
+                        }
+                        "prev" => {
+                            let _ = app.emit("aether://media-prev", ());
+                        }
+                        "show" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.unminimize();
+                                let _ = win.show();
+                                let _ = win.set_focus();
                             }
-                        });
-                    }
-                    "quit" => {
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        let app = tray.app_handle();
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.unminimize();
-                            let _ = win.show();
-                            let _ = win.set_focus();
                         }
-                    }
-                });
+                        "miniplayer" => {
+                            let app_clone = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Err(e) = toggle_miniplayer_inner(&app_clone) {
+                                    tracing::warn!("[Tray] toggle_miniplayer failed: {e}");
+                                }
+                            });
+                        }
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app = tray.app_handle();
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.unminimize();
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    });
 
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
-            }
+                if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone());
+                }
 
-            let _tray = tray_builder.build(app)?;
+                let _tray = tray_builder.build(app)?;
 
-            taskbar::init_taskbar_controls(app.handle());
+                taskbar::init_taskbar_controls(app.handle());
+                power::init_power_monitor(app.handle().clone());
 
-            if let Ok(dev_url) = std::env::var("AETHER_DEV_URL") {
-                let trimmed = dev_url.trim();
-                if trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:") {
-                    if let Some(win) = app.get_webview_window("main") {
-                        if let Ok(url) = tauri::Url::parse(trimmed) {
-                            tracing::info!("[Aether] Live Dev Shell -> navigating main window to {}", url);
-                            let _ = win.navigate(url);
+                if let Ok(dev_url) = std::env::var("AETHER_DEV_URL") {
+                    let trimmed = dev_url.trim();
+                    if trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:") {
+                        if let Some(win) = app.get_webview_window("main") {
+                            if let Ok(url) = tauri::Url::parse(trimmed) {
+                                tracing::info!("[Aether] Live Dev Shell -> navigating main window to {}", url);
+                                let _ = win.navigate(url);
+                            }
                         }
                     }
                 }
@@ -1753,6 +2238,8 @@ pub fn run() {
             unified_search,
             soundcloud_search,
             soundcloud_get_status,
+            soundcloud_login_window,
+            soundcloud_start_oauth,
             soundcloud_connect,
             soundcloud_disconnect,
             soundcloud_sync_library,
@@ -1761,10 +2248,15 @@ pub fn run() {
             soundcloud_get_artist,
             ytm_get_status,
             ytm_login_window,
+            ytm_start_oauth,
+            ytm_device_pair_start,
+            ytm_device_pair_poll,
+            ytm_device_pair_cancel,
             ytm_disconnect,
             ytm_sync_library,
             ytm_home,
             ytm_search,
+            youtube_video_search,
             ytm_up_next,
             ytm_playlist,
             ytm_search_all,
@@ -1779,6 +2271,7 @@ pub fn run() {
             get_lyrics,
             set_lyrics_offset,
             enrich_release_date,
+            backfill_track_release_date,
             transcribe_or_sync_lyrics,
             translate_lyrics,
             search_lyrics_candidates,
@@ -1795,6 +2288,10 @@ pub fn run() {
             spotify_get_status,
             spotify_save_client_id,
             spotify_start_oauth,
+            spotify_device_auth_start,
+            spotify_device_auth_poll,
+            spotify_get_access_token,
+            open_external_url,
             spotify_sync_library,
             spotify_disconnect,
             sync_all_accounts,
@@ -1843,6 +2340,12 @@ pub fn run() {
             download_track_to_folder,
             set_proxy_config,
             open_google_system_browser_login,
+            power::get_app_resource_usage,
+            power::trim_app_memory,
+            power::get_window_power_state,
+            power::set_deep_sleep_enabled,
+            updater::check_for_updates,
+            updater::download_and_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Aether Tauri application");

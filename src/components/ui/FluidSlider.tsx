@@ -246,6 +246,7 @@ export const FluidSlider: React.FC<FluidSliderProps> = ({
   return (
     <div
       ref={containerRef}
+      dir="ltr"
       role="slider"
       tabIndex={0}
       aria-label={ariaLabel}

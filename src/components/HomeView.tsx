@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { APPLE_EASE, SPRING_SNAPPY } from '../lib/motion';
-import type { HeroCircleStyleId } from '../lib/themes';
+import { getBeatPulseIntensityFactor, type HeroCircleStyleId } from '../lib/themes';
 import {
   Calendar,
   Clock,
@@ -23,10 +23,13 @@ import {
   getThumbnailUrl,
   getTimeGreeting,
 } from '../lib/format';
+import { useT } from '../lib/i18n';
+import { api, isTauriEnv } from '../lib/tauri';
 import { audioEngine } from '../lib/audioEngine';
+import { powerManager } from '../lib/powerManager';
 import { HeroBackgroundCanvas } from './HeroBackgroundCanvas';
 import { usePlayerStore } from '../store/playerStore';
-import type { HomeCard, ListeningStats, Track } from '../types/aether';
+import type { HomeCard, ListeningStats, Playlist, Track } from '../types/aether';
 
 const DAILY_LISTENING_STORAGE_KEY = 'aether_daily_listening_v1';
 
@@ -226,7 +229,7 @@ function reconcileDailyListening(stats: ListeningStats | null): DailyListeningBa
   return build7DayBars(ledger);
 }
 
-export const HomeView: React.FC = () => {
+export const HomeView: React.FC = React.memo(() => {
   const homeSections = usePlayerStore((s) => s.homeSections);
   const homeLoading = usePlayerStore((s) => s.homeLoading);
   const stats = usePlayerStore((s) => s.stats);
@@ -236,8 +239,11 @@ export const HomeView: React.FC = () => {
   const trackBeatMap = usePlayerStore((s) => s.trackBeatMap);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const activeView = usePlayerStore((s) => s.activeView);
-  const heroSceneId = usePlayerStore((s) => s.glassPrefs.heroSceneId ?? 'waves');
-  const heroCircleStyle = usePlayerStore((s) => s.glassPrefs.heroCircleStyle ?? 'bars');
+  const cinemaOpen = usePlayerStore((s) => s.cinemaOpen);
+  const glassPrefs = usePlayerStore((s) => s.glassPrefs);
+  const heroSceneId = glassPrefs.heroSceneId ?? 'waves';
+  const heroCircleStyle = glassPrefs.heroCircleStyle ?? 'bars';
+  const pulseIntensity = getBeatPulseIntensityFactor(glassPrefs);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
@@ -253,9 +259,10 @@ export const HomeView: React.FC = () => {
   const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
+  const showToast = usePlayerStore((s) => s.showToast);
 
   const systemReducedMotion = useReducedMotion();
-  const prefReduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
+  const prefReduceMotion = glassPrefs.reduceMotion;
   const shouldReduceMotion = Boolean(systemReducedMotion || prefReduceMotion);
 
   const reducedContainer = {
@@ -268,7 +275,9 @@ export const HomeView: React.FC = () => {
   } as const;
 
   const [activeChip, setActiveChip] = useState<'all' | 'music' | 'podcasts' | 'audiobooks'>('all');
-  const [greeting, setGreeting] = useState(() => getTimeGreeting());
+  const [playingEntityUri, setPlayingEntityUri] = useState<string | null>(null);
+  const { t, lang } = useT();
+  const [greeting, setGreeting] = useState(() => getTimeGreeting(new Date(), lang));
   const [artFallbackStage, setArtFallbackStage] = useState<0 | 1 | 2>(0);
   const [dailyBars, setDailyBars] = useState<DailyListeningBar[]>(() =>
     build7DayBars(readDailyListeningLedger())
@@ -280,8 +289,13 @@ export const HomeView: React.FC = () => {
   const heroHaloRef = useRef<HTMLDivElement | null>(null);
   const heroCircleStyleRef = useRef<HeroCircleStyleId>(heroCircleStyle);
   heroCircleStyleRef.current = heroCircleStyle;
+  const pulseIntensityRef = useRef(pulseIntensity);
+  pulseIntensityRef.current = pulseIntensity;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const isHomeVisible = activeView === 'home' && !cinemaOpen;
+  const isHomeVisibleRef = useRef(isHomeVisible);
+  isHomeVisibleRef.current = isHomeVisible;
   const trackBeatMapRef = useRef(trackBeatMap);
   trackBeatMapRef.current = trackBeatMap;
   const currentTrackIdRef = useRef<string | null>(currentTrack?.id ?? null);
@@ -306,12 +320,13 @@ export const HomeView: React.FC = () => {
   const hasHeroTrack = Boolean(heroTrack);
 
   useEffect(() => {
+    setGreeting(getTimeGreeting(new Date(), lang));
     const id = window.setInterval(() => {
-      const next = getTimeGreeting();
+      const next = getTimeGreeting(new Date(), lang);
       setGreeting((prev) => (prev === next ? prev : next));
     }, 30_000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [lang]);
 
   useEffect(() => {
     setDailyBars(reconcileDailyListening(stats));
@@ -342,6 +357,13 @@ export const HomeView: React.FC = () => {
       state.smoothedBars.fill(0);
       if (circleEl) {
         circleEl.style.transform = 'scale(1)';
+        circleEl.style.willChange = 'auto';
+        circleEl.style.boxShadow =
+          '0 0 6px rgba(0, 0, 0, 0), 0 14px 30px -10px rgba(0,0,0,0.65)';
+      }
+      if (heroHaloRef.current) {
+        heroHaloRef.current.style.transform = 'scale(1)';
+        heroHaloRef.current.style.opacity = '0.4';
       }
       if (canvas) {
         const ctx = canvas.getContext('2d');
@@ -353,19 +375,37 @@ export const HomeView: React.FC = () => {
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    let circleRadius = 72;
-    let maxOuterRadius = 104;
-    let canvasSize = maxOuterRadius * 2;
+    const GLOW_PAD = 40;
+    let dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+    let circleRadius = 56;
+    let maxOuterRadius = 94;
+    let canvasSize = Math.ceil((maxOuterRadius + GLOW_PAD) * 2);
+    if (canvasSize % 2 !== 0) canvasSize += 1;
 
     const syncCanvasMetrics = () => {
+      if (powerManager.isSleeping() || powerManager.isPanelAnimating()) return;
       const el = circleRef.current;
       const bannerEl = heroBannerRef.current;
-      const measuredCircle = el && el.offsetWidth > 0 ? el.offsetWidth / 2 : 72;
+      const measuredCircle = el && el.offsetWidth > 0 ? el.offsetWidth / 2 : 56;
       const bannerHeight = bannerEl && bannerEl.clientHeight > 0 ? bannerEl.clientHeight : 224;
+      const verticalClear = bannerHeight / 2 - 18;
+      let rightClear = verticalClear;
+      if (bannerEl && el) {
+        const bannerRect = bannerEl.getBoundingClientRect();
+        const circleRect = el.getBoundingClientRect();
+        if (bannerRect.width > 0 && circleRect.width > 0) {
+          rightClear = bannerRect.right - (circleRect.left + circleRect.width / 2) - 18;
+        }
+      }
+      dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
       circleRadius = measuredCircle;
-      maxOuterRadius = Math.max(circleRadius + 20, Math.floor(bannerHeight / 2 - 14));
-      canvasSize = Math.max(Math.ceil(circleRadius * 2 + 28), Math.floor(maxOuterRadius * 2));
+      maxOuterRadius = Math.max(
+        circleRadius + 16,
+        Math.floor(Math.min(verticalClear, rightClear))
+      );
+      let rawSize = Math.ceil((maxOuterRadius + GLOW_PAD) * 2);
+      if (rawSize % 2 !== 0) rawSize += 1;
+      canvasSize = rawSize;
       canvas.style.width = `${canvasSize}px`;
       canvas.style.height = `${canvasSize}px`;
       canvas.width = Math.round(canvasSize * dpr);
@@ -380,7 +420,12 @@ export const HomeView: React.FC = () => {
       }
     };
 
-    syncCanvasMetrics();
+    if (!powerManager.isSleeping()) {
+      syncCanvasMetrics();
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -428,9 +473,14 @@ export const HomeView: React.FC = () => {
     const activeBands = new Float32Array(halfQuad);
     const symmetricTarget = new Float32Array(barCount);
     let rafId: number | null = null;
+    let wakeMeasureRaf: number | null = null;
     let lastTime = performance.now();
 
     const render = (now: number) => {
+      if (powerManager.isSleeping() || !isHomeVisibleRef.current) {
+        rafId = null;
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
@@ -452,6 +502,12 @@ export const HomeView: React.FC = () => {
         state.smoothedBars.fill(0);
         if (circleRef.current) {
           circleRef.current.style.transform = 'scale(1)';
+          circleRef.current.style.willChange = 'auto';
+          circleRef.current.style.boxShadow = `0 0 6px rgba(${colors.accent[0]}, ${colors.accent[1]}, ${colors.accent[2]}, 0.180), 0 14px 30px -10px rgba(0,0,0,0.65)`;
+        }
+        if (heroHaloRef.current) {
+          heroHaloRef.current.style.transform = 'scale(1)';
+          heroHaloRef.current.style.opacity = '0.4';
         }
         ctx.clearRect(0, 0, canvasSize, canvasSize);
         rafId = null;
@@ -469,7 +525,8 @@ export const HomeView: React.FC = () => {
         );
 
         if (useBeatMap && bm) {
-          const timeMs = audioEngine.getCurrentTimeMs();
+          const timeMs = audioEngine.getSyncedPlaybackTimeMs();
+          const rate = Math.max(0.25, audioEngine.getPlaybackRate());
           const step = Math.max(1, bm.step_ms || 20);
           const fIdx = timeMs / step;
           const i0 = Math.max(0, Math.min(bm.envelope.length - 1, Math.floor(fIdx)));
@@ -495,10 +552,11 @@ export const HomeView: React.FC = () => {
             }
           }
           if (idx >= 0) {
-            const ageMs = timeMs - beats[idx];
-            if (ageMs >= 0 && ageMs <= 140) {
+            // Convert track-time age into real wall-clock ms so pulse decay matches active speed
+            const realAgeMs = (timeMs - beats[idx]) / rate;
+            if (realAgeMs >= 0 && realAgeMs <= 140) {
               const strength = (bm.beat_strengths[idx] ?? 220) / 255;
-              const pulse = Math.exp(-ageMs / 55) * strength;
+              const pulse = Math.exp(-realAgeMs / 55) * strength;
               state.beatPulse = Math.max(pulse, envVal * 0.45);
             } else {
               state.beatPulse += (envVal * 0.35 - state.beatPulse) * (1 - Math.exp(-dt * 18));
@@ -549,18 +607,24 @@ export const HomeView: React.FC = () => {
       state.rotPhase += dt * (0.65 + smoothBass * 1.65) * Math.max(0.15, act);
       const rotPhase = state.rotPhase;
 
+      const pInt = pulseIntensityRef.current;
+
       // Crisp, rapid, high-visibility beat thump on album circle (snaps up & down on every fast beat)
       if (circleRef.current) {
-        const scale = 1 + beatPulse * 0.17 * act;
-        circleRef.current.style.transform = `scale(${scale.toFixed(4)})`;
-        const glowAlpha = (0.18 + beatPulse * 0.82 * act).toFixed(3);
-        const glowSpread = Math.round(6 + beatPulse * 28 * act);
+        const shouldPulseTransform = pInt > 0 && act > 0.005;
+        circleRef.current.style.willChange = shouldPulseTransform ? 'transform' : 'auto';
+        const scale = pInt > 0 ? 1 + beatPulse * (0.17 * pInt) * act : 1;
+        circleRef.current.style.transform = shouldPulseTransform ? `scale(${scale.toFixed(4)})` : 'scale(1)';
+        const glowAlpha = (pInt > 0 ? 0.18 + beatPulse * (0.82 * pInt) * act : 0.18).toFixed(3);
+        const glowSpread = pInt > 0 ? Math.round(6 + beatPulse * (28 * pInt) * act) : 6;
         circleRef.current.style.boxShadow = `0 0 ${glowSpread}px rgba(${colors.accent[0]}, ${colors.accent[1]}, ${colors.accent[2]}, ${glowAlpha}), 0 14px 30px -10px rgba(0,0,0,0.65)`;
       }
       if (heroHaloRef.current) {
-        const haloScale = 1 + beatPulse * 0.34 * act;
+        const haloScale = pInt > 0 ? 1 + beatPulse * (0.34 * pInt) * act : 1;
         heroHaloRef.current.style.transform = `scale(${haloScale.toFixed(4)})`;
-        heroHaloRef.current.style.opacity = (0.4 + beatPulse * 0.58 * act).toFixed(3);
+        heroHaloRef.current.style.opacity = (
+          pInt > 0 ? 0.4 + beatPulse * (0.58 * pInt) * act : 0.4
+        ).toFixed(3);
       }
 
       ctx.clearRect(0, 0, canvasSize, canvasSize);
@@ -610,9 +674,10 @@ export const HomeView: React.FC = () => {
 
         const cx = canvasSize / 2;
         const cy = canvasSize / 2;
-        const scaledCircleR = circleRadius * (1 + beatPulse * 0.17 * act);
-        const baseR = scaledCircleR + 3;
-        const availReach = Math.max(16, maxOuterRadius - baseR);
+        const maxDrawR = maxOuterRadius - 6;
+        const scaledCircleR = circleRadius * (pInt > 0 ? 1 + beatPulse * (0.17 * pInt) * act : 1);
+        const baseR = Math.min(maxDrawR - 10, scaledCircleR + 3);
+        const availReach = Math.max(10, maxDrawR - baseR);
         const { accent, secondary } = colors;
 
         ctx.save();
@@ -621,8 +686,8 @@ export const HomeView: React.FC = () => {
         ctx.shadowBlur = 6 + beatPulse * 10;
 
         if (style === 'bars') {
-          // Subtle 360-degree inner halo bounded by maxOuterRadius
-          const haloOuterR = Math.min(maxOuterRadius, baseR + availReach * (0.72 + smoothBass * 0.22));
+          // Subtle 360-degree inner halo bounded strictly inside maxDrawR
+          const haloOuterR = Math.min(maxDrawR, baseR + availReach * (0.72 + smoothBass * 0.22));
           const haloGrad = ctx.createRadialGradient(cx, cy, Math.max(1, baseR - 6), cx, cy, haloOuterR);
           haloGrad.addColorStop(0, `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.16 + smoothBass * 0.2).toFixed(3)})`);
           haloGrad.addColorStop(0.55, `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.09 + smoothBass * 0.12).toFixed(3)})`);
@@ -632,10 +697,10 @@ export const HomeView: React.FC = () => {
           ctx.fillStyle = haloGrad;
           ctx.fill();
 
-          // 360-degree 4-fold symmetric rotating radial spectrum bars (high-contrast valleys & peaks, never flat-topped)
+          // 360-degree 4-fold symmetric rotating radial spectrum bars
           ctx.lineCap = 'round';
           ctx.lineWidth = 3.0;
-          const maxBarLen = Math.max(10, availReach * 0.92);
+          const maxBarLen = Math.max(8, availReach * 0.9);
           for (let i = 0; i < barCount; i++) {
             const v = Math.pow(smoothedBars[i], 1.35);
             const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2 + rotPhase * 0.45;
@@ -643,10 +708,12 @@ export const HomeView: React.FC = () => {
             const barLen = Math.min(maxBarLen, (3 + (v * 0.72 + beatPulse * 0.28 * rippleMod) * maxBarLen) * act);
             const cosA = Math.cos(angle);
             const sinA = Math.sin(angle);
-            const x1 = cx + cosA * (baseR + 1.5);
-            const y1 = cy + sinA * (baseR + 1.5);
-            const x2 = cx + cosA * (baseR + 1.5 + barLen);
-            const y2 = cy + sinA * (baseR + 1.5 + barLen);
+            const rStart = Math.min(maxDrawR - 2, baseR + 1.5);
+            const rEnd = Math.min(maxDrawR, rStart + barLen);
+            const x1 = cx + cosA * rStart;
+            const y1 = cy + sinA * rStart;
+            const x2 = cx + cosA * rEnd;
+            const y2 = cy + sinA * rEnd;
             const mix = (Math.sin(angle * 2 + rotPhase) + 1) * 0.5;
             const r = Math.round(accent[0] * (1 - mix) + secondary[0] * mix);
             const g = Math.round(accent[1] * (1 - mix) + secondary[1] * mix);
@@ -659,7 +726,7 @@ export const HomeView: React.FC = () => {
           }
         } else if (style === 'halo') {
           // Multi-layered 360-degree luminous beat-reactive plasma/aurora ring
-          const outerR = Math.min(maxOuterRadius, baseR + availReach * (0.75 + smoothBass * 0.25));
+          const outerR = Math.min(maxDrawR, baseR + availReach * (0.75 + smoothBass * 0.25));
           const haloGrad = ctx.createRadialGradient(cx, cy, Math.max(1, baseR - 6), cx, cy, outerR);
           haloGrad.addColorStop(0, `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.24 + smoothBass * 0.3).toFixed(3)})`);
           haloGrad.addColorStop(0.45, `rgba(${secondary[0]}, ${secondary[1]}, ${secondary[2]}, ${(0.18 + smoothBass * 0.22).toFixed(3)})`);
@@ -670,7 +737,7 @@ export const HomeView: React.FC = () => {
           ctx.fill();
 
           // Uniform 360-degree luminous base ring
-          const baseRingR = Math.min(maxOuterRadius - 3, baseR + Math.min(6, availReach * 0.22) + smoothBass * 2.5);
+          const baseRingR = Math.min(maxDrawR - 2, baseR + Math.min(6, availReach * 0.22) + smoothBass * 2.5);
           ctx.lineWidth = 2.0 + smoothBass * 1.2;
           ctx.strokeStyle = `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${(0.28 + smoothBass * 0.28).toFixed(3)})`;
           ctx.beginPath();
@@ -682,8 +749,8 @@ export const HomeView: React.FC = () => {
           for (let layer = 0; layer < 3; layer++) {
             const start = rotPhase * (layer % 2 === 0 ? 1.15 : -0.85) + (layer * Math.PI * 2) / 3;
             const sweep = Math.PI * (0.72 + smoothBass * 0.32);
-            const ringOffset = Math.min(availReach - 3, 4 + layer * (availReach * 0.22) + smoothBass * (3 + layer * 1.2));
-            const ringR = baseR + ringOffset;
+            const ringOffset = Math.min(availReach - 2, 4 + layer * (availReach * 0.22) + smoothBass * (3 + layer * 1.2));
+            const ringR = Math.min(maxDrawR - 2, baseR + ringOffset);
             const col = layer % 2 === 0 ? accent : secondary;
             ctx.lineWidth = 3.0 - layer * 0.5 + smoothBass * 1.4;
             ctx.strokeStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(0.42 - layer * 0.06 + smoothBass * 0.35).toFixed(3)})`;
@@ -692,7 +759,7 @@ export const HomeView: React.FC = () => {
             ctx.stroke();
           }
         } else if (style === 'wave') {
-          // Smooth closed 360-degree dancing circular audio waveform (oscillates around mid-ring, never flat-topped)
+          // Smooth closed 360-degree dancing circular audio waveform clamped strictly inside maxDrawR
           const points: [number, number][] = [];
           const midOffset = availReach * 0.38;
           const swingRange = availReach * 0.52;
@@ -703,7 +770,7 @@ export const HomeView: React.FC = () => {
             const harmonic2 = Math.cos(angle * 10 - rotPhase * 2.6) * (0.18 + smoothBass * 0.28);
             const specWave = (v - 0.35) * 0.9;
             const offset = Math.max(2, Math.min(availReach - 2, (midOffset + (specWave + harmonic1 + harmonic2) * swingRange) * act));
-            const r = baseR + offset;
+            const r = Math.min(maxDrawR, baseR + offset);
             points.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
           }
 
@@ -743,7 +810,7 @@ export const HomeView: React.FC = () => {
               (state.ripples.length < 2 && state.rippleCooldown <= 0)
             ) {
               state.ripples.push({
-                radius: baseR + 2,
+                radius: Math.min(maxDrawR - 4, baseR + 2),
                 alpha: 0.75 + Math.min(0.25, smoothBass * 0.4),
                 width: 3.0 + beatPulse * 2.4,
                 useSecondary: state.ripples.length % 2 === 1,
@@ -752,7 +819,7 @@ export const HomeView: React.FC = () => {
             }
           }
 
-          const maxRippleR = maxOuterRadius - 2;
+          const maxRippleR = maxDrawR;
           for (let i = state.ripples.length - 1; i >= 0; i--) {
             const rp = state.ripples[i];
             rp.radius += dt * (44 + smoothBass * 42);
@@ -773,7 +840,7 @@ export const HomeView: React.FC = () => {
           ctx.lineCap = 'round';
           for (let a = 0; a < 2; a++) {
             const arcOffset = Math.min(availReach - 4, 5 + a * (availReach * 0.34) + smoothBass * 3.5);
-            const arcR = baseR + arcOffset;
+            const arcR = Math.min(maxDrawR - 2, baseR + arcOffset);
             const start = rotPhase * (a === 0 ? 1.4 : -1.05) + a * Math.PI;
             const sweep = Math.PI * (0.48 + smoothBass * 0.25);
             const col = a === 0 ? accent : secondary;
@@ -785,14 +852,14 @@ export const HomeView: React.FC = () => {
           }
 
           const particleCount = 12;
-          const maxOrbitR = maxOuterRadius - 4;
+          const maxOrbitR = maxDrawR - 3;
           for (let p = 0; p < particleCount; p++) {
             const v = smoothedBars[(p * 4) % barCount];
             const orbitR = Math.min(maxOrbitR, baseR + 6 + (p % 3) * (availReach * 0.2) + v * (availReach * 0.38) * act);
             const angle = rotPhase * (1.15 + (p % 3) * 0.25) + (p / particleCount) * Math.PI * 2;
             const px = cx + Math.cos(angle) * orbitR;
             const py = cy + Math.sin(angle) * orbitR;
-            const dotR = (1.8 + v * 2.2 + smoothBass * 1.0) * Math.max(0.35, act);
+            const dotR = Math.min(3.5, (1.8 + v * 2.2 + smoothBass * 1.0) * Math.max(0.35, act));
             const col = p % 2 === 0 ? accent : secondary;
             ctx.beginPath();
             ctx.arc(px, py, dotR, 0, Math.PI * 2);
@@ -804,7 +871,7 @@ export const HomeView: React.FC = () => {
         ctx.restore();
       }
 
-      if (document.visibilityState === 'visible') {
+      if (!powerManager.isSleeping() && isHomeVisibleRef.current) {
         rafId = window.requestAnimationFrame(render);
       } else {
         rafId = null;
@@ -812,48 +879,78 @@ export const HomeView: React.FC = () => {
     };
 
     const startLoop = () => {
-      if (rafId !== null || document.visibilityState !== 'visible') return;
+      if (rafId !== null || powerManager.isSleeping() || !isHomeVisibleRef.current) return;
+      if (canvas.width === 0 || canvas.height === 0) syncCanvasMetrics();
       lastTime = performance.now();
       rafId = window.requestAnimationFrame(render);
     };
 
     wakeVizRef.current = startLoop;
 
-    const onVis = () => {
-      if (document.visibilityState === 'hidden') {
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
-      } else if (rafId === null && (isPlayingRef.current || state.activityFactor >= 0.005)) {
-        startLoop();
+        if (wakeMeasureRaf !== null) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = null;
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      } else {
+        if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = null;
+          if (powerManager.isSleeping()) return;
+          syncCanvasMetrics();
+          if (isHomeVisibleRef.current && (isPlayingRef.current || state.activityFactor >= 0.005)) {
+            startLoop();
+          }
+        });
       }
-    };
+    });
 
-    document.addEventListener('visibilitychange', onVis);
-    if (isPlayingRef.current || state.activityFactor >= 0.005) {
+    const unsubPanelAnim = powerManager.subscribePanelAnimating((animating) => {
+      if (!animating && !powerManager.isSleeping()) {
+        syncCanvasMetrics();
+      }
+    });
+
+    if (!powerManager.isSleeping() && isHomeVisibleRef.current && (isPlayingRef.current || state.activityFactor >= 0.005)) {
       startLoop();
     }
 
     return () => {
       wakeVizRef.current = null;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
       if (resizeObserver) resizeObserver.disconnect();
       window.removeEventListener('aether-theme-changed', onThemeChanged);
-      document.removeEventListener('visibilitychange', onVis);
+      unsubPower();
+      unsubPanelAnim();
       if (circleRef.current) {
         circleRef.current.style.transform = 'scale(1)';
+        circleRef.current.style.willChange = 'auto';
+        circleRef.current.style.boxShadow = `0 0 6px rgba(${colors.accent[0]}, ${colors.accent[1]}, ${colors.accent[2]}, 0.180), 0 14px 30px -10px rgba(0,0,0,0.65)`;
       }
-      ctx.clearRect(0, 0, canvasSize, canvasSize);
+      if (heroHaloRef.current) {
+        heroHaloRef.current.style.transform = 'scale(1)';
+        heroHaloRef.current.style.opacity = '0.4';
+      }
+      if (canvas.width > 0 && canvas.height > 0) {
+        ctx.clearRect(0, 0, canvasSize, canvasSize);
+      }
     };
   }, [shouldReduceMotion, hasHeroTrack]);
 
-  // Wake the hero visualizer loop when playback resumes after settling
+  // Wake or pause the hero visualizer loop when playback/view/cinema state changes
   useEffect(() => {
-    if (isPlaying && !shouldReduceMotion) {
+    if (isHomeVisible && (isPlaying || vizStateRef.current.activityFactor >= 0.005) && !shouldReduceMotion && !powerManager.isSleeping()) {
       wakeVizRef.current?.();
     }
-  }, [isPlaying, shouldReduceMotion]);
+  }, [isPlaying, isHomeVisible, shouldReduceMotion]);
 
   const displayName = spotifyStatus?.display_name || null;
   const firstName = displayName ? displayName.trim().split(/\s+/)[0] : null;
@@ -944,6 +1041,62 @@ export const HomeView: React.FC = () => {
     }
   };
 
+  const handlePlayEntityUri = async (uri: string, source?: string | null) => {
+    if (!uri) return;
+    const existing = playlists.find((p) => p.id === uri);
+    if (existing && existing.tracks.length > 0) {
+      await playTrack(existing.tracks[0], existing.tracks, 0);
+      return;
+    }
+    if (!isTauriEnv()) return;
+    setPlayingEntityUri(uri);
+    try {
+      const resolvedSource = uri.startsWith('ytm:')
+        ? 'ytm'
+        : uri.startsWith('soundcloud:')
+          ? 'soundcloud'
+          : uri.startsWith('spotify:')
+            ? 'spotify'
+            : source ?? 'spotify';
+      const pl =
+        resolvedSource === 'ytm'
+          ? await api.ytmPreviewEntity(uri)
+          : resolvedSource === 'soundcloud'
+            ? await api.soundcloudPreviewEntity(uri)
+            : await api.spotifyPreviewEntity(uri);
+      if (pl && pl.tracks.length > 0) {
+        await playTrack(pl.tracks[0], pl.tracks, 0);
+      } else {
+        showToast('No playable tracks found', 'error');
+      }
+    } catch (err) {
+      showToast(
+        `Could not play item: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setPlayingEntityUri((curr) => (curr === uri ? null : curr));
+    }
+  };
+
+  const handlePlayQuickPick = async (pl: Playlist) => {
+    if (pl.tracks.length > 0) {
+      await playTrack(pl.tracks[0], pl.tracks, 0);
+      return;
+    }
+    await handlePlayEntityUri(pl.id, pl.source);
+  };
+
+  const handleCardPlayClick = (card: HomeCard, sectionCards: HomeCard[]) => {
+    if (card.kind === 'playlist' || card.kind === 'album') {
+      if (card.uri) {
+        void handlePlayEntityUri(card.uri, card.source);
+      }
+      return;
+    }
+    handleCardClick(card, sectionCards);
+  };
+
   const handleHeroPointerMove = (e: React.PointerEvent<HTMLElement>) => {
     const el = e.currentTarget;
     const clientX = e.clientX;
@@ -971,7 +1124,7 @@ export const HomeView: React.FC = () => {
       variants={shouldReduceMotion ? reducedContainer : HOME_RETURN_CONTAINER}
       initial="hidden"
       animate="visible"
-      className="aether-scroll h-full overflow-y-auto px-2 pt-1 pb-6 space-y-5 min-w-0"
+      className="aether-scroll h-full overflow-y-auto px-4 pt-3 pb-8 space-y-5 min-w-0"
     >
       {/* 1. Overglow Cinematic Hero Banner (Theme-Adaptive + Subtle Specular Sheen) */}
       <motion.section
@@ -984,7 +1137,7 @@ export const HomeView: React.FC = () => {
           background:
             'radial-gradient(ellipse 68% 85% at 88% 18%, color-mix(in srgb, var(--accent, var(--aether-accent)) 30%, transparent) 0%, transparent 64%), radial-gradient(ellipse 56% 78% at 14% 92%, color-mix(in srgb, var(--aether-secondary) 24%, transparent) 0%, transparent 62%), linear-gradient(125deg, rgba(16,15,24,0.86) 0%, color-mix(in srgb, var(--accent, var(--aether-accent)) 20%, rgba(18,16,28,0.88)) 100%)',
           boxShadow:
-            'inset 0 1px 0 rgba(255,255,255,0.14), inset 0 1px 16px rgba(255,255,255,0.05), inset 0 -1px 0 rgba(0,0,0,0.34), 0 14px 36px -12px rgba(0,0,0,0.56), 0 28px 64px -20px rgba(0,0,0,0.68)',
+            'inset 0 1px 0 rgba(255,255,255,0.14), inset 0 1px 16px rgba(255,255,255,0.05), inset 0 -1px 0 rgba(0,0,0,0.34), 0 10px 24px -8px rgba(0,0,0,0.48)',
         }}
       >
 
@@ -1004,7 +1157,7 @@ export const HomeView: React.FC = () => {
                   {greetingWords.map((word, idx) => (
                     <motion.span
                       key={`${fullGreeting}-${idx}`}
-                      className="inline-block mr-[0.28em]"
+                      className="inline-block me-[0.28em]"
                       initial={
                         shouldReduceMotion
                           ? { opacity: 0 }
@@ -1030,10 +1183,10 @@ export const HomeView: React.FC = () => {
             </h1>
             <div className="pt-1 min-w-0">
               <div className="truncate text-lg sm:text-xl font-bold text-white">
-                {heroTrack ? heroTrack.title : 'Ready to listen'}
+                {heroTrack ? heroTrack.title : t('player.readyToPlay')}
               </div>
               <div className="truncate text-sm text-white/65">
-                {heroTrack ? heroTrack.artist : 'Pick a song or hit Surprise me'}
+                {heroTrack ? heroTrack.artist : t('player.pickSongPrompt')}
               </div>
             </div>
           </div>
@@ -1061,7 +1214,7 @@ export const HomeView: React.FC = () => {
             className="flex items-center gap-2 rounded-[var(--button-radius,24px)] bg-[var(--play-bg,var(--accent,var(--aether-accent)))] px-6 py-2.5 text-[13.5px] font-bold text-[var(--play-color,var(--ink,#080c14))] shadow-lg hover:brightness-110 hover:-translate-y-0.5 active:scale-[0.97] transition-[transform,filter] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]"
           >
             {isPlaying ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}
-            <span>{isPlaying ? 'Pause' : 'Play'}</span>
+            <span>{isPlaying ? t('home.pause') : t('home.play')}</span>
           </button>
 
           <button
@@ -1070,14 +1223,14 @@ export const HomeView: React.FC = () => {
             className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.97]"
           >
             <Sparkles className="h-4 w-4 text-white/80" />
-            <span>Surprise me</span>
+            <span>{t('home.surpriseMe')}</span>
           </button>
 
           {heroTrack && (
             <button
               type="button"
               onClick={() => void toggleFavorite(heroTrack)}
-              title="Like song"
+              title={t('player.like')}
               className="flex h-10 w-10 items-center justify-center rounded-full text-rose-400 hover:bg-white/10 active:scale-[0.97] transition-[transform,background-color,color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]"
             >
               <Heart className={`h-4.5 w-4.5 ${isHeroLiked ? 'fill-rose-400' : ''}`} />
@@ -1090,14 +1243,14 @@ export const HomeView: React.FC = () => {
               className="glass-pill flex items-center gap-2 rounded-[var(--button-radius,24px)] px-4.5 py-2.5 text-[13.5px] font-semibold text-white/90 hover:text-white active:scale-[0.97]"
             >
               <Star className="h-4 w-4 fill-white/80 text-white/80" />
-              <span>Afterglow</span>
+              <span>{t('home.afterglow')}</span>
             </button>
           </motion.div>
         </div>
 
         {/* Right Column: Vertically Centered Full-Height Glowing Circular Album Art */}
         {heroTrack && (
-          <div className="relative z-10 shrink-0 hidden @[560px]:flex items-center justify-center self-stretch pr-6">
+          <div className="relative z-10 shrink-0 hidden @[560px]:flex items-center justify-center self-stretch pe-8 lg:pe-10">
             <motion.button
               type="button"
               onClick={() => setActiveView(activeView === 'expanded' ? 'home' : 'expanded')}
@@ -1112,7 +1265,7 @@ export const HomeView: React.FC = () => {
                 className="hero-halo pointer-events-none absolute h-40 w-40 lg:h-44 lg:w-44 rounded-full opacity-70"
                 style={{
                   background:
-                    'radial-gradient(circle, color-mix(in srgb, var(--accent, var(--aether-accent)) 38%, transparent) 0%, color-mix(in srgb, var(--aether-secondary) 22%, transparent) 48%, transparent 72%)',
+                    'radial-gradient(circle closest-side, color-mix(in srgb, var(--accent, var(--aether-accent)) 38%, transparent) 0%, color-mix(in srgb, var(--aether-secondary) 22%, transparent) 46%, transparent 68%)',
                 }}
               />
               <canvas
@@ -1122,7 +1275,7 @@ export const HomeView: React.FC = () => {
               />
               <div
                 ref={circleRef}
-                className="relative h-24 w-24 lg:h-28 lg:w-28 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl will-change-transform"
+                className="relative h-24 w-24 lg:h-28 lg:w-28 rounded-full p-[3px] bg-gradient-to-tr from-cyan-300 via-purple-400 to-rose-400 shadow-2xl"
               >
                 {heroArtSrc && artFallbackStage < 2 ? (
                   <img
@@ -1152,15 +1305,15 @@ export const HomeView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-6 sm:gap-12 lg:gap-16 min-w-0">
           <div>
             <div className="text-[15px] font-bold text-white">{totalMins} min</div>
-            <div className="text-[11px] text-white/50">Total listened</div>
+            <div className="text-[11px] text-white/50">{t('home.totalListened')}</div>
           </div>
           <div>
             <div className="text-[15px] font-bold text-white">{totalPlays}</div>
-            <div className="text-[11px] text-white/50">Tracks played</div>
+            <div className="text-[11px] text-white/50">{t('home.tracksPlayed')}</div>
           </div>
           <div>
             <div className="text-[15px] font-bold text-white">{uniqueTracks}</div>
-            <div className="text-[11px] text-white/50">Unique songs</div>
+            <div className="text-[11px] text-white/50">{t('home.uniqueSongs')}</div>
           </div>
         </div>
 
@@ -1189,10 +1342,10 @@ export const HomeView: React.FC = () => {
       >
         {(
           [
-            ['all', 'All'],
-            ['music', 'Music'],
-            ['podcasts', 'Podcasts'],
-            ['audiobooks', 'Audiobooks'],
+            ['all', t('home.all')],
+            ['music', t('home.music')],
+            ['podcasts', t('home.podcasts')],
+            ['audiobooks', t('home.audiobooks')],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -1224,7 +1377,7 @@ export const HomeView: React.FC = () => {
             onClick={() => void loginSpotify()}
             className="rounded-full bg-emerald-500/20 border border-emerald-400/35 px-3.5 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30"
           >
-            Sign in with Spotify
+            {t('settings.signInSpotify')}
           </button>
         )}
 
@@ -1243,16 +1396,24 @@ export const HomeView: React.FC = () => {
       {quickPicks.length > 0 && (
         <motion.div
           variants={shouldReduceMotion ? reducedItem : HOME_RETURN_SECTION}
-          className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 py-0.5"
+          className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 py-1.5"
         >
           {quickPicks.map((pl) => {
-            const art = getThumbnailUrl(pl.artwork_url, proxyPort, 'thumb');
+            const art = getThumbnailUrl(pl.artwork_url, proxyPort, 'card');
+            const isPlayingThis = playingEntityUri === pl.id;
             return (
-              <button
+              <div
                 key={pl.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => openPlaylist(pl.id)}
-                className="glass-card group flex items-center gap-3.5 rounded-2xl p-2 text-left"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    openPlaylist(pl.id);
+                  }
+                }}
+                className="glass-card group relative flex cursor-pointer items-center gap-3.5 rounded-2xl p-2 pr-3 text-left"
               >
                 <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-white/10">
                   {art ? (
@@ -1271,7 +1432,26 @@ export const HomeView: React.FC = () => {
                     {pl.source === 'local' ? 'Collection' : 'Playlist'}
                   </div>
                 </div>
-              </button>
+                <button
+                  type="button"
+                  aria-label={`Play ${pl.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handlePlayQuickPick(pl);
+                  }}
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full accent-glow-btn shadow-lg transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:scale-105 active:scale-95 ${
+                    isPlayingThis
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover:opacity-100'
+                  }`}
+                >
+                  {isPlayingThis ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-white" />
+                  ) : (
+                    <Play className="h-4 w-4 fill-white text-white translate-x-[1px]" />
+                  )}
+                </button>
+              </div>
             );
           })}
         </motion.div>
@@ -1300,7 +1480,7 @@ export const HomeView: React.FC = () => {
             className="inline-flex items-center gap-2 rounded-full border border-emerald-300/50 bg-emerald-500 px-6 py-2.5 text-xs font-extrabold text-black hover:bg-emerald-400 transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] shadow-[0_8px_24px_-6px_rgba(16,185,129,0.7)]"
           >
             <LogIn className="h-4 w-4" />
-            <span>Sign in with Spotify</span>
+            <span>{t('settings.signInSpotify')}</span>
           </button>
         </motion.section>
       )}
@@ -1309,19 +1489,19 @@ export const HomeView: React.FC = () => {
       {recentTracks.length > 0 && (
         <motion.section
           variants={shouldReduceMotion ? reducedItem : HOME_RETURN_SECTION}
-          className="space-y-3 -mx-2 px-2 pb-2"
+          className="space-y-3 -mx-1 px-1 py-2"
           style={{ contentVisibility: 'auto', containIntrinsicSize: '0 220px' }}
         >
           <div className="flex items-center gap-2">
             <Clock className="h-4 w-4 text-[var(--aether-secondary)]" />
             <h2 className="text-lg font-bold tracking-tight text-white">
-              {stats?.recent_plays?.length ? 'Jump Back In' : 'Quick Picks from Liked'}
+              {stats?.recent_plays?.length ? t('home.jumpBackIn') : t('home.quickPicksLiked')}
             </h2>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 py-0.5">
             {recentTracks.map((track, idx) => {
-              const art = getThumbnailUrl(track.artwork_url, proxyPort, 'thumb');
+              const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
               const isCurrent = currentTrack?.id === track.id;
               const rel = formatReleaseDate(track.release_date);
               return (
@@ -1403,7 +1583,7 @@ export const HomeView: React.FC = () => {
             <motion.section
               key={`${section.source}-${section.title}-${sIdx}`}
               variants={shouldReduceMotion ? reducedItem : HOME_RETURN_SECTION}
-              className="space-y-3.5 -mx-2 px-2 pb-2"
+              className="space-y-3.5 -mx-1 px-1 py-2"
               style={{ contentVisibility: 'auto', containIntrinsicSize: '0 260px' }}
             >
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1417,7 +1597,7 @@ export const HomeView: React.FC = () => {
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(var(--cover-size,155px),1fr))] gap-[var(--cover-space,18px)]">
                   {section.cards!.map((card, cIdx) => {
                     const art = getThumbnailUrl(card.artwork_url, proxyPort, 'card');
-                    const isOpening = openingEntityUri === card.uri;
+                    const isOpening = openingEntityUri === card.uri || playingEntityUri === card.uri;
                     const isCurrent =
                       card.kind === 'track' &&
                       card.track &&
@@ -1481,8 +1661,14 @@ export const HomeView: React.FC = () => {
                           )}
 
                           {/* Hover Play / Opening Spinner */}
-                          <div
-                            className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] shadow-xl ${
+                          <button
+                            type="button"
+                            aria-label={`Play ${card.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCardPlayClick(card, section.cards!);
+                            }}
+                            className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:scale-105 active:scale-95 shadow-xl ${
                               isOpening
                                 ? 'opacity-100 translate-y-0'
                                 : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
@@ -1493,7 +1679,7 @@ export const HomeView: React.FC = () => {
                             ) : (
                               <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
                             )}
-                          </div>
+                          </button>
                         </div>
 
                         <div className="truncate text-[13.5px] font-semibold text-white">
@@ -1589,4 +1775,4 @@ export const HomeView: React.FC = () => {
       ) : null}
     </motion.div>
   );
-};
+});

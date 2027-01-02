@@ -33,8 +33,10 @@ import {
   formatTime,
   getThumbnailUrl,
 } from '../lib/format';
+import { useT } from '../lib/i18n';
+import { api, isTauriEnv } from '../lib/tauri';
 import { usePlayerStore } from '../store/playerStore';
-import type { LibrarySourceFilter, Track } from '../types/aether';
+import type { LibrarySourceFilter, Playlist, Track } from '../types/aether';
 
 const LIBRARY_SOURCE_TABS: { id: LibrarySourceFilter; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -104,8 +106,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
   const showToast = usePlayerStore((s) => s.showToast);
+  const { t, rtl } = useT();
 
   const [sourceFilter, setSourceFilter] = useState<LibrarySourceFilter>('all');
+  const [playingPlaylistId, setPlayingPlaylistId] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -244,6 +248,56 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
     void playTrack(shuffled[0], shuffled, 0);
   };
 
+  const handlePlayPlaylistCard = async (pl: Playlist) => {
+    if (pl.tracks.length > 0) {
+      await playTrack(pl.tracks[0], pl.tracks, 0);
+      return;
+    }
+    if (!isTauriEnv() || !pl.id) {
+      showToast('No tracks in this playlist yet', 'error');
+      return;
+    }
+    const isRemote =
+      pl.id.startsWith('spotify:') ||
+      pl.id.startsWith('ytm:') ||
+      pl.id.startsWith('soundcloud:') ||
+      pl.source === 'spotify' ||
+      pl.source === 'ytm' ||
+      pl.source === 'soundcloud';
+    if (!isRemote) {
+      showToast('No tracks in this playlist yet', 'error');
+      return;
+    }
+    setPlayingPlaylistId(pl.id);
+    try {
+      const resolvedSource = pl.id.startsWith('ytm:')
+        ? 'ytm'
+        : pl.id.startsWith('soundcloud:')
+          ? 'soundcloud'
+          : pl.id.startsWith('spotify:')
+            ? 'spotify'
+            : pl.source;
+      const fetched =
+        resolvedSource === 'ytm'
+          ? await api.ytmPreviewEntity(pl.id)
+          : resolvedSource === 'soundcloud'
+            ? await api.soundcloudPreviewEntity(pl.id)
+            : await api.spotifyPreviewEntity(pl.id);
+      if (fetched && fetched.tracks.length > 0) {
+        await playTrack(fetched.tracks[0], fetched.tracks, 0);
+      } else {
+        showToast('No playable tracks found', 'error');
+      }
+    } catch (err) {
+      showToast(
+        `Could not play playlist: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setPlayingPlaylistId((curr) => (curr === pl.id ? null : curr));
+    }
+  };
+
   // ========================
   // DETAIL PLAYLIST / LIKED SONGS VIEW
   // ========================
@@ -261,7 +315,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
     const isSaving = Boolean(playlist && savingPlaylistId === playlist.id);
     const isAlbum = Boolean(playlist?.id.startsWith('spotify:album:'));
 
-    const title = isFavoritesView ? 'Liked Songs' : playlist?.name || 'Playlist';
+    const title = isFavoritesView ? t('library.liked') : playlist?.name || t('library.playlists');
     const description = isFavoritesView
       ? 'Your personal collection of Liked Songs'
       : playlist?.description || '';
@@ -294,7 +348,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
 
         {/* Playlist Hero Banner */}
         <div className="glass-panel relative overflow-hidden rounded-3xl p-6 flex flex-col sm:flex-row items-start sm:items-end gap-6">
-          <div className="h-44 w-44 shrink-0 overflow-hidden rounded-2xl border border-white/15 shadow-2xl">
+          <div
+            onClick={() => {
+              if (!isFavoritesView && coverArt) {
+                usePlayerStore.getState().openLightbox({
+                  url: coverArt,
+                  title,
+                  subtitle: isAlbum ? 'Album' : 'Playlist',
+                });
+              }
+            }}
+            title={!isFavoritesView && coverArt ? 'Click to view full artwork' : undefined}
+            className={`h-44 w-44 shrink-0 overflow-hidden rounded-2xl border border-white/15 shadow-2xl ${!isFavoritesView && coverArt ? 'cursor-zoom-in group' : ''}`}
+          >
             {isFavoritesView ? (
               <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-rose-500 via-fuchsia-500 to-violet-600">
                 <Heart className="h-16 w-16 fill-white text-white drop-shadow-xl" />
@@ -303,7 +369,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
               <img
                 src={coverArt}
                 alt={title}
-                className="h-full w-full object-cover"
+                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                 loading="lazy"
                 decoding="async"
               />
@@ -351,7 +417,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                 className="accent-glow-btn flex items-center gap-2 rounded-full px-6 py-2.5 text-xs font-bold text-white disabled:opacity-40"
               >
                 <Play className="h-4 w-4 fill-white" />
-                Play All
+                {t('library.playAll')}
               </button>
               <button
                 type="button"
@@ -360,7 +426,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                 className="glass-pill flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold text-white/85 disabled:opacity-40"
               >
                 <Shuffle className="h-3.5 w-3.5" />
-                Shuffle
+                {t('library.shuffle')}
               </button>
               {!isFavoritesView && playlist && !isSavedInLibrary && (
                 <button
@@ -719,7 +785,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                     className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <ListPlus className="h-3.5 w-3.5 text-white/65" />
-                    <span>Play next</span>
+                    <span>{t('player.playNext')}</span>
                   </button>
                   <button
                     type="button"
@@ -730,7 +796,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                     className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <ListMusic className="h-3.5 w-3.5 text-white/65" />
-                    <span>Add to queue</span>
+                    <span>{t('player.addToQueue')}</span>
                   </button>
                   <button
                     type="button"
@@ -762,7 +828,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                     className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/[0.12] hover:text-white transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <ArrowLeftRight className="h-3.5 w-3.5 text-white/65" />
-                    <span>Swap Audio Source</span>
+                    <span>{t('player.swapAudioSource')}</span>
                   </button>
                   {!isFavoritesView && playlist && isSavedInLibrary && (
                     <>
@@ -800,10 +866,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-3xl font-extrabold tracking-tight text-white">
-              Your Library
+              {t('library.title')}
             </h1>
             <p className="text-xs text-white/55 mt-0.5">
-              {filteredPlaylists.length} {filteredPlaylists.length === 1 ? 'playlist' : 'playlists'}
+              {t('settings.playlistsCount', { playlists: filteredPlaylists.length })}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -818,7 +884,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                     : 'glass-pill text-white/70 hover:text-white'
                 }`}
               >
-                {s.label}
+                {s.id === 'all' ? t('library.all') : s.label}
               </button>
             ))}
           </div>
@@ -833,7 +899,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
               className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/35 hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
             >
               <LogIn className="h-3.5 w-3.5" />
-              <span>Sign in with Spotify</span>
+              <span>{t('settings.signInSpotify')}</span>
             </button>
           )}
 
@@ -849,7 +915,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                   isSyncingAccounts ? 'animate-spin' : ''
                 }`}
               />
-              <span>{isSyncingAccounts ? 'Syncing…' : 'Sync Accounts'}</span>
+              <span>{isSyncingAccounts ? t('titlebar.syncing') : t('settings.syncNow')}</span>
             </button>
           )}
 
@@ -859,11 +925,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
             className="accent-glow-btn flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white"
           >
             <Plus className="h-4 w-4" />
-            New Playlist
+            {t('sidebar.newPlaylist')}
           </button>
 
           {/* Secondary Import URL Popover Button */}
-          <div className="relative ml-auto">
+          <div className="relative ms-auto">
             <button
               type="button"
               onClick={() => setImportPopoverOpen((v) => !v)}
@@ -875,9 +941,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
 
             <FluidPopover
               open={importPopoverOpen}
-              origin="top right"
+              origin={rtl ? 'top left' : 'top right'}
               offset={{ y: -4 }}
-              className="glass-menu absolute right-0 top-11 z-40 w-80 rounded-2xl p-4"
+              className="glass-menu absolute end-0 top-11 z-40 w-80 rounded-2xl p-4"
             >
               <form
                 onSubmit={(e) => void handleImportUrl(e)}
@@ -967,15 +1033,40 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                     {PLAYLIST_SOURCE_BADGE[pl.source].label}
                   </span>
                 )}
+                <button
+                  type="button"
+                  aria-label={`Play ${pl.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handlePlayPlaylistCard(pl);
+                  }}
+                  className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:scale-105 active:scale-95 shadow-xl ${
+                    playingPlaylistId === pl.id
+                      ? 'opacity-100 translate-y-0'
+                      : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
+                  }`}
+                >
+                  {playingPlaylistId === pl.id ? (
+                    <Loader2 className="h-4.5 w-4.5 animate-spin text-white" />
+                  ) : (
+                    <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
+                  )}
+                </button>
               </div>
               <div className="truncate text-sm font-bold text-white">{pl.name}</div>
               <div className="mt-0.5 text-xs text-white/50">
-                {pl.track_count || pl.tracks.length} tracks
+                {t('settings.tracksCount', { tracks: pl.track_count || pl.tracks.length })}
               </div>
             </div>
           );
         })}
       </div>
+
+      {filteredPlaylists.length === 0 && (
+        <div className="glass-panel rounded-3xl py-12 text-center text-sm text-white/50">
+          {t('library.empty')}
+        </div>
+      )}
 
       {/* Create Playlist Modal */}
       <AnimatePresence>
@@ -1038,7 +1129,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ mode = 'library' }) =>
                 onClick={() => setCreateModalOpen(false)}
                 className="glass-pill rounded-xl px-4 py-2 text-xs font-semibold text-white/75"
               >
-                Cancel
+                {t('settings.cancel')}
               </button>
               <button
                 type="submit"

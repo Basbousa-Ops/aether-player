@@ -23,23 +23,120 @@ export function findActiveLineIndex(lines: LyricLine[], effectiveMs: number): nu
   return active;
 }
 
+const CJK_CHAR_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7A3]/;
+const LATIN_VOWEL_GROUP_RE = /[aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüýÿ]+/gi;
+const PAUSE_PUNCT_RE = /[,;:—–…،、.!?]+$/;
+
+function estimateTokenSyllables(token: string): number {
+  const cleaned = token.replace(/[^\p{L}\p{N}]/gu, '');
+  if (!cleaned) return 1;
+
+  let cjkCount = 0;
+  for (const ch of cleaned) {
+    if (CJK_CHAR_RE.test(ch)) cjkCount += 1;
+  }
+  if (cjkCount > 0) {
+    return Math.max(1, cjkCount + Math.ceil((cleaned.length - cjkCount) / 3));
+  }
+
+  const vowelGroups = cleaned.match(LATIN_VOWEL_GROUP_RE);
+  if (vowelGroups && vowelGroups.length > 0) {
+    let count = vowelGroups.length;
+    if (cleaned.length > 3 && /e$/i.test(cleaned) && !/le$/i.test(cleaned)) {
+      count = Math.max(1, count - 1);
+    }
+    return Math.max(1, count);
+  }
+
+  // Arabic, Cyrillic, etc.: ~2.2 letters per sung syllable
+  return Math.max(1, Math.round(cleaned.length / 2.2));
+}
+
+/**
+ * Estimate a natural vocal singing duration (ms) for a lyric line based on
+ * syllable/word count and mid-line punctuation pauses, clamped to [700, 5200]ms.
+ */
+export function estimateVocalDurationMs(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 900;
+
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return 900;
+
+  let syllables = 0;
+  let pauseMs = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    syllables += estimateTokenSyllables(tok);
+    if (i < tokens.length - 1 && PAUSE_PUNCT_RE.test(tok)) {
+      pauseMs += 140;
+    }
+  }
+
+  // Natural singing pace: ~225ms per syllable + onset/tail breathing room
+  const bySyllables = syllables * 225 + 180 + pauseMs;
+  const byWords = tokens.length * 340 + 180 + pauseMs;
+  const estimated = Math.round(bySyllables * 0.65 + byWords * 0.35);
+  return Math.max(700, Math.min(5200, estimated));
+}
+
+function clampLastWordEndMs(word: LyricWord): number {
+  const charCount = Math.max(1, word.text.trim().length);
+  const maxLastWordDur = Math.max(600, Math.min(2000, charCount * 180));
+  if (word.end_ms <= word.start_ms) {
+    return word.start_ms + Math.min(600, maxLastWordDur);
+  }
+  return Math.min(word.end_ms, word.start_ms + maxLastWordDur);
+}
+
+/**
+ * Compute the effective vocal end timestamp (ms) for a lyric line.
+ * - If real per-word timestamps exist, uses the last word's end_ms (clamped if absurdly long).
+ * - For line-synced LRC, ignores inflated `line.end_ms` (often set to `next_start`) and caps
+ *   to `min(availableMs, estimateVocalDurationMs(line.text))`.
+ */
+export function getEffectiveLineEndMs(
+  line: LyricLine,
+  nextLine: LyricLine | undefined
+): number {
+  if (line.words && line.words.length > 0) {
+    const last = line.words[line.words.length - 1];
+    return Math.max(line.start_ms + 300, clampLastWordEndMs(last));
+  }
+
+  const availableMs =
+    nextLine && nextLine.start_ms > line.start_ms + 380
+      ? Math.max(300, nextLine.start_ms - line.start_ms - 80)
+      : Infinity;
+  return line.start_ms + Math.min(availableMs, estimateVocalDurationMs(line.text));
+}
+
 /**
  * Resolve per-word timing entries for a lyric line, using exact `line.words[]`
- * when available or synthesizing character-weighted words across the line duration.
+ * when available (with last-word gap clamping) or synthesizing syllable-weighted words.
  */
 export function resolveLineWords(
   line: LyricLine,
   nextLine: LyricLine | undefined
 ): LyricWord[] {
-  return line.words && line.words.length > 0
-    ? line.words
-    : synthesizeWeightedWords(line, nextLine);
+  if (line.words && line.words.length > 0) {
+    const lastIdx = line.words.length - 1;
+    const last = line.words[lastIdx];
+    const clampedEnd = clampLastWordEndMs(last);
+    if (clampedEnd === last.end_ms) {
+      return line.words;
+    }
+    const copy = line.words.slice();
+    copy[lastIdx] = { ...last, end_ms: clampedEnd };
+    return copy;
+  }
+  return synthesizeWeightedWords(line, nextLine);
 }
 
 /**
  * Compute per-word karaoke progress for a given lyric line.
  * Uses exact `line.words[]` timestamps when available, and otherwise synthesizes
- * natural character-weighted word sweep across `[line.start_ms, lineEndMs]`.
+ * natural syllable/character-weighted word sweep across `[line.start_ms, effectiveEndMs]`.
  */
 export function computeLineWords(
   line: LyricLine,
@@ -85,6 +182,56 @@ export function computeLineWords(
   });
 }
 
+/**
+ * Compute continuous 0..1 fill progress for `highlightMode === 'fill'`.
+ * - When real `line.words` exist, maps `effectiveMs` piecewise through word timestamps
+ *   weighted by character length so Fill mode follows the singer's real vocal timing.
+ * - Otherwise computes progress against `[line.start_ms, getEffectiveLineEndMs(line, nextLine)]`.
+ */
+export function computeLineFillProgress(
+  line: LyricLine,
+  nextLine: LyricLine | undefined,
+  effectiveMs: number,
+  isCurrent: boolean,
+  isPast: boolean
+): number {
+  if (isPast) return 1;
+  if (!isCurrent) return 0;
+
+  if (line.words && line.words.length > 0) {
+    const words = resolveLineWords(line, nextLine);
+    const weights = words.map((w) => Math.max(1, w.text.trim().length));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+    if (totalWeight <= 0) return 0;
+
+    if (effectiveMs <= words[0].start_ms) return 0;
+    const lastWord = words[words.length - 1];
+    if (effectiveMs >= lastWord.end_ms) return 1;
+
+    let accWeight = 0;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const weight = weights[i];
+      if (effectiveMs < w.start_ms) {
+        return accWeight / totalWeight;
+      }
+      if (effectiveMs < w.end_ms) {
+        const dur = Math.max(50, w.end_ms - w.start_ms);
+        const local = Math.max(0, Math.min(1, (effectiveMs - w.start_ms) / dur));
+        return (accWeight + weight * local) / totalWeight;
+      }
+      accWeight += weight;
+    }
+    return 1;
+  }
+
+  const endMs = getEffectiveLineEndMs(line, nextLine);
+  return Math.max(
+    0,
+    Math.min(1, (effectiveMs - line.start_ms) / Math.max(300, endMs - line.start_ms))
+  );
+}
+
 function synthesizeWeightedWords(
   line: LyricLine,
   nextLine: LyricLine | undefined
@@ -93,16 +240,15 @@ function synthesizeWeightedWords(
   if (tokens.length === 0) return [];
 
   const startMs = line.start_ms;
-  let endMs = line.end_ms;
-  if (!endMs || endMs <= startMs + 150) {
-    if (nextLine && nextLine.start_ms > startMs + 250) {
-      endMs = Math.min(startMs + 6500, nextLine.start_ms - 80);
-    } else {
-      endMs = startMs + Math.max(1800, tokens.length * 420);
-    }
-  }
+  const endMs = getEffectiveLineEndMs(line, nextLine);
   const totalDur = Math.max(300, endMs - startMs);
-  const weights = tokens.map((t) => Math.max(2, t.length));
+  const weights = tokens.map((token, idx) => {
+    const sylWeight = estimateTokenSyllables(token) * 1.4;
+    const charWeight = Math.max(2, token.replace(/[^\p{L}\p{N}]/gu, '').length) * 0.45;
+    const pauseWeight =
+      idx < tokens.length - 1 && PAUSE_PUNCT_RE.test(token) ? 1.15 : 0;
+    return Math.max(1.5, sylWeight + charWeight + pauseWeight);
+  });
   const totalWeight = weights.reduce((a, b) => a + b, 0);
 
   let cursor = startMs;
@@ -367,10 +513,7 @@ export function getInstrumentalGapProgress(
   for (let i = 0; i < lines.length - 1; i++) {
     const line = lines[i];
     const next = lines[i + 1];
-    const lineEnd =
-      line.end_ms && line.end_ms > line.start_ms + 150
-        ? line.end_ms
-        : Math.min(line.start_ms + 4000, next.start_ms);
+    const lineEnd = getEffectiveLineEndMs(line, next);
     const gap = next.start_ms - lineEnd;
     if (gap > minGapMs && effectiveMs >= lineEnd && effectiveMs < next.start_ms) {
       return {

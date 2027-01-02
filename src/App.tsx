@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -7,6 +7,8 @@ import { OVERGLOW_EASE } from './lib/motion';
 import { api, isTauriEnv } from './lib/tauri';
 import { applyDocumentLanguage } from './lib/i18n';
 import { audioEngine } from './lib/audioEngine';
+import { beginPanelTransition, powerManager } from './lib/powerManager';
+import { initGlobalScrollFade } from './lib/scrollFade';
 import { usePlayerStore } from './store/playerStore';
 import { AmbientBackground } from './components/AmbientBackground';
 import { TitleBar } from './components/TitleBar';
@@ -19,6 +21,7 @@ import { LyricsView } from './components/LyricsView';
 import { LibraryView } from './components/LibraryView';
 import { LocalFilesView } from './components/LocalFilesView';
 import { ArtistView } from './components/ArtistView';
+import { TrackRadioView } from './components/TrackRadioView';
 import { StatsView } from './components/StatsView';
 import { SettingsView } from './components/SettingsView';
 import { ThemesView } from './components/ThemesView';
@@ -29,9 +32,15 @@ import { EqualizerModal } from './components/EqualizerModal';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { QueueDrawer } from './components/QueueDrawer';
 import { SwapSourceModal } from './components/SwapSourceModal';
+import { SpotifyPairModal } from './components/SpotifyPairModal';
+import { YtmPairModal } from './components/YtmPairModal';
 import { TrackCreditsModal } from './components/TrackCreditsModal';
-import { BrowserConnectModal } from './components/BrowserConnectModal';
+import { ArtworkLightbox } from './components/ArtworkLightbox';
 import { MiniplayerApp } from './components/MiniplayerApp';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { MobileMiniPlayer } from './components/MobileMiniPlayer';
+import { MobileNowPlayingSheet } from './components/MobileNowPlayingSheet';
+import { useIsMobile } from './hooks/useIsMobile';
 
 const MainDesktopApp: React.FC = () => {
   const init = usePlayerStore((s) => s.init);
@@ -52,6 +61,8 @@ const MainDesktopApp: React.FC = () => {
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
   const trackAnalysis = usePlayerStore((s) => s.trackAnalysis);
 
+  const isMobile = useIsMobile();
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
   const [cssDropActive, setCssDropActive] = useState(false);
@@ -59,12 +70,113 @@ const MainDesktopApp: React.FC = () => {
 
   const rawSidebarWidth = dragWidth ?? sidebarWidth;
   const effectiveSidebarWidth = libraryCoversOnly ? Math.min(rawSidebarWidth, 72) : rawSidebarWidth;
-  const sidebarTransition = isResizingSidebar || reduceMotion
-    ? { duration: 0 }
-    : { duration: 0.36, ease: OVERGLOW_EASE };
-  const rightPanelTransition = reduceMotion
-    ? { duration: 0 }
-    : { duration: 0.36, ease: OVERGLOW_EASE };
+
+  const [sidebarHidden, setSidebarHidden] = useState(!sidebarOpen);
+  const sidebarHideTimerRef = useRef<number | null>(null);
+
+  const [rightPanelMounted, setRightPanelMounted] = useState(rightOpen);
+  const rightMountedRef = useRef(rightOpen);
+  const [rightActive, setRightActive] = useState(rightOpen);
+  const [rightHidden, setRightHidden] = useState(!rightOpen);
+  const rightHideTimerRef = useRef<number | null>(null);
+
+  const prevPanelDepsRef = useRef({
+    sidebarOpen,
+    rightOpen,
+    effectiveSidebarWidth,
+  });
+
+  useEffect(() => {
+    const prev = prevPanelDepsRef.current;
+    if (
+      prev.sidebarOpen === sidebarOpen &&
+      prev.rightOpen === rightOpen &&
+      prev.effectiveSidebarWidth === effectiveSidebarWidth
+    ) {
+      return;
+    }
+    prevPanelDepsRef.current = {
+      sidebarOpen,
+      rightOpen,
+      effectiveSidebarWidth,
+    };
+    beginPanelTransition(reduceMotion ? 0 : 300);
+  }, [sidebarOpen, rightOpen, effectiveSidebarWidth, reduceMotion]);
+
+  useEffect(() => {
+    if (sidebarHideTimerRef.current !== null) {
+      window.clearTimeout(sidebarHideTimerRef.current);
+      sidebarHideTimerRef.current = null;
+    }
+    if (sidebarOpen) {
+      setSidebarHidden(false);
+    } else if (reduceMotion) {
+      setSidebarHidden(true);
+    } else {
+      sidebarHideTimerRef.current = window.setTimeout(() => {
+        sidebarHideTimerRef.current = null;
+        setSidebarHidden(true);
+      }, 290);
+    }
+  }, [sidebarOpen, reduceMotion]);
+
+  useEffect(() => {
+    if (rightHideTimerRef.current !== null) {
+      window.clearTimeout(rightHideTimerRef.current);
+      rightHideTimerRef.current = null;
+    }
+    if (rightOpen) {
+      setRightHidden(false);
+      if (!rightMountedRef.current) {
+        rightMountedRef.current = true;
+        setRightPanelMounted(true);
+        if (reduceMotion) {
+          setRightActive(true);
+        } else {
+          let raf2 = 0;
+          const raf1 = window.requestAnimationFrame(() => {
+            raf2 = window.requestAnimationFrame(() => {
+              setRightActive(true);
+            });
+          });
+          return () => {
+            window.cancelAnimationFrame(raf1);
+            if (raf2) window.cancelAnimationFrame(raf2);
+          };
+        }
+      } else {
+        setRightActive(true);
+      }
+    } else {
+      setRightActive(false);
+      if (reduceMotion) {
+        setRightHidden(true);
+      } else {
+        rightHideTimerRef.current = window.setTimeout(() => {
+          rightHideTimerRef.current = null;
+          setRightHidden(true);
+        }, 290);
+      }
+    }
+  }, [rightOpen, reduceMotion]);
+
+  useEffect(() => {
+    return () => {
+      if (sidebarHideTimerRef.current !== null) {
+        window.clearTimeout(sidebarHideTimerRef.current);
+        sidebarHideTimerRef.current = null;
+      }
+      if (rightHideTimerRef.current !== null) {
+        window.clearTimeout(rightHideTimerRef.current);
+        rightHideTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleToggleCompact = useCallback(() => {
+    const curWidth = usePlayerStore.getState().sidebarWidth;
+    setSidebarWidth(curWidth <= 80 ? 280 : 72);
+  }, [setSidebarWidth]);
 
   // Window-level .css Overglow theme drag-and-drop importer
   useEffect(() => {
@@ -157,6 +269,109 @@ const MainDesktopApp: React.FC = () => {
     void init();
   }, [init]);
 
+  // Background auto-sync every 15 minutes and on window focus (after 10m stale or 15s startup grace)
+  useEffect(() => {
+    const startupGraceUntil = Date.now() + 15_000;
+    const hasConnectedAccount = (st: ReturnType<typeof usePlayerStore.getState>) =>
+      Boolean(
+        st.spotifyStatus?.connected ||
+          st.ytmStatus?.connected ||
+          st.soundcloudStatus?.connected
+      );
+
+    const intervalId = window.setInterval(() => {
+      if (powerManager.isSleeping()) return;
+      const st = usePlayerStore.getState();
+      if (!st.initialized || !hasConnectedAccount(st)) return;
+      void st.syncAllAccounts(true);
+    }, 15 * 60 * 1000);
+
+    const onFocus = () => {
+      if (powerManager.isSleeping()) return;
+      const st = usePlayerStore.getState();
+      if (!st.initialized || !hasConnectedAccount(st)) return;
+      const now = Date.now();
+      const isStale =
+        st.lastSyncedAt !== null
+          ? now - st.lastSyncedAt > 10 * 60 * 1000
+          : now > startupGraceUntil;
+      if (isStale) {
+        void st.syncAllAccounts(true);
+      }
+    };
+
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+
+  // Accept hardware mouse Back / Forward side buttons (XButton1 = 3, XButton2 = 4)
+  // and BrowserBack / BrowserForward app-command keys for in-app view navigation.
+  useEffect(() => {
+    let lastNavAt = 0;
+
+    const triggerNav = (dir: 'back' | 'forward') => {
+      const now = performance.now();
+      if (now - lastNavAt < 80) return;
+      lastNavAt = now;
+
+      const st = usePlayerStore.getState();
+      if (dir === 'back') {
+        if (st.cinemaOpen) {
+          st.setCinemaOpen(false);
+        } else {
+          st.goBack();
+        }
+      } else if (!st.cinemaOpen) {
+        st.goForward();
+      }
+    };
+
+    const onMouseDownOrAux = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerNav('back');
+      } else if (e.button === 4) {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerNav('forward');
+      }
+    };
+
+    const onBrowserNavKey = (e: KeyboardEvent) => {
+      if (e.key === 'BrowserBack') {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerNav('back');
+      } else if (e.key === 'BrowserForward') {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerNav('forward');
+      }
+    };
+
+    window.addEventListener('mousedown', onMouseDownOrAux, true);
+    window.addEventListener('auxclick', onMouseDownOrAux, true);
+    window.addEventListener('mouseup', onMouseUp, true);
+    window.addEventListener('keydown', onBrowserNavKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDownOrAux, true);
+      window.removeEventListener('auxclick', onMouseDownOrAux, true);
+      window.removeEventListener('mouseup', onMouseUp, true);
+      window.removeEventListener('keydown', onBrowserNavKey, true);
+    };
+  }, []);
+
   useEffect(() => {
     applyDocumentLanguage(language);
   }, [language]);
@@ -233,6 +448,8 @@ const MainDesktopApp: React.FC = () => {
         return <LibraryView mode="library" />;
       case 'artist':
         return <ArtistView />;
+      case 'radio':
+        return <TrackRadioView />;
       case 'recents':
         return <RecentsView />;
       case 'themes':
@@ -249,60 +466,76 @@ const MainDesktopApp: React.FC = () => {
   };
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-transparent text-[var(--text)]">
+    <div className="aether-visual-shell relative flex h-full w-full flex-col overflow-hidden bg-transparent text-[var(--text)]">
       {/* Live Fluid Overglow Background */}
       <AmbientBackground />
 
-      {/* Main Split Workspace: Full-height Resizable Sidebar + Right Column (TitleBar + [Main, RightPanel] + PlayerBar) */}
+      {isMobile ? (
+        <div className="relative z-10 flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden safe-area-top safe-area-x">
+          <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden px-2 pt-2">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.main
+                key={activeView}
+                initial={{ opacity: 0 }}
+                animate={{
+                  opacity: 1,
+                  transition: reduceMotion
+                    ? { duration: 0 }
+                    : { duration: 0.18, ease: OVERGLOW_EASE },
+                }}
+                exit={{
+                  opacity: 0,
+                  transition: reduceMotion
+                    ? { duration: 0 }
+                    : { duration: 0.12, ease: OVERGLOW_EASE },
+                }}
+                className="flex-1 min-w-0 overflow-hidden rounded-2xl"
+              >
+                {renderView()}
+              </motion.main>
+            </AnimatePresence>
+          </div>
+
+          <MobileMiniPlayer onOpenSheet={() => setMobileSheetOpen(true)} />
+          <MobileBottomNav />
+          <MobileNowPlayingSheet
+            open={mobileSheetOpen}
+            onClose={() => setMobileSheetOpen(false)}
+          />
+        </div>
+      ) : (
+      /* Main Split Workspace: Full-height Resizable Sidebar + Right Column (TitleBar + [Main, RightPanel] + PlayerBar) */
       <div className="relative z-10 flex flex-1 min-h-0 min-w-0 overflow-hidden p-[var(--gap,12px)]">
-        <AnimatePresence initial={false}>
-          {sidebarOpen && (
-            <motion.div
-              key="sidebar-shell"
-              initial={{ width: 0, marginRight: 0, opacity: 0 }}
-              animate={{ width: effectiveSidebarWidth, marginRight: 12, opacity: 1 }}
-              exit={{ width: 0, marginRight: 0, opacity: 0 }}
-              transition={sidebarTransition}
-              style={{ willChange: 'width, opacity' }}
-              className="relative flex min-h-0 shrink-0 overflow-hidden"
-            >
-              <motion.div
-                initial={{ x: -12, opacity: 0 }}
-                animate={{ x: 0, opacity: 1 }}
-                exit={{ x: -12, opacity: 0 }}
-                transition={sidebarTransition}
-                className="flex h-full w-full min-h-0 overflow-hidden rounded-[var(--radius,26px)]"
-              >
-                <Sidebar
-                  width={effectiveSidebarWidth}
-                  compact={effectiveSidebarWidth <= 80}
-                  isResizing={isResizingSidebar}
-                />
-              </motion.div>
-              {/* Draggable Resize Handle */}
-              <div
-                role="separator"
-                aria-orientation="vertical"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  setDragWidth(sidebarWidth);
-                  setIsResizingSidebar(true);
-                }}
-                onDoubleClick={() => {
-                  const next = sidebarWidth <= 80 ? 304 : 72;
-                  setDragWidth(null);
-                  setSidebarWidth(next);
-                }}
-                title="Drag to resize sidebar (double-click for compact rail)"
-                className={`group absolute right-0 inset-y-0 z-20 flex w-2.5 cursor-col-resize items-center justify-center ${
-                  isResizingSidebar ? 'opacity-100' : 'opacity-0 hover:opacity-100'
-                } transition-opacity`}
-              >
-                <div className="h-16 w-1 rounded-full bg-white/30 group-hover:bg-[var(--aether-accent)] transition-colors" />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <div
+          aria-hidden={!sidebarOpen}
+          style={{
+            width: sidebarOpen ? effectiveSidebarWidth : 0,
+            marginRight: sidebarOpen ? 12 : 0,
+            visibility: sidebarHidden ? 'hidden' : 'visible',
+            pointerEvents: sidebarHidden ? 'none' : 'auto',
+            transition: reduceMotion ? 'none' : undefined,
+          }}
+          className="aether-left-slot relative flex min-h-0 shrink-0 overflow-hidden"
+        >
+          <div
+            style={{
+              width: effectiveSidebarWidth,
+              transform: sidebarOpen
+                ? 'translate3d(0, 0, 0)'
+                : 'translate3d(-24px, 0, 0)',
+              opacity: sidebarOpen ? 1 : 0,
+              transition: reduceMotion ? 'none' : undefined,
+            }}
+            className="aether-panel-gpu flex h-full min-h-0 overflow-hidden rounded-[var(--radius,26px)]"
+          >
+            <Sidebar
+              width={effectiveSidebarWidth}
+              compact={effectiveSidebarWidth <= 80}
+              isResizing={false}
+              onToggleCompact={handleToggleCompact}
+            />
+          </div>
+        </div>
 
         {/* Right Side: Top Floating Pills -> [Main + RightPanel] -> Full-width Floating Capsule PlayerBar */}
         <div className="relative flex flex-1 min-h-0 min-w-0 flex-col gap-[var(--gap,12px)] overflow-visible">
@@ -331,40 +564,53 @@ const MainDesktopApp: React.FC = () => {
                     ? { duration: 0 }
                     : { duration: 0.16, ease: OVERGLOW_EASE },
                 }}
-                className="flex-1 min-w-0 overflow-hidden"
+                className="flex-1 min-w-0 overflow-hidden rounded-[var(--radius,26px)]"
               >
                 {renderView()}
               </motion.main>
             </AnimatePresence>
-            <AnimatePresence initial={false}>
-              {rightOpen && (
-                <motion.div
-                  key="right-panel-shell"
-                  initial={{ width: 0, marginLeft: 0, opacity: 0, x: 16 }}
-                  animate={{ width: 'auto', marginLeft: 12, opacity: 1, x: 0 }}
-                  exit={{ width: 0, marginLeft: 0, opacity: 0, x: 16 }}
-                  transition={rightPanelTransition}
-                  style={{ willChange: 'width, opacity, transform' }}
-                  className="flex h-full min-h-0 shrink-0 overflow-hidden"
+            {rightPanelMounted && (
+              <div
+                aria-hidden={!rightOpen}
+                data-open={rightActive ? 'true' : 'false'}
+                style={{
+                  visibility: rightHidden ? 'hidden' : 'visible',
+                  pointerEvents: rightHidden ? 'none' : 'auto',
+                  transition: reduceMotion ? 'none' : undefined,
+                }}
+                className="aether-right-slot flex h-full min-h-0 shrink-0 overflow-hidden"
+              >
+                <div
+                  style={{
+                    transform: rightActive
+                      ? 'translate3d(0, 0, 0)'
+                      : 'translate3d(24px, 0, 0)',
+                    opacity: rightActive ? 1 : 0,
+                    transition: reduceMotion ? 'none' : undefined,
+                  }}
+                  className="aether-panel-gpu flex h-full w-[280px] xl:w-[320px] min-h-0 shrink-0 overflow-hidden"
                 >
-                  <RightPanel open />
-                </motion.div>
-              )}
-            </AnimatePresence>
+                  <RightPanel open={rightOpen} />
+                </div>
+              </div>
+            )}
           </div>
 
           <PlayerBar />
         </div>
       </div>
+      )}
 
       {/* Overlays & Modals */}
       <QueueDrawer />
       <EqualizerModal />
       <QuickSearchModal />
       <SwapSourceModal />
+      <SpotifyPairModal />
+      <YtmPairModal />
       <TrackCreditsModal />
-      <BrowserConnectModal />
       <CinemaMode />
+      <ArtworkLightbox />
 
       {/* Drag-and-Drop .css Theme Overlay */}
       <AnimatePresence>
@@ -432,6 +678,8 @@ export function App() {
   const isMiniplayer =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('window') === 'miniplayer';
+
+  useEffect(() => initGlobalScrollFade(), []);
 
   return (
     <MotionConfig reducedMotion={reduceMotion ? 'always' : 'never'}>

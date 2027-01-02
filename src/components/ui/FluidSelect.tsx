@@ -345,8 +345,9 @@ export function FluidSelect<T extends string = string>({
                         : 'bottom left',
                   zIndex: 9999,
                 }}
-                className={`glass-menu shadow-2xl rounded-[14px] p-1.5 max-h-[260px] overflow-y-auto aether-scroll ${menuClassName}`}
+                className={`glass-menu shadow-lg rounded-[14px] overflow-hidden ${menuClassName}`}
               >
+                <div className="aether-scroll max-h-[260px] overflow-y-auto p-1.5">
                 {options.map((opt, idx) => {
                   const prevGroup = idx > 0 ? options[idx - 1]?.group : undefined;
                   const showGroupHeader = Boolean(opt.group && opt.group !== prevGroup);
@@ -413,6 +414,7 @@ export function FluidSelect<T extends string = string>({
                     </React.Fragment>
                   );
                 })}
+                </div>
               </motion.div>
             )}
           </AnimatePresence>,

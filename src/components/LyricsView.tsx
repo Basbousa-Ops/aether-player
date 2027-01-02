@@ -27,7 +27,9 @@ import {
 } from 'lucide-react';
 import { audioEngine } from '../lib/audioEngine';
 import { formatReleaseDate, getThumbnailUrl, isRtlText } from '../lib/format';
+import { powerManager } from '../lib/powerManager';
 import {
+  computeLineFillProgress,
   computeLineWords,
   findActiveLineIndex,
   getInstrumentalGapProgress,
@@ -46,6 +48,7 @@ import type { LyricsCandidate } from '../types/aether';
 const TRANSLATION_LANGS = [
   { code: 'en', label: 'EN' },
   { code: 'ar', label: 'AR' },
+  { code: 'egyptian arabic', label: 'AR-EG' },
   { code: 'es', label: 'ES' },
   { code: 'fr', label: 'FR' },
   { code: 'de', label: 'DE' },
@@ -93,7 +96,9 @@ export const LyricsView: React.FC = () => {
   const secondaryColor = usePlayerStore((s) => s.secondaryColor);
   const artworkQuality = usePlayerStore((s) => s.appearanceSettings.artworkQuality);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const durationMs = usePlayerStore((s) => s.durationMs);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
+  const cinemaOpen = usePlayerStore((s) => s.cinemaOpen);
   const seekTo = usePlayerStore((s) => s.seekTo);
   const adjustLyricsOffset = usePlayerStore((s) => s.adjustLyricsOffset);
   const resetLyricsOffset = usePlayerStore((s) => s.resetLyricsOffset);
@@ -134,6 +139,7 @@ export const LyricsView: React.FC = () => {
   const lastActiveIdxRef = useRef<number>(-1);
 
   useEffect(() => {
+    if (cinemaOpen) return;
     const initialMs = audioEngine.getCurrentTimeMs();
     setLivePosMs(initialMs);
     const synced = isRealSyncedLyrics(lyrics);
@@ -147,28 +153,46 @@ export const LyricsView: React.FC = () => {
       : null;
     let lastEmitAt = 0;
 
-    return audioEngine.subscribeTime((ms) => {
-      if (document.hidden) return;
+    const unsubTime = audioEngine.subscribeTime((ms) => {
+      if (powerManager.isSleeping()) return;
       if (!synced) return;
       const effMs = ms + offset;
+      const nextIdx = findActiveLineIndex(lines, effMs);
       const gap = getInstrumentalGapProgress(lines, effMs);
+      const nextGapAfter = gap?.afterIndex ?? null;
+      const lineChanged = nextIdx !== lastIdx || nextGapAfter !== lastGapAfter;
       if (needsSmooth || gap !== null) {
         const now = performance.now();
-        if (now - lastEmitAt < 66) return;
+        if (!lineChanged && now - lastEmitAt < 66) return;
         lastEmitAt = now;
-        lastIdx = findActiveLineIndex(lines, effMs);
-        lastGapAfter = gap?.afterIndex ?? null;
+        lastIdx = nextIdx;
+        lastGapAfter = nextGapAfter;
         setLivePosMs(ms);
         return;
       }
-      const nextIdx = findActiveLineIndex(lines, effMs);
-      if (nextIdx !== lastIdx || lastGapAfter !== null) {
+      if (lineChanged) {
         lastIdx = nextIdx;
-        lastGapAfter = null;
+        lastGapAfter = nextGapAfter;
         setLivePosMs(ms);
       }
     });
-  }, [lyrics, lyricsSettings.highlightMode]);
+
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (!ps.sleeping) {
+        const curMs = audioEngine.getCurrentTimeMs();
+        lastIdx = synced ? findActiveLineIndex(lines, curMs + offset) : -1;
+        lastGapAfter = synced
+          ? (getInstrumentalGapProgress(lines, curMs + offset)?.afterIndex ?? null)
+          : null;
+        setLivePosMs(curMs);
+      }
+    });
+
+    return () => {
+      unsubTime();
+      unsubPower();
+    };
+  }, [lyrics, lyricsSettings.highlightMode, cinemaOpen]);
 
   // Reset scroll & selection state on track change
   useEffect(() => {
@@ -516,7 +540,19 @@ export const LyricsView: React.FC = () => {
       <div className="flex flex-col items-center lg:items-start justify-center shrink-0">
         <div className="glass-panel w-full max-w-[330px] rounded-3xl p-5 space-y-4">
           {/* Glowing Album Cover */}
-          <div className="relative mx-auto aspect-square w-full max-w-[250px] overflow-hidden rounded-2xl border border-white/15 shadow-2xl">
+          <div
+            onClick={() => {
+              if (artUrl) {
+                usePlayerStore.getState().openLightbox({
+                  url: artUrl,
+                  title: currentTrack.title,
+                  subtitle: currentTrack.artist,
+                });
+              }
+            }}
+            title={artUrl ? 'Click to view full artwork' : undefined}
+            className={`relative mx-auto aspect-square w-full max-w-[250px] overflow-hidden rounded-2xl border border-white/15 shadow-2xl ${artUrl ? 'cursor-zoom-in' : ''}`}
+          >
             {artUrl ? (
               <img
                 src={artUrl}
@@ -822,24 +858,13 @@ export const LyricsView: React.FC = () => {
               const nextLine = lyrics.lines[idx + 1];
               const isSelected = shareMode && selectedLineIndices.includes(idx);
 
-              const lineEndMs =
-                line.end_ms && line.end_ms > line.start_ms + 150
-                  ? line.end_ms
-                  : nextLine && nextLine.start_ms > line.start_ms + 250
-                    ? Math.min(line.start_ms + 6500, nextLine.start_ms - 80)
-                    : line.start_ms + 2500;
-              const lineProgress = isCurrent
-                ? Math.max(
-                    0,
-                    Math.min(
-                      1,
-                      (effectiveMs - line.start_ms) /
-                        Math.max(300, lineEndMs - line.start_ms)
-                    )
-                  )
-                : isPast
-                  ? 1
-                  : 0;
+              const lineProgress = computeLineFillProgress(
+                line,
+                nextLine,
+                effectiveMs,
+                isCurrent,
+                isPast
+              );
 
               const words =
                 lyricsSettings.highlightMode === 'word'
@@ -890,8 +915,14 @@ export const LyricsView: React.FC = () => {
                         toggleSelectLine(idx);
                         return;
                       }
+                      resetScrollIntent();
                       setFreeScrolling(false);
-                      seekTo(Math.max(0, line.start_ms - offsetMs));
+                      lastActiveIdxRef.current = -1;
+                      const rawTargetMs = Math.max(0, line.start_ms - offsetMs);
+                      const maxSeekMs = durationMs > 500 ? durationMs - 250 : rawTargetMs;
+                      const targetMs = durationMs > 500 ? Math.min(rawTargetMs, maxSeekMs) : rawTargetMs;
+                      setLivePosMs(targetMs);
+                      seekTo(targetMs);
                     }}
                     style={blurStyle}
                     className={`group block w-full rounded-2xl px-4 py-2 transition-[transform,opacity,background-color] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] cursor-pointer hover:bg-white/[0.04] hover:blur-none ${

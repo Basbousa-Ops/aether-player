@@ -1,10 +1,22 @@
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::extract::Query;
+use axum::response::Html;
+use axum::routing::get;
+use axum::Router;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use once_cell::sync::Lazy;
+use rand::RngCore;
 use regex::Regex;
 use reqwest::Client;
-use serde_json::Value;
-use tokio::sync::RwLock;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
+use tokio::sync::{oneshot, Mutex, RwLock};
 
 use crate::db::Database;
 use crate::models::{
@@ -22,6 +34,99 @@ const KEY_SC_USER_ID: &str = "sc_user_id";
 const KEY_SC_USERNAME: &str = "sc_username";
 const KEY_SC_PERMALINK: &str = "sc_permalink_url";
 const KEY_SC_AVATAR: &str = "sc_avatar_url";
+const KEY_SC_PRODUCT: &str = "sc_product";
+const KEY_SC_REFRESH_TOKEN: &str = "sc_refresh_token";
+const KEY_SC_OAUTH_CLIENT_ID: &str = "soundcloud_oauth_client_id";
+const KEY_SC_OAUTH_CLIENT_SECRET: &str = "soundcloud_oauth_client_secret";
+const SC_OAUTH_REDIRECT_URI: &str = "http://127.0.0.1:43823/callback";
+
+fn classify_sc_subscription_entry(sub: &Value) -> Option<String> {
+    let name = sub
+        .pointer("/product/name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let id = sub
+        .pointer("/product/id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let combined = format!("{} {}", name.to_lowercase(), id.to_lowercase());
+    if combined.trim().is_empty() || combined.trim() == "free" {
+        return None;
+    }
+    if combined.contains("go+")
+        || combined.contains("go_plus")
+        || combined.contains("go-plus")
+        || combined.contains("high-tier")
+        || combined.contains("high_tier")
+    {
+        return Some("Go+".to_string());
+    }
+    if combined.contains("artist pro")
+        || combined.contains("artist-pro")
+        || combined.contains("artist_pro")
+        || combined.contains("pro-unlimited")
+        || combined.contains("pro_unlimited")
+        || combined.contains("creator-pro-unlimited")
+    {
+        return Some("Artist Pro".to_string());
+    }
+    if combined.contains("next pro")
+        || combined.contains("next-pro")
+        || combined.contains("creator-pro")
+        || combined.contains("creator_pro")
+    {
+        return Some("Artist Pro".to_string());
+    }
+    if combined.contains("mid-tier")
+        || combined.contains("mid_tier")
+        || name.eq_ignore_ascii_case("soundcloud go")
+        || id.eq_ignore_ascii_case("go")
+    {
+        return Some("Go".to_string());
+    }
+    if !name.is_empty() && !name.eq_ignore_ascii_case("free") && !name.eq_ignore_ascii_case("none") {
+        return Some(name.to_string());
+    }
+    None
+}
+
+fn extract_sc_product(me: &Value) -> Option<String> {
+    // 1. Consumer subscriptions (Go+, Go)
+    if let Some(subs) = me.get("subscriptions").and_then(|v| v.as_array()) {
+        for sub in subs {
+            if let Some(tier) = classify_sc_subscription_entry(sub) {
+                return Some(tier);
+            }
+        }
+    }
+    // 2. Creator subscriptions (Artist Pro / Next Pro)
+    if let Some(subs) = me.get("creator_subscriptions").and_then(|v| v.as_array()) {
+        for sub in subs {
+            if let Some(tier) = classify_sc_subscription_entry(sub) {
+                return Some(tier);
+            }
+        }
+    }
+    // 3. Fallback to profile badges
+    if let Some(badges) = me.get("badges").and_then(|v| v.as_object()) {
+        let is_pro_unlimited = badges
+            .get("pro_unlimited")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let is_pro = badges.get("pro").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_creator_mid = badges
+            .get("creator_mid_tier")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if is_pro_unlimited || is_pro || is_creator_mid {
+            return Some("Artist Pro".to_string());
+        }
+    }
+    // Connected account with no active paid subscription defaults to Free
+    Some("Free".to_string())
+}
 
 static CLIENT_ID_CACHE: Lazy<RwLock<Option<(String, Instant)>>> = Lazy::new(|| RwLock::new(None));
 
@@ -446,6 +551,7 @@ pub fn soundcloud_get_status(db: &Database) -> Result<SoundCloudAuthStatus, Stri
             username: None,
             permalink_url: None,
             avatar_url: None,
+            product: None,
         });
     }
     Ok(SoundCloudAuthStatus {
@@ -453,7 +559,50 @@ pub fn soundcloud_get_status(db: &Database) -> Result<SoundCloudAuthStatus, Stri
         username: db.get_setting(KEY_SC_USERNAME)?,
         permalink_url: db.get_setting(KEY_SC_PERMALINK)?,
         avatar_url: db.get_setting(KEY_SC_AVATAR)?,
+        product: db.get_setting(KEY_SC_PRODUCT)?,
     })
+}
+
+pub async fn soundcloud_get_status_with_backfill(
+    db: &Database,
+    http: &Client,
+) -> Result<SoundCloudAuthStatus, String> {
+    let status = soundcloud_get_status(db)?;
+    if !status.connected {
+        return Ok(status);
+    }
+    let needs_backfill = status
+        .product
+        .as_deref()
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true);
+    if !needs_backfill {
+        return Ok(status);
+    }
+    let Some(token) = db
+        .get_setting(KEY_SC_TOKEN)
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(status);
+    };
+    match tokio::time::timeout(Duration::from_secs(5), sc_get_json(http, "/me", Some(&token))).await
+    {
+        Ok(Ok(me)) => {
+            let product = extract_sc_product(&me).unwrap_or_else(|| "Free".to_string());
+            let _ = db.set_setting(KEY_SC_PRODUCT, &product);
+            tracing::info!("[SoundCloud] Backfilled subscription product='{}'", product);
+            return Ok(soundcloud_get_status(db).unwrap_or(status));
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("[SoundCloud] Soft-failing status product backfill: {e}");
+        }
+        Err(_) => {
+            tracing::warn!("[SoundCloud] Timed out backfilling subscription product");
+        }
+    }
+    Ok(status)
 }
 
 pub async fn soundcloud_connect(
@@ -488,6 +637,7 @@ pub async fn soundcloud_connect(
         .and_then(|v| v.as_str())
         .map(upscale_artwork)
         .filter(|s| !s.is_empty());
+    let product = extract_sc_product(&me);
 
     db.set_setting(KEY_SC_TOKEN, &token)?;
     db.set_setting(KEY_SC_USER_ID, &user_id.to_string())?;
@@ -498,6 +648,11 @@ pub async fn soundcloud_connect(
     if let Some(ref a) = avatar_url {
         db.set_setting(KEY_SC_AVATAR, a)?;
     }
+    if let Some(ref prod) = product {
+        let _ = db.set_setting(KEY_SC_PRODUCT, prod);
+    } else {
+        let _ = db.delete_setting(KEY_SC_PRODUCT);
+    }
 
     tracing::info!("[SoundCloud] Connected account '{}' (id={})", username, user_id);
     Ok(SoundCloudAuthStatus {
@@ -505,21 +660,379 @@ pub async fn soundcloud_connect(
         username: Some(username),
         permalink_url,
         avatar_url,
+        product,
     })
 }
 
 pub fn soundcloud_disconnect(db: &Database) -> Result<(), String> {
     let _ = db.delete_setting(KEY_SC_TOKEN);
+    let _ = db.delete_setting(KEY_SC_REFRESH_TOKEN);
     let _ = db.delete_setting(KEY_SC_USER_ID);
     let _ = db.delete_setting(KEY_SC_USERNAME);
     let _ = db.delete_setting(KEY_SC_PERMALINK);
     let _ = db.delete_setting(KEY_SC_AVATAR);
+    let _ = db.delete_setting(KEY_SC_PRODUCT);
     tracing::info!("[SoundCloud] Disconnected account");
     Ok(())
 }
 
+fn resolve_sc_oauth_client_id(db: &Database) -> Option<String> {
+    db.get_setting(KEY_SC_OAUTH_CLIENT_ID)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("AETHER_SOUNDCLOUD_CLIENT_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("SOUNDCLOUD_CLIENT_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn resolve_sc_oauth_client_secret(db: &Database) -> Option<String> {
+    db.get_setting(KEY_SC_OAUTH_CLIENT_SECRET)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("AETHER_SOUNDCLOUD_CLIENT_SECRET")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("SOUNDCLOUD_CLIENT_SECRET")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn generate_sc_pkce_pair() -> (String, String, String) {
+    let mut rng = rand::thread_rng();
+    let mut verifier_bytes = [0u8; 48];
+    rng.fill_bytes(&mut verifier_bytes);
+    let verifier = URL_SAFE_NO_PAD.encode(verifier_bytes);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let mut state_bytes = [0u8; 16];
+    rng.fill_bytes(&mut state_bytes);
+    let state = URL_SAFE_NO_PAD.encode(state_bytes);
+    (verifier, challenge, state)
+}
+
+pub async fn soundcloud_start_oauth(
+    app: &AppHandle,
+    db: Arc<Database>,
+    http: Client,
+) -> Result<String, String> {
+    let Some(client_id) = resolve_sc_oauth_client_id(&db) else {
+        tracing::info!("[SoundCloud] No SoundCloud OAuth client_id configured; falling back to native sign-in window");
+        soundcloud_login_window(app, db, http)?;
+        return Ok("webview".to_string());
+    };
+    let client_secret = resolve_sc_oauth_client_secret(&db);
+    let (code_verifier, code_challenge, expected_state) = generate_sc_pkce_pair();
+
+    let (code_tx, code_rx) = oneshot::channel::<Result<(String, String), String>>();
+    let shared_tx = Arc::new(Mutex::new(Some(code_tx)));
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+    let callback_router = Router::new().route(
+        "/callback",
+        get({
+            let shared_tx = shared_tx.clone();
+            move |Query(params): Query<HashMap<String, String>>| {
+                let shared_tx = shared_tx.clone();
+                async move {
+                    if let Some(tx) = shared_tx.lock().await.take() {
+                        if let Some(err) = params.get("error") {
+                            let _ = tx.send(Err(format!("SoundCloud authorization denied: {err}")));
+                        } else if let (Some(code), Some(state)) =
+                            (params.get("code"), params.get("state"))
+                        {
+                            let _ = tx.send(Ok((code.clone(), state.clone())));
+                        } else {
+                            let _ = tx.send(Err("Missing authorization code in callback".to_string()));
+                        }
+                    }
+
+                    Html(
+                        r#"<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Aether — SoundCloud Connected</title>
+<style>
+body { background:#0b0c12; color:#f4f4f8; font-family:system-ui,-apple-system,sans-serif; display:flex; align-items:center; justify-content:center; height:100vh; margin:0; }
+.card { background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.14); border-radius:20px; padding:32px 40px; text-align:center; backdrop-filter:blur(24px); box-shadow:0 24px 60px rgba(0,0,0,0.45); max-width:420px; }
+h1 { margin:0 0 8px; font-size:20px; font-weight:600; }
+p { margin:0; color:#a1a1b5; font-size:14px; line-height:1.5; }
+</style></head>
+<body><div class="card"><h1>You're all set!</h1><p>You can close this tab and return to Aether.</p></div></body>
+</html>"#,
+                    )
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:43823")
+        .await
+        .map_err(|e| {
+            format!("Could not bind SoundCloud OAuth callback port 43823 (is another login in progress?): {e}")
+        })?;
+
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, callback_router)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    let auth_url = format!(
+        "https://secure.soundcloud.com/authorize?client_id={}&redirect_uri={}&response_type=code&code_challenge={}&code_challenge_method=S256&state={}",
+        urlencoding::encode(&client_id),
+        urlencoding::encode(SC_OAUTH_REDIRECT_URI),
+        urlencoding::encode(&code_challenge),
+        urlencoding::encode(&expected_state),
+    );
+
+    tracing::info!("[SoundCloud] Opening default browser for SoundCloud OAuth PKCE (127.0.0.1:43823)");
+    app.opener()
+        .open_url(&auth_url, None::<&str>)
+        .map_err(|e| format!("Failed to open browser for SoundCloud sign-in: {e}"))?;
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let callback_result = tokio::time::timeout(Duration::from_secs(180), code_rx).await;
+        let _ = shutdown_tx.send(());
+        let _ = server_handle.await;
+
+        let (auth_code, returned_state) = match callback_result {
+            Ok(Ok(Ok(pair))) => pair,
+            Ok(Ok(Err(e))) => {
+                tracing::warn!("[SoundCloud] OAuth callback error: {e}");
+                return;
+            }
+            Ok(Err(_)) => {
+                tracing::warn!("[SoundCloud] OAuth callback channel closed");
+                return;
+            }
+            Err(_) => {
+                tracing::warn!("[SoundCloud] OAuth timed out after 3 minutes");
+                return;
+            }
+        };
+
+        if returned_state != expected_state {
+            tracing::warn!("[SoundCloud] OAuth state mismatch");
+            return;
+        }
+
+        let mut form_fields: Vec<(&str, String)> = vec![
+            ("grant_type", "authorization_code".to_string()),
+            ("client_id", client_id),
+            ("redirect_uri", SC_OAUTH_REDIRECT_URI.to_string()),
+            ("code_verifier", code_verifier),
+            ("code", auth_code),
+        ];
+        if let Some(secret) = client_secret {
+            form_fields.push(("client_secret", secret));
+        }
+        let form_refs: Vec<(&str, &str)> = form_fields
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+
+        let token_resp = match http
+            .post("https://secure.soundcloud.com/oauth/token")
+            .header("Accept", "application/json; charset=utf-8")
+            .form(&form_refs)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("[SoundCloud] Token exchange request failed: {e}");
+                return;
+            }
+        };
+
+        if !token_resp.status().is_success() {
+            let body = token_resp.text().await.unwrap_or_default();
+            tracing::warn!("[SoundCloud] Token exchange failed: {body}");
+            return;
+        }
+
+        let token_json: Value = match token_resp.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("[SoundCloud] Failed to parse token JSON: {e}");
+                return;
+            }
+        };
+
+        let Some(access_token) = token_json
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            tracing::warn!("[SoundCloud] Token response missing access_token");
+            return;
+        };
+
+        if let Some(rt) = token_json
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            let _ = db.set_setting(KEY_SC_REFRESH_TOKEN, rt);
+        }
+
+        match soundcloud_connect(&db, &http, access_token).await {
+            Ok(status) => {
+                tracing::info!(
+                    "[SoundCloud] OAuth PKCE connected as '{}'",
+                    status.username.as_deref().unwrap_or("SoundCloud User")
+                );
+            }
+            Err(e) => {
+                tracing::warn!("[SoundCloud] /me lookup after OAuth failed ({e}); persisting access token");
+                let _ = db.set_setting(KEY_SC_TOKEN, access_token);
+            }
+        }
+
+        let _ = app_handle.emit(
+            "aether://auth-updated",
+            json!({ "provider": "soundcloud", "connected": true }),
+        );
+    });
+
+    Ok("oauth".to_string())
+}
+
+#[cfg(target_os = "android")]
+pub fn soundcloud_login_window(
+    _app: &AppHandle,
+    _db: Arc<Database>,
+    _http: Client,
+) -> Result<(), String> {
+    Err("Not supported on Android".to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn soundcloud_login_window(
+    app: &AppHandle,
+    db: Arc<Database>,
+    http: Client,
+) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("auth-soundcloud") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let login_url: Url = "https://soundcloud.com/signin"
+        .parse()
+        .map_err(|e| format!("Invalid SoundCloud login URL: {e}"))?;
+
+    WebviewWindowBuilder::new(app, "auth-soundcloud", WebviewUrl::External(login_url))
+        .title("Sign in to SoundCloud")
+        .user_agent(SC_UA)
+        .inner_size(920.0, 720.0)
+        .min_inner_size(720.0, 600.0)
+        .resizable(true)
+        .center()
+        .decorations(true)
+        .build()
+        .map_err(|e| format!("Failed to open SoundCloud sign-in window: {e}"))?;
+
+    tracing::info!("[SoundCloud] Opened native SoundCloud sign-in window");
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let sc_url: Url = "https://soundcloud.com"
+            .parse()
+            .expect("valid soundcloud url");
+
+        for _ in 0..300 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+
+            let Some(win) = app_handle.get_webview_window("auth-soundcloud") else {
+                tracing::info!("[SoundCloud] Sign-in window closed by user");
+                break;
+            };
+
+            let cookies = match win.cookies_for_url(sc_url.clone()) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!("[SoundCloud] Failed to read WebView2 cookies: {e}");
+                    continue;
+                }
+            };
+
+            let Some(token) = cookies
+                .iter()
+                .find(|c| c.name() == "oauth_token")
+                .map(|c| c.value().trim().to_string())
+                .filter(|v| !v.is_empty())
+            else {
+                continue;
+            };
+
+            match soundcloud_connect(&db, &http, &token).await {
+                Ok(status) => {
+                    let _ = app_handle.emit(
+                        "aether://auth-updated",
+                        json!({ "provider": "soundcloud", "connected": true }),
+                    );
+                    let _ = win.close();
+                    tracing::info!(
+                        "[SoundCloud] Native login connected as '{}'",
+                        status.username.as_deref().unwrap_or("SoundCloud User")
+                    );
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!("[SoundCloud] Native login cookie verification retry: {e}");
+                }
+            }
+        }
+    });
+
+    Ok(())
+}
+
 async fn ensure_user_id(db: &Database, http: &Client, token: &str) -> Result<String, String> {
-    if let Some(uid) = db.get_setting(KEY_SC_USER_ID)?.filter(|s| !s.trim().is_empty()) {
+    let existing_uid = db.get_setting(KEY_SC_USER_ID)?.filter(|s| !s.trim().is_empty());
+    let has_product = db
+        .get_setting(KEY_SC_PRODUCT)
+        .ok()
+        .flatten()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if let Some(uid) = existing_uid {
+        if has_product {
+            return Ok(uid);
+        }
+        if let Ok(Ok(me)) = tokio::time::timeout(
+            Duration::from_secs(5),
+            sc_get_json(http, "/me", Some(token)),
+        )
+        .await
+        {
+            let product = extract_sc_product(&me).unwrap_or_else(|| "Free".to_string());
+            let _ = db.set_setting(KEY_SC_PRODUCT, &product);
+            tracing::info!("[SoundCloud] Backfilled subscription product='{}' during sync", product);
+        }
         return Ok(uid);
     }
     let me = sc_get_json(http, "/me", Some(token)).await?;
@@ -529,6 +1042,8 @@ async fn ensure_user_id(db: &Database, http: &Client, token: &str) -> Result<Str
         .ok_or_else(|| "SoundCloud /me missing user id".to_string())?
         .to_string();
     let _ = db.set_setting(KEY_SC_USER_ID, &uid);
+    let product = extract_sc_product(&me).unwrap_or_else(|| "Free".to_string());
+    let _ = db.set_setting(KEY_SC_PRODUCT, &product);
     Ok(uid)
 }
 
@@ -859,24 +1374,34 @@ pub async fn soundcloud_search_all(
     let playlists_path = format!("/search/playlists?q={encoded}&limit=20&offset=0");
     let users_path = format!("/search/users?q={encoded}&limit=20&offset=0");
 
+    let timeout_dur = Duration::from_secs(7);
     let (tracks_res, playlists_res, users_res) = tokio::join!(
         async {
             if want_tracks {
-                sc_get_json(http, &tracks_path, None).await.ok()
+                tokio::time::timeout(timeout_dur, sc_get_json(http, &tracks_path, None))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
             } else {
                 None
             }
         },
         async {
             if want_playlists {
-                sc_get_json(http, &playlists_path, None).await.ok()
+                tokio::time::timeout(timeout_dur, sc_get_json(http, &playlists_path, None))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
             } else {
                 None
             }
         },
         async {
             if want_artists {
-                sc_get_json(http, &users_path, None).await.ok()
+                tokio::time::timeout(timeout_dur, sc_get_json(http, &users_path, None))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
             } else {
                 None
             }

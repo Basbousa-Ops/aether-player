@@ -1,34 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowLeftRight,
   Calendar,
-  ChevronDown,
-  ChevronRight,
   Clapperboard,
-  Copy,
   Disc3,
   Heart,
   ListMusic,
-  ListPlus,
   Loader2,
   Mic2,
   MoreHorizontal,
   Music,
-  Palette,
   Pause,
-  PictureInPicture2,
   Play,
-  Plus,
   Repeat,
   Repeat1,
-  Share2,
   Shuffle,
   SkipBack,
   SkipForward,
-  Sliders,
   Sparkles,
-  User,
   Volume1,
   Volume2,
   VolumeX,
@@ -40,19 +29,166 @@ import {
   hexToRgb,
   isRtlText,
 } from '../lib/format';
+import { useT } from '../lib/i18n';
 import { findActiveLineIndex, isRealSyncedLyrics } from '../lib/lyricsHelper';
-import { api, isTauriEnv } from '../lib/tauri';
+import { api, isTauriEnv, type TrackBeatMap } from '../lib/tauri';
+import { powerManager } from '../lib/powerManager';
+import { getBeatPulseIntensityFactor } from '../lib/themes';
 import { usePlayerStore } from '../store/playerStore';
 import { LoopySeekbar } from './LoopySeekbar';
+import { PlayerMoreMenu } from './PlayerMoreMenu';
 import { FluidSlider } from './ui/FluidSlider';
-import { FluidPopover } from './ui/FluidPopover';
+
+interface BeatSyncState {
+  activityFactor: number;
+  beatPulse: number;
+  smoothBass: number;
+  prevBass: number;
+  avgBass: number;
+  peakBass: number;
+}
+
+function createBeatSyncState(): BeatSyncState {
+  return {
+    activityFactor: 0,
+    beatPulse: 0,
+    smoothBass: 0,
+    prevBass: 0,
+    avgBass: 0.15,
+    peakBass: 0.22,
+  };
+}
+
+function stepBeatSync(
+  state: BeatSyncState,
+  dt: number,
+  playing: boolean,
+  bm: TrackBeatMap | null,
+  trackId: string | null,
+  rawSpec: number[] | null
+): void {
+  if (playing) {
+    state.activityFactor += (1 - state.activityFactor) * (1 - Math.exp(-dt * 4.5));
+  } else {
+    state.activityFactor += (0 - state.activityFactor) * (1 - Math.exp(-dt * 3.0));
+  }
+
+  if (playing) {
+    const useBeatMap = Boolean(bm && bm.track_id === trackId && bm.envelope.length > 0);
+
+    if (useBeatMap && bm) {
+      const timeMs = audioEngine.getSyncedPlaybackTimeMs();
+      const rate = Math.max(0.25, audioEngine.getPlaybackRate());
+      const step = Math.max(1, bm.step_ms || 20);
+      const fIdx = timeMs / step;
+      const i0 = Math.max(0, Math.min(bm.envelope.length - 1, Math.floor(fIdx)));
+      const i1 = Math.min(bm.envelope.length - 1, i0 + 1);
+      const frac = Math.max(0, Math.min(1, fIdx - i0));
+      const envVal =
+        ((bm.envelope[i0] ?? 0) * (1 - frac) + (bm.envelope[i1] ?? 0) * frac) / 255;
+      state.smoothBass += (envVal - state.smoothBass) * (1 - Math.exp(-dt * 28));
+
+      const beats = bm.beats_ms;
+      let lo = 0;
+      let hi = beats.length - 1;
+      let idx = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        if (beats[mid] <= timeMs) {
+          idx = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      if (idx >= 0) {
+        const realAgeMs = (timeMs - beats[idx]) / rate;
+        if (realAgeMs >= 0 && realAgeMs <= 140) {
+          const strength = (bm.beat_strengths[idx] ?? 220) / 255;
+          const pulse = Math.exp(-realAgeMs / 55) * strength;
+          state.beatPulse = Math.max(pulse, envVal * 0.45);
+        } else {
+          state.beatPulse += (envVal * 0.35 - state.beatPulse) * (1 - Math.exp(-dt * 18));
+        }
+      } else {
+        state.beatPulse += (envVal * 0.35 - state.beatPulse) * (1 - Math.exp(-dt * 18));
+      }
+      state.prevBass = envVal;
+    } else {
+      const bass = audioEngine.getBassEnergy();
+      const spec = rawSpec ?? audioEngine.getSpectrum(24);
+      const lowBinsAvg =
+        ((spec[0] ?? 0) + (spec[1] ?? 0) + (spec[2] ?? 0) + (spec[3] ?? 0)) * 0.25;
+      const rawBass = bass * 0.65 + lowBinsAvg * 0.55;
+
+      if (rawBass > state.peakBass) {
+        state.peakBass += (rawBass - state.peakBass) * (1 - Math.exp(-dt * 18));
+      } else {
+        state.peakBass = Math.max(0.08, state.peakBass * Math.exp(-dt * 1.1));
+      }
+      if (rawBass < state.avgBass) {
+        state.avgBass += (rawBass - state.avgBass) * (1 - Math.exp(-dt * 6.0));
+      } else {
+        state.avgBass += (rawBass - state.avgBass) * (1 - Math.exp(-dt * 0.45));
+      }
+      const dynRange = Math.max(0.06, state.peakBass - state.avgBass * 0.85);
+      const targetBass = Math.min(1, Math.max(0, (rawBass - state.avgBass * 0.72) / dynRange));
+
+      const kickDelta = Math.max(0, targetBass - state.prevBass);
+      const kickTarget = Math.min(1, Math.pow(targetBass, 0.75) * 0.95 + kickDelta * 5.5);
+      const pulseAlpha =
+        kickTarget > state.beatPulse ? 1 - Math.exp(-dt * 65) : 1 - Math.exp(-dt * 18);
+      state.beatPulse += (kickTarget - state.beatPulse) * pulseAlpha;
+      state.smoothBass += (targetBass - state.smoothBass) * (1 - Math.exp(-dt * 28));
+      state.prevBass = targetBass;
+    }
+  } else {
+    state.beatPulse += (0 - state.beatPulse) * (1 - Math.exp(-dt * 8));
+    state.smoothBass += (0 - state.smoothBass) * (1 - Math.exp(-dt * 6));
+    state.prevBass = 0;
+  }
+}
 
 const WaveRibbonCanvas: React.FC<{
   accent: string;
   secondary: string;
+  playing: boolean;
   active: boolean;
-}> = ({ accent, secondary, active }) => {
+  reduceMotion: boolean;
+  pulseIntensity: number;
+  trackBeatMap: TrackBeatMap | null;
+  trackId: string | null;
+}> = ({ accent, secondary, playing, active, reduceMotion, pulseIntensity, trackBeatMap, trackId }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const pulseIntensityRef = useRef(pulseIntensity);
+  pulseIntensityRef.current = pulseIntensity;
+  const trackBeatMapRef = useRef(trackBeatMap);
+  trackBeatMapRef.current = trackBeatMap;
+  const trackIdRef = useRef(trackId);
+  trackIdRef.current = trackId;
+  const accentRef = useRef(accent);
+  const secondaryRef = useRef(secondary);
+  const accentRgbRef = useRef<[number, number, number]>(hexToRgb(accent));
+  const secondaryRgbRef = useRef<[number, number, number]>(hexToRgb(secondary));
+  const beatStateRef = useRef<BeatSyncState>(createBeatSyncState());
+  const smoothedBinsRef = useRef(new Float32Array(40));
+  const phaseRef = useRef(0);
+  const wakeRef = useRef<(() => void) | null>(null);
+  const drawStaticRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    accentRef.current = accent;
+    secondaryRef.current = secondary;
+    accentRgbRef.current = hexToRgb(accent);
+    secondaryRgbRef.current = hexToRgb(secondary);
+    if ((!playingRef.current || reduceMotion) && !powerManager.isSleeping() && activeRef.current) {
+      drawStaticRef.current?.();
+    }
+  }, [accent, secondary, reduceMotion, pulseIntensity]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -60,41 +196,49 @@ const WaveRibbonCanvas: React.FC<{
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const state = beatStateRef.current;
+    const smoothedBins = smoothedBinsRef.current;
     let rafId: number | null = null;
-    let phase = 0;
-    let smoothBass = 0;
-    const smoothedBins = new Float32Array(40);
-    const [ar, ag, ab] = hexToRgb(accent);
-    const [sr, sg, sb] = hexToRgb(secondary);
+    let wakeMeasureRaf: number | null = null;
+    let lastTime = performance.now();
+
+    const resetRestingBins = () => {
+      for (let i = 0; i < 40; i++) {
+        smoothedBins[i] = 0.08 + Math.sin(i * 0.35) * 0.04;
+      }
+    };
 
     const resize = () => {
+      if (powerManager.isSleeping()) return;
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
       canvas.width = Math.max(320, Math.floor(rect.width * dpr));
       canvas.height = Math.max(180, Math.floor(rect.height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    resize();
-    window.addEventListener('resize', resize);
+
+    if (!powerManager.isSleeping()) {
+      resize();
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
 
     const drawFrame = () => {
       const w = canvas.clientWidth || 900;
       const h = canvas.clientHeight || 480;
       ctx.clearRect(0, 0, w, h);
 
-      const bass = active ? audioEngine.getBassEnergy() : 0;
-      smoothBass += (bass - smoothBass) * 0.18;
-      const spec = active ? audioEngine.getSpectrum(40) : new Array<number>(40).fill(0.08);
-      for (let i = 0; i < 40; i++) {
-        const target = spec[i] ?? 0.08;
-        smoothedBins[i] = active
-          ? smoothedBins[i] + (target - smoothedBins[i]) * 0.22
-          : 0.08 + Math.sin(i * 0.35) * 0.04;
-      }
-
-      if (active) {
-        phase += 0.025 + smoothBass * 0.04;
-      }
+      const [ar, ag, ab] = accentRgbRef.current;
+      const [sr, sg, sb] = secondaryRgbRef.current;
+      const curAccent = accentRef.current;
+      const curSecondary = secondaryRef.current;
+      const act = state.activityFactor;
+      const smoothBass = state.smoothBass;
+      const beatPulse = state.beatPulse;
+      const pInt = pulseIntensityRef.current;
+      const phase = phaseRef.current;
 
       const midY = h * 0.56;
       const step = Math.max(8, Math.floor(w / 72));
@@ -103,7 +247,7 @@ const WaveRibbonCanvas: React.FC<{
       for (let layer = 0; layer < 3; layer++) {
         ctx.save();
         ctx.beginPath();
-        const ampScale = (1 - layer * 0.22) * (28 + smoothBass * 68);
+        const ampScale = (1 - layer * 0.22) * (24 + (smoothBass * 52 + beatPulse * 48) * pInt * act);
         const freq = 0.0048 + layer * 0.0014;
         const offset = layer * 1.35;
 
@@ -112,7 +256,7 @@ const WaveRibbonCanvas: React.FC<{
           const frac = Math.max(0, Math.min(1, x / Math.max(1, w)));
           const binIdx = Math.min(39, Math.floor(frac * 39));
           const env = Math.sin(frac * Math.PI);
-          const specBoost = smoothedBins[binIdx] * (46 + smoothBass * 42);
+          const specBoost = smoothedBins[binIdx] * (38 + (smoothBass * 34 + beatPulse * 28) * pInt * act);
           const y =
             midY +
             Math.sin(x * freq + phase + offset) * ampScale * env +
@@ -124,10 +268,16 @@ const WaveRibbonCanvas: React.FC<{
 
         const fillGrad = ctx.createLinearGradient(0, midY - 120, 0, h);
         if (layer % 2 === 0) {
-          fillGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, ${0.18 - layer * 0.04})`);
+          fillGrad.addColorStop(
+            0,
+            `rgba(${ar}, ${ag}, ${ab}, ${(0.18 + beatPulse * 0.08 * pInt * act - layer * 0.04).toFixed(3)})`
+          );
           fillGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         } else {
-          fillGrad.addColorStop(0, `rgba(${sr}, ${sg}, ${sb}, ${0.15 - layer * 0.03})`);
+          fillGrad.addColorStop(
+            0,
+            `rgba(${sr}, ${sg}, ${sb}, ${(0.15 + beatPulse * 0.07 * pInt * act - layer * 0.03).toFixed(3)})`
+          );
           fillGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         }
         ctx.fillStyle = fillGrad;
@@ -139,7 +289,7 @@ const WaveRibbonCanvas: React.FC<{
           const frac = Math.max(0, Math.min(1, x / Math.max(1, w)));
           const binIdx = Math.min(39, Math.floor(frac * 39));
           const env = Math.sin(frac * Math.PI);
-          const specBoost = smoothedBins[binIdx] * (46 + smoothBass * 42);
+          const specBoost = smoothedBins[binIdx] * (38 + (smoothBass * 34 + beatPulse * 28) * pInt * act);
           const y =
             midY +
             Math.sin(x * freq + phase + offset) * ampScale * env +
@@ -147,50 +297,163 @@ const WaveRibbonCanvas: React.FC<{
           if (x === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
+        const strokeAlpha = (0.55 + beatPulse * 0.25 * pInt * act - layer * 0.14).toFixed(3);
         const strokeGrad = ctx.createLinearGradient(0, 0, w, 0);
         strokeGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-        strokeGrad.addColorStop(0.25, `rgba(${ar}, ${ag}, ${ab}, ${0.55 - layer * 0.14})`);
-        strokeGrad.addColorStop(0.75, `rgba(${sr}, ${sg}, ${sb}, ${0.55 - layer * 0.14})`);
+        strokeGrad.addColorStop(0.25, `rgba(${ar}, ${ag}, ${ab}, ${strokeAlpha})`);
+        strokeGrad.addColorStop(0.75, `rgba(${sr}, ${sg}, ${sb}, ${strokeAlpha})`);
         strokeGrad.addColorStop(1, `rgba(${sr}, ${sg}, ${sb}, 0)`);
         ctx.strokeStyle = strokeGrad;
         ctx.lineWidth = layer === 0 ? 2.6 : 1.6;
-        ctx.shadowColor = layer % 2 === 0 ? accent : secondary;
-        ctx.shadowBlur = layer === 0 ? 18 : 10;
+        ctx.shadowColor = layer % 2 === 0 ? curAccent : curSecondary;
+        ctx.shadowBlur = (layer === 0 ? 18 : 10) + beatPulse * 18 * pInt * act;
         ctx.stroke();
         ctx.restore();
       }
     };
 
-    const tick = () => {
-      rafId = null;
-      if (!active || document.hidden) return;
-      drawFrame();
-      rafId = window.requestAnimationFrame(tick);
-    };
+    drawStaticRef.current = drawFrame;
 
-    drawFrame();
-    if (active && !document.hidden) {
-      rafId = window.requestAnimationFrame(tick);
+    if (reduceMotion) {
+      wakeRef.current = null;
+      state.activityFactor = 0;
+      state.beatPulse = 0;
+      state.smoothBass = 0;
+      state.prevBass = 0;
+      resetRestingBins();
+      drawFrame();
+      const onResizeStatic = () => {
+        resize();
+        drawFrame();
+      };
+      window.addEventListener('resize', onResizeStatic);
+      return () => {
+        drawStaticRef.current = null;
+        window.removeEventListener('resize', onResizeStatic);
+      };
     }
 
-    const onVisibility = () => {
-      if (document.hidden) {
+    const render = (now: number) => {
+      if (powerManager.isSleeping() || !activeRef.current) {
+        rafId = null;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const isPlay = playingRef.current;
+      const spec = isPlay ? audioEngine.getSpectrum(40) : null;
+      stepBeatSync(
+        state,
+        dt,
+        isPlay,
+        trackBeatMapRef.current,
+        trackIdRef.current,
+        spec
+      );
+
+      const act = state.activityFactor;
+      if (!isPlay && act < 0.005) {
+        state.activityFactor = 0;
+        state.beatPulse = 0;
+        state.smoothBass = 0;
+        state.prevBass = 0;
+        resetRestingBins();
+        drawFrame();
+        rafId = null;
+        return;
+      }
+
+      const binLerp = 1 - Math.exp(-dt * (isPlay ? 14 : 6));
+      for (let i = 0; i < 40; i++) {
+        const resting = 0.08 + Math.sin(i * 0.35) * 0.04;
+        const target = isPlay && spec ? (spec[i] ?? 0.08) : resting;
+        smoothedBins[i] += (target - smoothedBins[i]) * binLerp;
+      }
+
+      const pInt = pulseIntensityRef.current;
+      phaseRef.current +=
+        dt *
+        (1.2 + state.smoothBass * 1.9 * pInt + state.beatPulse * 1.7 * pInt) *
+        Math.max(0.05, act);
+      drawFrame();
+
+      if (!powerManager.isSleeping() && activeRef.current) {
+        rafId = window.requestAnimationFrame(render);
+      } else {
+        rafId = null;
+      }
+    };
+
+    const startLoop = () => {
+      if (rafId !== null || powerManager.isSleeping() || !activeRef.current) return;
+      if (canvas.width === 0 || canvas.height === 0) resize();
+      lastTime = performance.now();
+      rafId = window.requestAnimationFrame(render);
+    };
+
+    wakeRef.current = startLoop;
+
+    if (!powerManager.isSleeping() && activeRef.current) {
+      if (playingRef.current || state.activityFactor >= 0.005) {
+        startLoop();
+      } else {
+        resetRestingBins();
+        drawFrame();
+      }
+    }
+
+    const onResize = () => {
+      if (powerManager.isSleeping()) return;
+      resize();
+      if (rafId === null && activeRef.current) drawFrame();
+    };
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
-      } else if (active && rafId === null) {
-        rafId = window.requestAnimationFrame(tick);
+        if (wakeMeasureRaf !== null) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = null;
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      } else {
+        if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = null;
+          if (powerManager.isSleeping()) return;
+          resize();
+          if (activeRef.current) {
+            if (playingRef.current || state.activityFactor >= 0.005) {
+              startLoop();
+            } else {
+              resetRestingBins();
+              drawFrame();
+            }
+          }
+        });
       }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
+    });
+    window.addEventListener('resize', onResize);
 
     return () => {
+      wakeRef.current = null;
+      drawStaticRef.current = null;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', resize);
-      document.removeEventListener('visibilitychange', onVisibility);
+      if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+      window.removeEventListener('resize', onResize);
+      unsubPower();
     };
-  }, [accent, secondary, active]);
+  }, [reduceMotion]);
+
+  useEffect(() => {
+    if (active && playing && !reduceMotion && !powerManager.isSleeping()) {
+      wakeRef.current?.();
+    }
+  }, [active, playing, reduceMotion]);
 
   return (
     <canvas
@@ -202,7 +465,10 @@ const WaveRibbonCanvas: React.FC<{
 };
 
 export const ExpandedPlayer: React.FC = () => {
+  const { t, rtl } = useT();
+
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const trackBeatMap = usePlayerStore((s) => s.trackBeatMap);
   const playingContextLabel = usePlayerStore((s) => s.playingContextLabel);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const isLoadingStream = usePlayerStore((s) => s.isLoadingStream);
@@ -211,7 +477,6 @@ export const ExpandedPlayer: React.FC = () => {
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
   const favorites = usePlayerStore((s) => s.favorites);
-  const playlists = usePlayerStore((s) => s.playlists);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const rightOpen = usePlayerStore((s) => s.rightOpen);
   const rightTab = usePlayerStore((s) => s.rightTab);
@@ -219,14 +484,18 @@ export const ExpandedPlayer: React.FC = () => {
   const secondaryColor = usePlayerStore((s) => s.secondaryColor);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
   const artworkQuality = usePlayerStore((s) => s.appearanceSettings.artworkQuality);
-  const reduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
+  const glassPrefs = usePlayerStore((s) => s.glassPrefs);
+  const reduceMotion = glassPrefs.reduceMotion;
+  const pulseIntensity = getBeatPulseIntensityFactor(glassPrefs);
   const cinemaConfig = usePlayerStore((s) => s.cinemaConfig);
   const canGoBack = usePlayerStore((s) => s.canGoBack);
+  const activeView = usePlayerStore((s) => s.activeView);
+  const cinemaOpen = usePlayerStore((s) => s.cinemaOpen);
+  const isExpandedVisible = activeView === 'expanded' && !cinemaOpen;
 
   const setActiveView = usePlayerStore((s) => s.setActiveView);
   const goBack = usePlayerStore((s) => s.goBack);
   const setCinemaOpen = usePlayerStore((s) => s.setCinemaOpen);
-  const openCinemaStudio = usePlayerStore((s) => s.openCinemaStudio);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const nextTrack = usePlayerStore((s) => s.nextTrack);
   const prevTrack = usePlayerStore((s) => s.prevTrack);
@@ -236,26 +505,155 @@ export const ExpandedPlayer: React.FC = () => {
   const toggleMute = usePlayerStore((s) => s.toggleMute);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const toggleRightPanelTab = usePlayerStore((s) => s.toggleRightPanelTab);
-  const playNext = usePlayerStore((s) => s.playNext);
-  const addToQueue = usePlayerStore((s) => s.addToQueue);
-  const addTrackToPlaylist = usePlayerStore((s) => s.addTrackToPlaylist);
-  const setSwapSourceTrack = usePlayerStore((s) => s.setSwapSourceTrack);
   const openSpotifyArtist = usePlayerStore((s) => s.openSpotifyArtist);
   const navigateToSearch = usePlayerStore((s) => s.navigateToSearch);
-  const setSettingsTab = usePlayerStore((s) => s.setSettingsTab);
-  const toggleMiniplayer = usePlayerStore((s) => s.toggleMiniplayer);
-  const showToast = usePlayerStore((s) => s.showToast);
 
   const [moreOpen, setMoreOpen] = useState(false);
-  const [playlistSubOpen, setPlaylistSubOpen] = useState(false);
   const [inlineLyricsOpen, setInlineLyricsOpen] = useState(true);
   const [livePosMs, setLivePosMs] = useState(() => audioEngine.getCurrentTimeMs());
   const [loopyExpanded, setLoopyExpanded] = useState(false);
 
-  const moreRef = useRef<HTMLDivElement | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const coverPulseRef = useRef<HTMLDivElement | null>(null);
+  const auraGlowRef = useRef<HTMLDivElement | null>(null);
+  const hasTrack = Boolean(currentTrack);
+  const playingNow = isPlaying && hasTrack;
+  const playingRef = useRef(playingNow);
+  playingRef.current = playingNow;
+  const pulseIntensityRef = useRef(pulseIntensity);
+  pulseIntensityRef.current = pulseIntensity;
+  const trackBeatMapRef = useRef(trackBeatMap);
+  trackBeatMapRef.current = trackBeatMap;
+  const trackIdRef = useRef(currentTrack?.id ?? null);
+  trackIdRef.current = currentTrack?.id ?? null;
+  const accentRgbRef = useRef<[number, number, number]>(hexToRgb(accentColor));
+  accentRgbRef.current = hexToRgb(accentColor);
+  const coverBeatStateRef = useRef<BeatSyncState>(createBeatSyncState());
 
   useEffect(() => {
-    if (!inlineLyricsOpen) return;
+    const beatState = coverBeatStateRef.current;
+
+    const resetCoverPulse = () => {
+      if (coverPulseRef.current) {
+        coverPulseRef.current.style.transform = 'scale(1)';
+        coverPulseRef.current.style.filter = 'none';
+        coverPulseRef.current.style.willChange = 'auto';
+      }
+      if (auraGlowRef.current) {
+        auraGlowRef.current.style.transform = 'scale(1)';
+        auraGlowRef.current.style.opacity = '0.55';
+        auraGlowRef.current.style.willChange = 'auto';
+      }
+    };
+
+    if (!isExpandedVisible || !hasTrack || pulseIntensity <= 0) {
+      beatState.activityFactor = 0;
+      beatState.beatPulse = 0;
+      beatState.smoothBass = 0;
+      beatState.prevBass = 0;
+      resetCoverPulse();
+      return;
+    }
+
+    let rafId: number | null = null;
+    let lastTime = performance.now();
+
+    const render = (now: number) => {
+      if (powerManager.isSleeping()) {
+        rafId = null;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const intensity = pulseIntensityRef.current;
+      if (intensity <= 0) {
+        beatState.activityFactor = 0;
+        beatState.beatPulse = 0;
+        beatState.smoothBass = 0;
+        beatState.prevBass = 0;
+        resetCoverPulse();
+        rafId = null;
+        return;
+      }
+
+      const playing = playingRef.current;
+      stepBeatSync(beatState, dt, playing, trackBeatMapRef.current, trackIdRef.current, null);
+
+      const act = beatState.activityFactor;
+      if (!playing && act < 0.005) {
+        beatState.activityFactor = 0;
+        beatState.beatPulse = 0;
+        beatState.smoothBass = 0;
+        beatState.prevBass = 0;
+        resetCoverPulse();
+        rafId = null;
+        return;
+      }
+
+      const beatPulse = beatState.beatPulse;
+      const [ar, ag, ab] = accentRgbRef.current;
+
+      if (coverPulseRef.current) {
+        const scale = 1 + beatPulse * (0.064 * intensity) * act;
+        const glowPx = Math.round((8 + beatPulse * 26 * act) * intensity);
+        const glowAlpha = ((0.16 + beatPulse * 0.44 * act) * intensity).toFixed(3);
+        coverPulseRef.current.style.willChange = 'transform';
+        coverPulseRef.current.style.transform = `scale(${scale.toFixed(4)})`;
+        coverPulseRef.current.style.filter = `drop-shadow(0 0 ${glowPx}px rgba(${ar}, ${ag}, ${ab}, ${glowAlpha}))`;
+      }
+
+      if (auraGlowRef.current) {
+        const auraScale = 1 + beatPulse * (0.22 * intensity) * act;
+        const auraOpacity = 0.45 + beatPulse * (0.45 * intensity) * act;
+        auraGlowRef.current.style.willChange = 'transform';
+        auraGlowRef.current.style.transform = `scale(${auraScale.toFixed(4)})`;
+        auraGlowRef.current.style.opacity = auraOpacity.toFixed(3);
+      }
+
+      if (!powerManager.isSleeping()) {
+        rafId = window.requestAnimationFrame(render);
+      } else {
+        rafId = null;
+      }
+    };
+
+    const startLoop = () => {
+      if (rafId !== null || powerManager.isSleeping()) return;
+      lastTime = performance.now();
+      rafId = window.requestAnimationFrame(render);
+    };
+
+    if (!powerManager.isSleeping() && (playingRef.current || beatState.activityFactor >= 0.005)) {
+      startLoop();
+    } else {
+      resetCoverPulse();
+    }
+
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        resetCoverPulse();
+      } else if (
+        rafId === null &&
+        pulseIntensityRef.current > 0 &&
+        (playingRef.current || beatState.activityFactor >= 0.005)
+      ) {
+        startLoop();
+      }
+    });
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      unsubPower();
+    };
+  }, [isExpandedVisible, isPlaying, hasTrack, pulseIntensity, accentColor, cinemaConfig.adjust.coverGlows]);
+
+  useEffect(() => {
+    if (!inlineLyricsOpen || !isExpandedVisible) return;
     const initialMs = audioEngine.getCurrentTimeMs();
     setLivePosMs(initialMs);
     const synced = isRealSyncedLyrics(lyrics);
@@ -263,28 +661,26 @@ export const ExpandedPlayer: React.FC = () => {
     const offset = lyrics?.offset_ms ?? 0;
     let lastIdx = synced ? findActiveLineIndex(lines, initialMs + offset) : -1;
 
-    return audioEngine.subscribeTime((ms) => {
-      if (document.hidden || !synced) return;
+    const unsubTime = audioEngine.subscribeTime((ms) => {
+      if (powerManager.isSleeping() || !synced) return;
       const nextIdx = findActiveLineIndex(lines, ms + offset);
       if (nextIdx !== lastIdx) {
         lastIdx = nextIdx;
         setLivePosMs(ms);
       }
     });
-  }, [inlineLyricsOpen, lyrics]);
-
-  useEffect(() => {
-    if (!moreOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (moreRef.current && target && !moreRef.current.contains(target)) {
-        setMoreOpen(false);
-        setPlaylistSubOpen(false);
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (!ps.sleeping) {
+        const curMs = audioEngine.getCurrentTimeMs();
+        lastIdx = synced ? findActiveLineIndex(lines, curMs + offset) : -1;
+        setLivePosMs(curMs);
       }
+    });
+    return () => {
+      unsubTime();
+      unsubPower();
     };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [moreOpen]);
+  }, [inlineLyricsOpen, isExpandedVisible, lyrics]);
 
   const handleOpenArtist = async (artistName: string) => {
     const clean = artistName.trim();
@@ -306,37 +702,9 @@ export const ExpandedPlayer: React.FC = () => {
     navigateToSearch(clean);
   };
 
-  const handleCopyTrackInfo = async () => {
-    if (!currentTrack) return;
-    const text = `${currentTrack.title} — ${currentTrack.artist}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast('Copied title & artist to clipboard', 'success');
-    } catch {
-      showToast('Could not copy to clipboard', 'error');
-    }
-  };
-
-  const handleCopyShareLink = async () => {
-    if (!currentTrack) return;
-    let text = `${currentTrack.artist} - ${currentTrack.title}`;
-    if (currentTrack.spotify_id) {
-      text = `https://open.spotify.com/track/${currentTrack.spotify_id}`;
-    } else if (currentTrack.ytm_video_id) {
-      text = `https://music.youtube.com/watch?v=${currentTrack.ytm_video_id}`;
-    }
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast('Copied track link to clipboard', 'success');
-    } catch {
-      showToast('Could not copy link', 'error');
-    }
-  };
-
   const artUrl = getThumbnailUrl(currentTrack?.artwork_url, proxyPort, 'hero', artworkQuality);
   const isFav = currentTrack ? favorites.some((f) => f.id === currentTrack.id) : false;
   const releaseLabel = formatReleaseDate(currentTrack?.release_date);
-  const userPlaylists = playlists.filter((p) => p.source === 'local' || p.source === 'spotify');
   const artistsList = currentTrack?.artist
     ? currentTrack.artist
         .split(',')
@@ -381,7 +749,12 @@ export const ExpandedPlayer: React.FC = () => {
       <WaveRibbonCanvas
         accent={accentColor}
         secondary={secondaryColor}
-        active={isPlaying && Boolean(currentTrack) && !reduceMotion}
+        playing={isPlaying && Boolean(currentTrack)}
+        active={isExpandedVisible}
+        reduceMotion={reduceMotion}
+        pulseIntensity={pulseIntensity}
+        trackBeatMap={trackBeatMap}
+        trackId={currentTrack?.id ?? null}
       />
 
       {/* Top Header */}
@@ -390,14 +763,16 @@ export const ExpandedPlayer: React.FC = () => {
           <button
             type="button"
             onClick={() => (canGoBack ? goBack() : setActiveView('home'))}
-            title="Back"
+            title={t('titlebar.back')}
             className="glass-pill flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white/75 hover:text-white"
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className={`h-4 w-4 ${rtl ? 'rotate-180' : ''}`} />
           </button>
           <div className="glass-pill flex items-center gap-2 truncate rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/85">
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--aether-accent)]" />
-            <span className="truncate">{playingContextLabel || 'Now Playing'}</span>
+            <span className="truncate">
+              {!playingContextLabel || playingContextLabel === 'From Home' ? t('player.nowPlaying') : playingContextLabel}
+            </span>
           </div>
         </div>
 
@@ -406,21 +781,11 @@ export const ExpandedPlayer: React.FC = () => {
             type="button"
             disabled={!currentTrack}
             onClick={() => setCinemaOpen(true)}
-            title="Open Full-Screen Cinema Mode (C)"
+            title={t('player.openCinemaTooltip')}
             className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/85 hover:text-white disabled:opacity-40"
           >
             <Clapperboard className="h-3.5 w-3.5 text-[var(--aether-secondary)]" />
-            <span>Cinema</span>
-          </button>
-          <button
-            type="button"
-            disabled={!currentTrack}
-            onClick={() => openCinemaStudio('looks')}
-            title="Customize Player Look in Cinema Studio"
-            className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/85 hover:text-white disabled:opacity-40"
-          >
-            <Palette className="h-3.5 w-3.5 text-[var(--aether-accent)]" />
-            <span>Player look</span>
+            <span>{t('player.cinema')}</span>
           </button>
         </div>
       </header>
@@ -433,9 +798,9 @@ export const ExpandedPlayer: React.FC = () => {
               <Music className="h-14 w-14 text-white/30" />
             </div>
             <div>
-              <h2 className="text-2xl font-extrabold text-white">Nothing playing yet</h2>
+              <h2 className="text-2xl font-extrabold text-white">{t('player.nothingPlaying')}</h2>
               <p className="mt-1 text-sm text-white/60">
-                Choose a song from Home, Search, or your Library to open the Expanded Player.
+                {t('player.nothingPlayingDesc')}
               </p>
             </div>
           </div>
@@ -446,25 +811,75 @@ export const ExpandedPlayer: React.FC = () => {
               <div className="relative flex items-center justify-center">
                 {cinemaConfig.adjust.coverGlows && (
                   <div
+                    ref={auraGlowRef}
                     aria-hidden="true"
-                    className="pointer-events-none absolute -inset-6 rounded-[40px] opacity-65 blur-3xl transition-opacity duration-500"
+                    className="pointer-events-none absolute -inset-6 rounded-[40px] opacity-55 blur-3xl"
                     style={{
                       background: `radial-gradient(circle, ${accentColor}88, ${secondaryColor}33 65%, transparent 80%)`,
                     }}
                   />
                 )}
 
-                {coverShape === 'vinyl' ? (
-                  <div
-                    className={`relative flex h-64 w-64 sm:h-76 sm:w-76 xl:h-88 xl:w-88 items-center justify-center rounded-full border border-white/15 shadow-[0_28px_80px_rgba(0,0,0,0.75)] ${
-                      isPlaying ? 'animate-vinyl' : 'animate-vinyl-paused'
-                    }`}
-                    style={{
-                      background:
-                        'repeating-radial-gradient(circle at center, #11131a 0px, #11131a 2px, #1a1d28 3px, #0d0f16 5px)',
-                    }}
-                  >
-                    <div className="relative h-32 w-32 sm:h-36 sm:w-36 overflow-hidden rounded-full border-4 border-black/75 shadow-2xl">
+                <div ref={coverPulseRef}>
+                  {coverShape === 'vinyl' ? (
+                    <div
+                      className={`relative flex h-64 w-64 sm:h-76 sm:w-76 xl:h-88 xl:w-88 items-center justify-center rounded-full border border-white/15 shadow-[0_28px_80px_rgba(0,0,0,0.75)] ${
+                        isPlaying ? 'animate-vinyl' : 'animate-vinyl-paused'
+                      }`}
+                      style={{
+                        background:
+                          'repeating-radial-gradient(circle at center, #11131a 0px, #11131a 2px, #1a1d28 3px, #0d0f16 5px)',
+                      }}
+                    >
+                      <div
+                        onClick={() => {
+                          if (artUrl) {
+                            usePlayerStore.getState().openLightbox({
+                              url: artUrl,
+                              title: currentTrack.title,
+                              subtitle: currentTrack.artist,
+                            });
+                          }
+                        }}
+                        title={artUrl ? 'Click to view full artwork' : undefined}
+                        className={`relative h-32 w-32 sm:h-36 sm:w-36 overflow-hidden rounded-full border-4 border-black/75 shadow-2xl ${artUrl ? 'cursor-zoom-in' : ''}`}
+                      >
+                        {artUrl ? (
+                          <img
+                            src={artUrl}
+                            alt={currentTrack.title}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center bg-zinc-900">
+                            <Disc3 className="h-12 w-12 text-white/30" />
+                          </div>
+                        )}
+                        <div className="absolute left-1/2 top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/30 bg-[#08090f]" />
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      onClick={() => {
+                        if (artUrl) {
+                          usePlayerStore.getState().openLightbox({
+                            url: artUrl,
+                            title: currentTrack.title,
+                            subtitle: currentTrack.artist,
+                          });
+                        }
+                      }}
+                      title={artUrl ? 'Click to view full artwork' : undefined}
+                      className={`relative h-64 w-64 sm:h-76 sm:w-76 xl:h-88 xl:w-88 overflow-hidden border border-white/20 bg-white/[0.06] shadow-[0_28px_80px_rgba(0,0,0,0.7)] transition-[border-radius,transform,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+                        artUrl ? 'cursor-zoom-in hover:scale-[1.015]' : ''
+                      } ${
+                        coverShape === 'circle'
+                          ? 'rounded-full'
+                          : coverShape === 'square'
+                            ? 'rounded-lg'
+                            : 'rounded-[28px]'
+                      }`}
+                    >
                       {artUrl ? (
                         <img
                           src={artUrl}
@@ -472,36 +887,13 @@ export const ExpandedPlayer: React.FC = () => {
                           className="h-full w-full object-cover"
                         />
                       ) : (
-                        <div className="flex h-full w-full items-center justify-center bg-zinc-900">
-                          <Disc3 className="h-12 w-12 text-white/30" />
+                        <div className="flex h-full w-full items-center justify-center">
+                          <Music className="h-16 w-16 text-white/25" />
                         </div>
                       )}
-                      <div className="absolute left-1/2 top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/30 bg-[#08090f]" />
                     </div>
-                  </div>
-                ) : (
-                  <div
-                    className={`relative h-64 w-64 sm:h-76 sm:w-76 xl:h-88 xl:w-88 overflow-hidden border border-white/20 bg-white/[0.06] shadow-[0_28px_80px_rgba(0,0,0,0.7)] transition-[border-radius,transform,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
-                      coverShape === 'circle'
-                        ? 'rounded-full'
-                        : coverShape === 'square'
-                          ? 'rounded-lg'
-                          : 'rounded-[28px]'
-                    }`}
-                  >
-                    {artUrl ? (
-                      <img
-                        src={artUrl}
-                        alt={currentTrack.title}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center">
-                        <Music className="h-16 w-16 text-white/25" />
-                      </div>
-                    )}
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </div>
 
@@ -552,7 +944,7 @@ export const ExpandedPlayer: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void toggleFavorite(currentTrack)}
-                  title={isFav ? 'Remove from Liked Songs (F)' : 'Save to Liked Songs (F)'}
+                  title={isFav ? t('player.likeRemove') : t('player.likeSave')}
                   className={`glass-pill flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
                     isFav ? 'text-rose-400' : 'text-white/70 hover:text-white'
                   }`}
@@ -574,7 +966,7 @@ export const ExpandedPlayer: React.FC = () => {
                         : 'border-white/10 bg-white/[0.05] text-white/55 hover:text-white'
                     }`}
                   >
-                    {loopyExpanded ? 'Hide Loopy A-B' : 'Loopy A-B'}
+                    {loopyExpanded ? t('player.hideLoopyAB') : t('player.loopAB')}
                   </button>
                 </div>
               </div>
@@ -584,7 +976,7 @@ export const ExpandedPlayer: React.FC = () => {
                 <button
                   type="button"
                   onClick={toggleShuffle}
-                  title="Shuffle (S)"
+                  title={`${t('player.shuffle')} (S)`}
                   className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/10 ${
                     shuffle ? 'text-[var(--aether-secondary)]' : 'text-white/60 hover:text-white'
                   }`}
@@ -596,7 +988,7 @@ export const ExpandedPlayer: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void prevTrack()}
-                    title="Previous Track"
+                    title={t('player.previous')}
                     className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-[transform,color,background-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <SkipBack className="h-5 w-5 fill-current" />
@@ -605,7 +997,7 @@ export const ExpandedPlayer: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void togglePlay()}
-                    title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+                    title={isPlaying ? `${t('player.pause')} (Space)` : `${t('player.play')} (Space)`}
                     className="accent-glow-btn flex h-14 w-14 items-center justify-center rounded-full text-white shadow-xl"
                   >
                     {isLoadingStream ? (
@@ -620,7 +1012,7 @@ export const ExpandedPlayer: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void nextTrack()}
-                    title="Next Track"
+                    title={t('player.next')}
                     className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-[transform,color,background-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                   >
                     <SkipForward className="h-5 w-5 fill-current" />
@@ -630,7 +1022,7 @@ export const ExpandedPlayer: React.FC = () => {
                 <button
                   type="button"
                   onClick={cycleRepeatMode}
-                  title={`Repeat: ${repeatMode} (R)`}
+                  title={`${t('player.repeat')}: ${repeatMode} (R)`}
                   className={`relative flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/10 ${
                     repeatMode !== 'off'
                       ? 'text-[var(--aether-secondary)]'
@@ -655,7 +1047,7 @@ export const ExpandedPlayer: React.FC = () => {
                   <button
                     type="button"
                     onClick={toggleMute}
-                    title={muted ? 'Unmute (M)' : 'Mute (M)'}
+                    title={muted ? `${t('player.unmute')} (M)` : `${t('player.mute')} (M)`}
                     className="text-white/75 hover:text-white transition-colors"
                   >
                     <VolumeIcon className="h-4 w-4" />
@@ -666,7 +1058,7 @@ export const ExpandedPlayer: React.FC = () => {
                     max={1}
                     step={0.01}
                     onChange={(v) => setVolume(Math.round(v * 100) / 100)}
-                    ariaLabel="Volume"
+                    ariaLabel={t('player.volume')}
                     className="w-24 sm:w-28"
                   />
                 </div>
@@ -676,7 +1068,7 @@ export const ExpandedPlayer: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setInlineLyricsOpen((v) => !v)}
-                    title="Toggle inline Lyrics preview"
+                    title={t('player.inlineLyricsTooltip')}
                     className={`glass-pill flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${
                       inlineLyricsOpen
                         ? 'border-[var(--aether-accent)]/55 text-[var(--aether-accent)]'
@@ -684,13 +1076,13 @@ export const ExpandedPlayer: React.FC = () => {
                     }`}
                   >
                     <Mic2 className="h-3.5 w-3.5" />
-                    <span>Lyrics</span>
+                    <span>{t('player.lyrics')}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => toggleRightPanelTab('queue')}
-                    title="Toggle Queue panel (Q)"
+                    title={t('player.inlineQueueTooltip')}
                     className={`glass-pill flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${
                       rightOpen && rightTab === 'queue'
                         ? 'border-[var(--aether-accent)]/55 text-[var(--aether-accent)]'
@@ -698,19 +1090,17 @@ export const ExpandedPlayer: React.FC = () => {
                     }`}
                   >
                     <ListMusic className="h-3.5 w-3.5" />
-                    <span>Queue</span>
+                    <span>{t('player.queue')}</span>
                   </button>
 
-                  {/* Song Actions Popover (...) */}
-                  <div ref={moreRef} className="relative">
+                  {/* Shared Frosted-Glass Overglow Portal Menu (...) */}
+                  <div className="relative">
                     <button
+                      ref={moreBtnRef}
                       type="button"
-                      onClick={() => {
-                        setMoreOpen((v) => !v);
-                        setPlaylistSubOpen(false);
-                      }}
-                      title="Song actions"
-                      aria-label="Song actions"
+                      onClick={() => setMoreOpen((v) => !v)}
+                      title={t('player.moreControls')}
+                      aria-label={t('player.moreControls')}
                       className={`glass-pill flex h-8 w-8 items-center justify-center rounded-full ${
                         moreOpen ? 'text-white bg-white/15' : 'text-white/75 hover:text-white'
                       }`}
@@ -718,185 +1108,28 @@ export const ExpandedPlayer: React.FC = () => {
                       <MoreHorizontal className="h-4 w-4" />
                     </button>
 
-                    <FluidPopover
+                    <PlayerMoreMenu
                       open={moreOpen}
-                      origin="bottom right"
-                      offset={{ y: 6 }}
-                      className="glass-modal absolute bottom-10 right-0 z-50 w-56 rounded-2xl bg-[#0d101f]/95 p-1.5 text-xs text-white shadow-2xl"
-                    >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playNext(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                        >
-                          <ListPlus className="h-3.5 w-3.5 text-white/65" />
-                          <span>Play next</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            addToQueue(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                        >
-                          <ListMusic className="h-3.5 w-3.5 text-white/65" />
-                          <span>Add to queue</span>
-                        </button>
-
-                        <div>
-                          <button
-                            type="button"
-                            onClick={() => setPlaylistSubOpen((v) => !v)}
-                            className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                          >
-                            <span className="flex items-center gap-2.5">
-                              <Plus className="h-3.5 w-3.5 text-white/65" />
-                              <span>Add to playlist</span>
-                            </span>
-                            {playlistSubOpen ? (
-                              <ChevronDown className="h-3.5 w-3.5 text-white/55" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5 text-white/45" />
-                            )}
-                          </button>
-
-                          <FluidPopover
-                            open={playlistSubOpen}
-                            origin="top center"
-                            offset={{ y: -4 }}
-                            className="my-1 ml-2 max-h-36 overflow-y-auto aether-scroll rounded-xl border border-white/10 bg-white/[0.04] p-1 space-y-0.5"
-                          >
-                            {userPlaylists.length === 0 ? (
-                              <div className="px-2.5 py-1.5 text-[11px] text-white/45">
-                                No playlists yet
-                              </div>
-                            ) : (
-                              userPlaylists.map((pl) => (
-                                <button
-                                  key={pl.id}
-                                  type="button"
-                                  onClick={() => {
-                                    void addTrackToPlaylist(pl.id, currentTrack);
-                                    setMoreOpen(false);
-                                  }}
-                                  className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white active:scale-[0.97]"
-                                >
-                                  {pl.name}
-                                </button>
-                              ))
-                            )}
-                          </FluidPopover>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void handleOpenArtist(artistsList[0] || currentTrack.artist);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                        >
-                          <User className="h-3.5 w-3.5 text-white/65" />
-                          <span>Go to artist</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSwapSourceTrack(currentTrack);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                        >
-                          <ArrowLeftRight className="h-3.5 w-3.5 text-white/65" />
-                          <span>Swap Audio Source</span>
-                        </button>
-
-                        <div className="my-1 h-px bg-white/10" />
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void handleCopyTrackInfo();
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                        >
-                          <Copy className="h-3.5 w-3.5 text-white/65" />
-                          <span>Copy Title / Artist</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void handleCopyShareLink();
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                        >
-                          <Share2 className="h-3.5 w-3.5 text-white/65" />
-                          <span>Copy track link</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveView('settings');
-                            setSettingsTab('equalizer');
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                        >
-                          <Sliders className="h-3.5 w-3.5 text-white/65" />
-                          <span>Open Equalizer</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCinemaOpen(true);
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                        >
-                          <Clapperboard className="h-3.5 w-3.5 text-white/65" />
-                          <span>Open Cinema</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void toggleMiniplayer();
-                            setMoreOpen(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-white/85 hover:bg-white/[0.12] hover:text-white"
-                        >
-                          <PictureInPicture2 className="h-3.5 w-3.5 text-white/65" />
-                          <span>Mini player</span>
-                        </button>
-                    </FluidPopover>
+                      anchorEl={moreBtnRef.current}
+                      onClose={() => setMoreOpen(false)}
+                    />
                   </div>
                 </div>
               </div>
 
               {/* Inline Lyrics Preview Card */}
               {inlineLyricsOpen && (
-                <div className="glass-card rounded-2xl px-4 py-3 text-left">
+                <div className="glass-card rounded-2xl px-4 py-3 text-start">
                   <div className="mb-1.5 flex items-center justify-between">
                     <span className="text-[10.5px] font-bold uppercase tracking-wider text-white/50">
-                      Live Lyrics Preview
+                      {t('player.liveLyricsPreview')}
                     </span>
                     <button
                       type="button"
                       onClick={() => setActiveView('lyrics')}
                       className="text-[11px] font-semibold text-[var(--aether-accent)] hover:underline"
                     >
-                      Full Lyrics
+                      {t('player.fullLyrics')}
                     </button>
                   </div>
                   {activeLine ? (
@@ -927,7 +1160,7 @@ export const ExpandedPlayer: React.FC = () => {
                     </p>
                   ) : (
                     <p className="text-xs text-white/45">
-                      Lyrics will appear here when synced or available.
+                      {t('player.lyricsFallback')}
                     </p>
                   )}
                 </div>

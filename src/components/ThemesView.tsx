@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { SPRING_SNAPPY } from '../lib/motion';
 import { FluidSlider } from './ui/FluidSlider';
@@ -6,6 +6,7 @@ import { SpringToggle } from './ui/SpringToggle';
 import {
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Code2,
   Copy,
@@ -26,8 +27,10 @@ import {
   X,
 } from 'lucide-react';
 import { getThumbnailUrl } from '../lib/format';
+import { useT } from '../lib/i18n';
 import {
   ACCENT_SWATCHES,
+  BEAT_PULSE_INTENSITIES,
   detectActiveGlassPreset,
   ELEMENT_COLOR_DEFS,
   getThemeDots,
@@ -290,6 +293,8 @@ const MiniWindowMockup: React.FC<{
                   <img
                     src={artworkUrl}
                     alt=""
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover"
                   />
                 ) : (
@@ -428,6 +433,7 @@ export const ThemesView: React.FC = () => {
   const toggleInstallTheme = usePlayerStore((s) => s.toggleInstallTheme);
   const setElementColor = usePlayerStore((s) => s.setElementColor);
   const resetAllElementColors = usePlayerStore((s) => s.resetAllElementColors);
+  const { t } = useT();
 
   const [filterTab, setFilterTab] = useState<'all' | 'installed'>('all');
   const [elementColorsOpen, setElementColorsOpen] = useState(false);
@@ -500,6 +506,22 @@ export const ThemesView: React.FC = () => {
     () => allWindowStyles.find((w) => w.id === prefs.windowStyle) ?? allWindowStyles[0],
     [allWindowStyles, prefs.windowStyle]
   );
+
+  const windowStyleCarouselRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = windowStyleCarouselRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const filteredWindowStyles = useMemo(() => {
     if (filterTab === 'all') return allWindowStyles;
@@ -660,16 +682,16 @@ export const ThemesView: React.FC = () => {
   };
 
   return (
-    <div className="aether-scroll h-full min-w-0 overflow-y-auto px-2 pt-2 pb-10 space-y-6">
+    <div className="aether-scroll h-full min-w-0 overflow-y-auto px-4 pt-3 pb-10 space-y-6">
       {/* Header + All | Installed Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-2xl font-extrabold tracking-tight text-white flex items-center gap-2.5">
             <Palette className="h-6 w-6 shrink-0 text-[var(--accent)]" />
-            <span className="truncate">Overglow Themes Studio</span>
+            <span className="truncate">{t('themes.title')}</span>
           </h1>
           <p className="text-xs text-white/55 mt-0.5">
-            Window styles, {allColorThemes.length}+ glowing palettes, Liquid Glass optics, CSS importer &amp; per-element colors.
+            {t('themes.subtitle')}
           </p>
         </div>
 
@@ -681,7 +703,7 @@ export const ThemesView: React.FC = () => {
           >
             {(
               [
-                { id: 'all', label: 'All' },
+                { id: 'all', label: t('library.all') },
                 { id: 'installed', label: 'Installed' },
               ] as const
             ).map((tab) => (
@@ -718,7 +740,7 @@ export const ThemesView: React.FC = () => {
             className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold hover:text-white"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Reset
+            {t('themes.reset')}
           </button>
         </div>
       </div>
@@ -743,7 +765,7 @@ export const ThemesView: React.FC = () => {
                 In use
               </span>
               <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.08] px-2.5 py-0.5 text-[11px] font-semibold text-white/85">
-                {heroIsOfficial ? 'Official' : 'Custom'}
+                {heroIsOfficial ? 'Official' : t('themes.custom')}
               </span>
               <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/25 px-2.5 py-0.5 text-[11px] font-medium text-white/70">
                 {activeWindowTheme.name}
@@ -796,17 +818,42 @@ export const ThemesView: React.FC = () => {
               Switch between Liquid Glass optics, flat dark Spotify panels, Obsidian Cyan, or your own custom themes.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setNewWindowModalOpen(true)}
-            className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold hover:text-white"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            + New theme
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Scroll window styles left"
+              onClick={() =>
+                windowStyleCarouselRef.current?.scrollBy({ left: -280, behavior: 'smooth' })
+              }
+              className="glass-pill flex h-7 w-7 items-center justify-center rounded-full text-white/70 hover:text-white active:scale-[0.95]"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Scroll window styles right"
+              onClick={() =>
+                windowStyleCarouselRef.current?.scrollBy({ left: 280, behavior: 'smooth' })
+              }
+              className="glass-pill flex h-7 w-7 items-center justify-center rounded-full text-white/70 hover:text-white active:scale-[0.95]"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setNewWindowModalOpen(true)}
+              className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold hover:text-white"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              + New theme
+            </button>
+          </div>
         </div>
 
-        <div className="aether-scroll flex gap-3 overflow-x-auto pt-2 -mt-2 pb-2 px-1 -mx-1 snap-x">
+        <div
+          ref={windowStyleCarouselRef}
+          className="aether-scroll aether-scroll-x flex gap-3 overflow-x-auto py-2 px-2 -mx-2"
+        >
           {filteredWindowStyles.map((styleItem) => {
             const isActive = prefs.windowStyle === styleItem.id;
             const isInstalled = prefs.installedThemeIds.includes(styleItem.id);
@@ -831,7 +878,7 @@ export const ThemesView: React.FC = () => {
                     updateGlassPrefs({ windowStyle: styleItem.id });
                   }
                 }}
-                className={`glass-card group relative w-[250px] shrink-0 snap-start cursor-pointer p-3 text-left transition-[transform,border-color,box-shadow] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+                className={`glass-card group relative w-[250px] shrink-0 cursor-pointer p-3 text-left transition-[transform,border-color,box-shadow] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
                   isActive ? 'ring-2 ring-[var(--accent)]' : ''
                 }`}
               >
@@ -947,7 +994,7 @@ export const ThemesView: React.FC = () => {
               }}
               className="glass-pill rounded-full px-3 py-1 text-xs font-semibold disabled:opacity-40"
             >
-              Reset
+              {t('themes.reset')}
             </button>
           </div>
 
@@ -1103,6 +1150,43 @@ export const ThemesView: React.FC = () => {
               );
             })}
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/[0.07]">
+            <span className="text-[11px] font-semibold text-white/55 mr-1 inline-flex items-center gap-1">
+              <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+              {t('titlebar.beatPulse')}:
+            </span>
+            <button
+              type="button"
+              title="Disable beat pulse on album artwork and visualizers"
+              onClick={() => updateGlassPrefs({ beatPulseEnabled: false })}
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition-colors ${
+                !prefs.beatPulseEnabled
+                  ? 'overglow-btn-active'
+                  : 'border-white/10 bg-white/[0.04] text-white/65 hover:text-white'
+              }`}
+            >
+              {t('titlebar.off')}
+            </button>
+            {BEAT_PULSE_INTENSITIES.map((b) => {
+              const active = prefs.beatPulseEnabled && prefs.beatPulseIntensity === b.id;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  title={b.sub}
+                  onClick={() => updateGlassPrefs({ beatPulseEnabled: true, beatPulseIntensity: b.id })}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition-colors ${
+                    active
+                      ? 'overglow-btn-active'
+                      : 'border-white/10 bg-white/[0.04] text-white/65 hover:text-white'
+                  }`}
+                >
+                  {t(`titlebar.${b.id}`)}
+                </button>
+              );
+            })}
+          </div>
         </section>
       </div>
 
@@ -1123,7 +1207,7 @@ export const ThemesView: React.FC = () => {
               className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold hover:text-white"
             >
               <Shuffle className="h-3.5 w-3.5 text-[var(--accent)]" />
-              Surprise me
+              {t('home.surpriseMe')}
             </button>
             <button
               type="button"
@@ -1189,6 +1273,8 @@ export const ThemesView: React.FC = () => {
                             <img
                               src={liveArtUrl}
                               alt={currentTrack?.title || 'Now playing'}
+                              loading="lazy"
+                              decoding="async"
                               className="h-full w-full object-cover"
                             />
                           ) : (
@@ -1273,7 +1359,7 @@ export const ThemesView: React.FC = () => {
       <section className="glass-panel p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-white">Glass</h2>
+            <h2 className="text-sm font-bold text-white">{t('themes.presets')}</h2>
             <p className="text-xs text-white/50">
               Synced live with Settings → Appearance.
             </p>
@@ -1587,8 +1673,9 @@ export const ThemesView: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-md p-4">
           <form
             onSubmit={handleCreateWindowTheme}
-            className="glass-modal w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto aether-scroll"
+            className="glass-modal w-full max-w-lg max-h-[90vh] overflow-hidden flex flex-col"
           >
+            <div className="aether-scroll flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-extrabold text-white">Create Window Theme</h3>
               <button
@@ -1738,6 +1825,7 @@ export const ThemesView: React.FC = () => {
               >
                 Create Theme
               </button>
+            </div>
             </div>
           </form>
         </div>

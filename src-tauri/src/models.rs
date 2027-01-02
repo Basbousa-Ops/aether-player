@@ -214,6 +214,8 @@ pub struct YtmAuthStatus {
     pub account_name: Option<String>,
     pub handle: Option<String>,
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub product: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,6 +224,8 @@ pub struct SoundCloudAuthStatus {
     pub username: Option<String>,
     pub permalink_url: Option<String>,
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub product: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

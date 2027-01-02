@@ -15,6 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import { formatTime, getThumbnailUrl } from '../lib/format';
+import { api, isTauriEnv } from '../lib/tauri';
 import { usePlayerStore } from '../store/playerStore';
 import type { TrackSource } from '../types/aether';
 
@@ -77,8 +78,10 @@ export const ArtistView: React.FC = () => {
   const addTrackToPlaylist = usePlayerStore((s) => s.addTrackToPlaylist);
   const setSwapSourceTrack = usePlayerStore((s) => s.setSwapSourceTrack);
   const previewEntity = usePlayerStore((s) => s.previewEntity);
+  const showToast = usePlayerStore((s) => s.showToast);
 
   const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<string | null>(null);
+  const [playingEntityUri, setPlayingEntityUri] = useState<string | null>(null);
 
   if (artistLoading) {
     return (
@@ -125,6 +128,44 @@ export const ArtistView: React.FC = () => {
     void playTrack(shuffled[0], shuffled, 0);
   };
 
+  const handlePlayAlbum = async (uri: string, source: TrackSource) => {
+    if (!uri) return;
+    const existing = playlists.find((p) => p.id === uri);
+    if (existing && existing.tracks.length > 0) {
+      await playTrack(existing.tracks[0], existing.tracks, 0);
+      return;
+    }
+    if (!isTauriEnv()) return;
+    setPlayingEntityUri(uri);
+    try {
+      const resolvedSource: TrackSource = uri.startsWith('ytm:')
+        ? 'ytm'
+        : uri.startsWith('soundcloud:')
+          ? 'soundcloud'
+          : uri.startsWith('spotify:')
+            ? 'spotify'
+            : source;
+      const pl =
+        resolvedSource === 'ytm'
+          ? await api.ytmPreviewEntity(uri)
+          : resolvedSource === 'soundcloud'
+            ? await api.soundcloudPreviewEntity(uri)
+            : await api.spotifyPreviewEntity(uri);
+      if (pl && pl.tracks.length > 0) {
+        await playTrack(pl.tracks[0], pl.tracks, 0);
+      } else {
+        showToast('No playable tracks found', 'error');
+      }
+    } catch (err) {
+      showToast(
+        `Could not play album: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setPlayingEntityUri((curr) => (curr === uri ? null : curr));
+    }
+  };
+
   return (
     <div className="aether-scroll h-full overflow-y-auto px-7 py-6 space-y-7">
       <div>
@@ -150,12 +191,23 @@ export const ArtistView: React.FC = () => {
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#090a14] via-[#090a14]/70 to-transparent" />
 
         <div className="relative z-10 flex flex-col sm:flex-row items-start sm:items-end gap-6">
-          <div className="h-36 w-36 sm:h-40 sm:w-40 shrink-0 overflow-hidden rounded-full border-2 border-white/20 bg-white/[0.06] shadow-2xl">
+          <div
+            onClick={() => {
+              if (avatarUrl) {
+                usePlayerStore.getState().openLightbox({
+                  url: avatarUrl,
+                  title: artist.name,
+                });
+              }
+            }}
+            title={avatarUrl ? 'Click to view full artwork' : undefined}
+            className={`h-36 w-36 sm:h-40 sm:w-40 shrink-0 overflow-hidden rounded-full border-2 border-white/20 bg-white/[0.06] shadow-2xl ${avatarUrl ? 'cursor-zoom-in group' : ''}`}
+          >
             {avatarUrl ? (
               <img
                 src={avatarUrl}
                 alt={artist.name}
-                className="h-full w-full object-cover"
+                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
               />
             ) : (
               <div className="flex h-full w-full items-center justify-center">
@@ -397,7 +449,7 @@ export const ArtistView: React.FC = () => {
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
             {artist.albums.map((al, idx) => {
               const art = getThumbnailUrl(al.artwork_url, proxyPort, 'card');
-              const isOpening = openingEntityUri === al.uri;
+              const isOpening = openingEntityUri === al.uri || playingEntityUri === al.uri;
               return (
                 <div
                   key={`${al.uri}-${idx}`}
@@ -423,8 +475,14 @@ export const ArtistView: React.FC = () => {
                         <Disc3 className="h-9 w-9 text-white/25" />
                       </div>
                     )}
-                    <div
-                      className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] shadow-xl ${
+                    <button
+                      type="button"
+                      aria-label={`Play ${al.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePlayAlbum(al.uri, al.source ?? artistSource);
+                      }}
+                      className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:scale-105 active:scale-95 shadow-xl ${
                         isOpening
                           ? 'opacity-100 translate-y-0'
                           : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
@@ -435,7 +493,7 @@ export const ArtistView: React.FC = () => {
                       ) : (
                         <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
                       )}
-                    </div>
+                    </button>
                   </div>
                   <div className="truncate text-[13.5px] font-semibold text-white">
                     {al.title}

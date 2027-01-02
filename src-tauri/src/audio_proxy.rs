@@ -1141,6 +1141,282 @@ impl ProxyState {
         })
     }
 
+    /// Extract the best direct audio format from an InnerTube `/player` JSON response.
+    fn extract_best_innertube_audio(
+        data: &Value,
+        client_label: &str,
+        user_agent: &str,
+        video_id: &str,
+        started: Instant,
+    ) -> Result<CachedStream, String> {
+        let status = data
+            .pointer("/playabilityStatus/status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("UNKNOWN");
+        if status != "OK" {
+            let reason = data
+                .pointer("/playabilityStatus/reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("not playable");
+            return Err(format!(
+                "InnerTube {client_label} playabilityStatus={status}: {reason}"
+            ));
+        }
+
+        let formats = data
+            .pointer("/streamingData/adaptiveFormats")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| format!("InnerTube {client_label} missing adaptiveFormats"))?;
+
+        let mut best: Option<(u8, i64, String, String, i64, Option<u64>, Option<u32>)> = None;
+        for fmt in formats {
+            let Some(raw_mime) = fmt.get("mimeType").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if !raw_mime.starts_with("audio/") {
+                continue;
+            }
+            let Some(url) = fmt
+                .get("url")
+                .and_then(|v| v.as_str())
+                .filter(|u| u.starts_with("http"))
+            else {
+                continue;
+            };
+
+            let clean_mime = raw_mime
+                .split(';')
+                .next()
+                .unwrap_or("audio/mp4")
+                .trim()
+                .to_string();
+            let itag = fmt.get("itag").and_then(|v| v.as_u64()).map(|n| n as u32);
+            let pref_tier: u8 = if itag == Some(140) {
+                3
+            } else if clean_mime == "audio/mp4" || clean_mime == "audio/webm" {
+                2
+            } else {
+                1
+            };
+            let bitrate = fmt.get("bitrate").and_then(|v| v.as_i64()).unwrap_or(0);
+            let approx_ms = fmt
+                .get("approxDurationMs")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .unwrap_or(0);
+            let content_length = fmt
+                .get("contentLength")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                })
+                .filter(|&cl| cl > 0);
+
+            let replace = match &best {
+                None => true,
+                Some((b_tier, b_rate, _, _, _, _, _)) => (pref_tier, bitrate) > (*b_tier, *b_rate),
+            };
+            if replace {
+                best = Some((
+                    pref_tier,
+                    bitrate,
+                    clean_mime,
+                    url.to_string(),
+                    approx_ms,
+                    content_length,
+                    itag,
+                ));
+            }
+        }
+
+        let (_, bitrate, mime_type, url, mut duration_ms, content_length, itag) = best
+            .ok_or_else(|| format!("InnerTube {client_label} returned no direct audio format URLs"))?;
+
+        if duration_ms == 0 {
+            duration_ms = data
+                .pointer("/videoDetails/lengthSeconds")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .map(|s| s * 1000)
+                .unwrap_or(0);
+        }
+
+        tracing::info!(
+            "[AudioProxy] Resolved {} in {}ms via InnerTube {} (itag={:?} mime={} bitrate={} cl={:?})",
+            video_id,
+            started.elapsed().as_millis(),
+            client_label,
+            itag,
+            mime_type,
+            bitrate,
+            content_length
+        );
+
+        Ok(CachedStream {
+            url,
+            mime_type,
+            duration_ms,
+            content_length,
+            itag,
+            user_agent: user_agent.to_string(),
+            is_ios: false,
+            fetched_at: Instant::now(),
+        })
+    }
+
+    /// Authenticated YTM OAuth InnerTube fallback (TVHTML5 -> ANDROID_VR -> WEB_REMIX)
+    /// when guest clients return LOGIN_REQUIRED or UNPLAYABLE.
+    async fn resolve_via_innertube_oauth(&self, video_id: &str) -> Result<CachedStream, String> {
+        let db = self
+            .db
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| "Database not attached for YTM OAuth fallback".to_string())?;
+        let http = self.client().await;
+        let token = match ytm::ensure_valid_ytm_oauth_token(&db, &http).await {
+            Ok(Some(t)) if !t.trim().is_empty() => t.trim().to_string(),
+            Ok(_) => return Err("No YTM OAuth token available".to_string()),
+            Err(e) => return Err(format!("Failed to obtain YTM OAuth token: {e}")),
+        };
+
+        let visitor = self.get_visitor_data().await;
+        let auth_header = format!("Bearer {token}");
+        let mut last_err = String::new();
+
+        let clients: [(&str, &str, &str, &str, &str, &str, Value); 3] = [
+            (
+                "TVHTML5 (OAuth)",
+                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                "7",
+                "7.20250101.00.00",
+                BROWSER_UA,
+                "https://www.youtube.com",
+                json!({
+                    "context": {
+                        "client": {
+                            "clientName": "TVHTML5",
+                            "clientVersion": "7.20250101.00.00",
+                            "hl": "en",
+                            "gl": "US"
+                        }
+                    },
+                    "videoId": video_id,
+                    "contentCheckOk": true,
+                    "racyCheckOk": true
+                }),
+            ),
+            (
+                "ANDROID_VR (OAuth)",
+                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                "28",
+                "1.65.10",
+                ANDROID_VR_UA,
+                "https://www.youtube.com",
+                json!({
+                    "context": {
+                        "client": {
+                            "clientName": "ANDROID_VR",
+                            "clientVersion": "1.65.10",
+                            "deviceMake": "Oculus",
+                            "deviceModel": "Quest 3",
+                            "osName": "Android",
+                            "osVersion": "12L",
+                            "androidSdkVersion": 32,
+                            "userAgent": ANDROID_VR_UA,
+                            "hl": "en",
+                            "gl": "US"
+                        }
+                    },
+                    "videoId": video_id,
+                    "contentCheckOk": true,
+                    "racyCheckOk": true
+                }),
+            ),
+            (
+                "WEB_REMIX (OAuth)",
+                "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+                "67",
+                "1.20250219.01.00",
+                BROWSER_UA,
+                "https://music.youtube.com",
+                json!({
+                    "context": {
+                        "client": {
+                            "clientName": "WEB_REMIX",
+                            "clientVersion": "1.20250219.01.00",
+                            "hl": "en",
+                            "gl": "US"
+                        }
+                    },
+                    "videoId": video_id,
+                    "contentCheckOk": true,
+                    "racyCheckOk": true
+                }),
+            ),
+        ];
+
+        for (label, endpoint, client_id, client_ver, ua, origin, body) in clients {
+            let started = Instant::now();
+            let mut req = http
+                .post(endpoint)
+                .header("Content-Type", "application/json")
+                .header("User-Agent", ua)
+                .header("Authorization", &auth_header)
+                .header("X-Youtube-Client-Name", client_id)
+                .header("X-Youtube-Client-Version", client_ver)
+                .header("Origin", origin);
+            if origin == "https://music.youtube.com" {
+                req = req.header("Referer", "https://music.youtube.com/");
+            }
+            if let Some(ref vis) = visitor {
+                req = req.header("X-Goog-Visitor-Id", vis);
+            }
+
+            let resp = match req.json(&body).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = format!("InnerTube {label} request failed: {e}");
+                    tracing::warn!("[AudioProxy] {last_err} for {video_id}");
+                    continue;
+                }
+            };
+
+            if !resp.status().is_success() {
+                last_err = format!("InnerTube {label} returned HTTP {}", resp.status());
+                tracing::warn!("[AudioProxy] {last_err} for {video_id}");
+                continue;
+            }
+
+            let data: Value = match resp.json().await {
+                Ok(v) => v,
+                Err(e) => {
+                    last_err = format!("InnerTube {label} JSON decode failed: {e}");
+                    tracing::warn!("[AudioProxy] {last_err} for {video_id}");
+                    continue;
+                }
+            };
+
+            match Self::extract_best_innertube_audio(&data, label, ua, video_id, started) {
+                Ok(stream) => return Ok(stream),
+                Err(e) => {
+                    tracing::warn!("[AudioProxy] {e} for {video_id}");
+                    last_err = e;
+                }
+            }
+        }
+
+        Err(if last_err.is_empty() {
+            "All authenticated InnerTube OAuth clients failed".to_string()
+        } else {
+            last_err
+        })
+    }
+
     /// Export DB `ytm_cookies` into a Netscape cookies.txt file for yt-dlp fallback to bypass LOGIN_REQUIRED.
     async fn export_yt_cookies_file(&self) -> Option<PathBuf> {
         let db = self.db.read().await.clone()?;
@@ -1358,7 +1634,7 @@ impl ProxyState {
             }
         }
 
-        // 1. Instant Primary: Native Rust InnerTube VISIONOS 1.02 -> ANDROID_VR -> yt-dlp (with cookies) -> IOS
+        // 1. Instant Primary: Native Rust InnerTube VISIONOS 1.02 -> ANDROID_VR -> Authenticated OAuth -> yt-dlp (with cookies) -> IOS
         let entry = match self.resolve_via_innertube_visionos(video_id).await {
             Ok(v_entry) => v_entry,
             Err(v_err) => {
@@ -1371,19 +1647,29 @@ impl ProxyState {
                     Ok(vr_entry) => vr_entry,
                     Err(vr_err) => {
                         tracing::warn!(
-                            "[AudioProxy] InnerTube ANDROID_VR failed for {} ({}); falling back to yt-dlp",
+                            "[AudioProxy] InnerTube ANDROID_VR failed for {} ({}); trying authenticated OAuth InnerTube",
                             video_id,
                             vr_err
                         );
-                        match self.resolve_via_yt_dlp(video_id, Some(140)).await {
-                            Ok(ytdlp_entry) => ytdlp_entry,
-                            Err(ytdlp_err) => {
+                        match self.resolve_via_innertube_oauth(video_id).await {
+                            Ok(oauth_entry) => oauth_entry,
+                            Err(oauth_err) => {
                                 tracing::warn!(
-                                    "[AudioProxy] yt-dlp failed for {} ({}); falling back to InnerTube IOS",
+                                    "[AudioProxy] InnerTube OAuth failed for {} ({}); falling back to yt-dlp",
                                     video_id,
-                                    ytdlp_err
+                                    oauth_err
                                 );
-                                self.resolve_via_innertube_ios(video_id).await?
+                                match self.resolve_via_yt_dlp(video_id, Some(140)).await {
+                                    Ok(ytdlp_entry) => ytdlp_entry,
+                                    Err(ytdlp_err) => {
+                                        tracing::warn!(
+                                            "[AudioProxy] yt-dlp failed for {} ({}); falling back to InnerTube IOS",
+                                            video_id,
+                                            ytdlp_err
+                                        );
+                                        self.resolve_via_innertube_ios(video_id).await?
+                                    }
+                                }
                             }
                         }
                     }
@@ -2171,27 +2457,225 @@ pub async fn resolve_track_stream(
 
     let http = proxy.client().await;
     let matched = match_track_to_ytm(db, &http, track).await?;
-    let cached = proxy.resolve_video_stream(&matched.ytm_video_id).await?;
+    match proxy.resolve_video_stream(&matched.ytm_video_id).await {
+        Ok(cached) => {
+            let duration_ms = if cached.duration_ms > 0 {
+                cached.duration_ms
+            } else if matched.duration_ms > 0 {
+                matched.duration_ms
+            } else {
+                track.duration_ms
+            };
 
-    let duration_ms = if cached.duration_ms > 0 {
-        cached.duration_ms
-    } else if matched.duration_ms > 0 {
-        matched.duration_ms
-    } else {
-        track.duration_ms
-    };
+            return Ok(StreamResolution {
+                proxy_url: format!(
+                    "http://127.0.0.1:{}/stream/{}",
+                    proxy_port, matched.ytm_video_id
+                ),
+                ytm_video_id: matched.ytm_video_id,
+                duration_ms,
+                mime_type: cached.mime_type,
+                matched_title: matched.matched_title,
+                matched_artist: matched.matched_artist,
+            });
+        }
+        Err(primary_err) => {
+            tracing::warn!(
+                "[AudioProxy] Primary video_id={} unplayable for '{}' by '{}' ({}); trying alternative YouTube & SoundCloud matches",
+                matched.ytm_video_id,
+                track.title,
+                track.artist,
+                primary_err
+            );
 
-    Ok(StreamResolution {
-        proxy_url: format!(
-            "http://127.0.0.1:{}/stream/{}",
-            proxy_port, matched.ytm_video_id
-        ),
-        ytm_video_id: matched.ytm_video_id,
-        duration_ms,
-        mime_type: cached.mime_type,
-        matched_title: matched.matched_title,
-        matched_artist: matched.matched_artist,
-    })
+            let primary_artist = track
+                .artist
+                .split(',')
+                .next()
+                .unwrap_or(&track.artist)
+                .trim();
+            let cleaned_title = strip_title_extras(&track.title);
+            let primary_query = format!("{cleaned_title} {primary_artist}");
+            let alt_query = format!("{primary_artist} {cleaned_title}");
+
+            let mut ytm_candidates = ytm::ytm_search(db, &http, &primary_query, "songs")
+                .await
+                .unwrap_or_default();
+            if let Ok(more) = ytm::ytm_search(db, &http, &alt_query, "all").await {
+                ytm_candidates.extend(more);
+            }
+
+            let mut seen_vids: HashSet<String> = HashSet::new();
+            seen_vids.insert(matched.ytm_video_id.clone());
+
+            let mut scored_alts: Vec<(f64, String, Track)> = ytm_candidates
+                .into_iter()
+                .enumerate()
+                .filter_map(|(idx, cand)| {
+                    let vid = cand.ytm_video_id.clone()?;
+                    if vid.is_empty() || !seen_vids.insert(vid.clone()) {
+                        return None;
+                    }
+                    let score = score_candidate(track, &cand, idx);
+                    if score >= MIN_ACCEPTABLE_SCORE {
+                        Some((score, vid, cand))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            scored_alts.sort_by(|(a, _, _), (b, _, _)| {
+                b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal)
+            });
+
+            for (score, alt_vid, cand) in scored_alts.into_iter().take(4) {
+                tracing::info!(
+                    "[AudioProxy] Trying alternative YTM candidate {} ('{}' by '{}', score={:.1}) for '{}'",
+                    alt_vid,
+                    cand.title,
+                    cand.artist,
+                    score,
+                    track.title
+                );
+                match proxy.resolve_video_stream(&alt_vid).await {
+                    Ok(cached) => {
+                        let duration_ms = if cached.duration_ms > 0 {
+                            cached.duration_ms
+                        } else if cand.duration_ms > 0 {
+                            cand.duration_ms
+                        } else {
+                            track.duration_ms
+                        };
+                        if !matched.is_override {
+                            let rec = AudioMatchRecord {
+                                track_id: track.id.clone(),
+                                ytm_video_id: alt_vid.clone(),
+                                matched_title: Some(cand.title.clone()),
+                                matched_artist: Some(cand.artist.clone()),
+                                duration_ms,
+                                is_override: false,
+                            };
+                            if let Err(e) = db.save_audio_match(&rec) {
+                                tracing::warn!(
+                                    "[AudioProxy] Failed to persist fallback YTM audio match: {e}"
+                                );
+                            }
+                        }
+                        tracing::info!(
+                            "[AudioProxy] Fallback YTM candidate {} succeeded for '{}'",
+                            alt_vid,
+                            track.title
+                        );
+                        return Ok(StreamResolution {
+                            proxy_url: format!(
+                                "http://127.0.0.1:{}/stream/{}",
+                                proxy_port, alt_vid
+                            ),
+                            ytm_video_id: alt_vid,
+                            duration_ms,
+                            mime_type: cached.mime_type,
+                            matched_title: Some(cand.title),
+                            matched_artist: Some(cand.artist),
+                        });
+                    }
+                    Err(alt_err) => {
+                        tracing::warn!(
+                            "[AudioProxy] Alternative YTM candidate {} failed for '{}': {}",
+                            alt_vid,
+                            track.title,
+                            alt_err
+                        );
+                    }
+                }
+            }
+
+            // SoundCloud fallback when all YouTube candidates are unplayable
+            tracing::info!(
+                "[AudioProxy] All YouTube candidates failed for '{}'; trying SoundCloud fallback",
+                track.title
+            );
+            let sc_query = primary_query.trim();
+            if let Ok(sc_candidates) = soundcloud::soundcloud_search(&http, sc_query, 10).await {
+                let mut scored_sc: Vec<(f64, String, Track)> = sc_candidates
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(idx, cand)| {
+                        let numeric_id = cand
+                            .id
+                            .strip_prefix("soundcloud:")
+                            .unwrap_or(&cand.id)
+                            .trim()
+                            .to_string();
+                        if numeric_id.is_empty() {
+                            return None;
+                        }
+                        let score = score_candidate(track, &cand, idx);
+                        if score >= MIN_ACCEPTABLE_SCORE {
+                            Some((score, numeric_id, cand))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+
+                scored_sc.sort_by(|(a, _, _), (b, _, _)| {
+                    b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal)
+                });
+
+                for (score, numeric_id, cand) in scored_sc.into_iter().take(4) {
+                    tracing::info!(
+                        "[AudioProxy] Trying SoundCloud fallback {} ('{}' by '{}', score={:.1}) for '{}'",
+                        numeric_id,
+                        cand.title,
+                        cand.artist,
+                        score,
+                        track.title
+                    );
+                    match soundcloud::resolve_stream_url(db, &http, &numeric_id).await {
+                        Ok(resolved) => {
+                            let duration_ms = if resolved.duration_ms > 0 {
+                                resolved.duration_ms
+                            } else if cand.duration_ms > 0 {
+                                cand.duration_ms
+                            } else {
+                                track.duration_ms
+                            };
+                            tracing::info!(
+                                "[AudioProxy] SoundCloud fallback {} succeeded for '{}'",
+                                numeric_id,
+                                track.title
+                            );
+                            return Ok(StreamResolution {
+                                proxy_url: format!(
+                                    "http://127.0.0.1:{}/stream/soundcloud/{}",
+                                    proxy_port, numeric_id
+                                ),
+                                ytm_video_id: String::new(),
+                                duration_ms,
+                                mime_type: resolved.mime_type,
+                                matched_title: resolved.title.or(Some(cand.title)),
+                                matched_artist: resolved.artist.or(Some(cand.artist)),
+                            });
+                        }
+                        Err(sc_err) => {
+                            tracing::warn!(
+                                "[AudioProxy] SoundCloud fallback {} failed for '{}': {}",
+                                numeric_id,
+                                track.title,
+                                sc_err
+                            );
+                        }
+                    }
+                }
+            }
+
+            Err(format!(
+                "Primary YouTube stream ({}) failed ({}) and all YouTube/SoundCloud fallbacks failed",
+                matched.ytm_video_id, primary_err
+            ))
+        }
+    }
 }
 
 // ─── Axum HTTP Audio, Artwork & Auth Capture Proxy Server ─────────────────────

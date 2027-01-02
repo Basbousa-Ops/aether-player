@@ -727,38 +727,72 @@ pub fn analyze_bytes(
     Ok(analyze_samples(track_id, &samples, sr))
 }
 
+fn candidate_cache_keys_for_track(db: &Database, track_id: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Ok(Some(rec)) = db.get_audio_match(track_id) {
+        if !rec.ytm_video_id.trim().is_empty() {
+            keys.push(rec.ytm_video_id);
+        }
+    }
+    if let Some(sc_id) = track_id
+        .strip_prefix("soundcloud:")
+        .or_else(|| track_id.strip_prefix("sc:"))
+    {
+        let trimmed = sc_id.trim();
+        if !trimmed.is_empty() {
+            keys.push(format!("sc_{trimmed}"));
+        }
+    }
+    if let Some(ytm_id) = track_id.strip_prefix("ytm:") {
+        let trimmed = ytm_id.trim();
+        if !trimmed.is_empty() {
+            keys.push(trimmed.to_string());
+        }
+    }
+    if !track_id.trim().is_empty() {
+        keys.push(track_id.trim().to_string());
+    }
+    keys
+}
+
+fn sanitize_cache_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect()
+}
+
 fn find_cached_audio_for_track(
     db: &Database,
     proxy_state: &ProxyState,
     track_id: &str,
 ) -> Option<PathBuf> {
-    if let Ok(Some(rec)) = db.get_audio_match(track_id) {
-        if let Some((path, _)) = proxy_state.find_cached_file(&rec.ytm_video_id) {
-            return Some(path);
-        }
-    }
-
-    if let Some(sc_id) = track_id
-        .strip_prefix("soundcloud:")
-        .or_else(|| track_id.strip_prefix("sc:"))
-    {
-        let key = format!("sc_{}", sc_id.trim());
+    for key in candidate_cache_keys_for_track(db, track_id) {
         if let Some((path, _)) = proxy_state.find_cached_file(&key) {
             return Some(path);
         }
     }
+    None
+}
 
-    if let Some(ytm_id) = track_id.strip_prefix("ytm:") {
-        if let Some((path, _)) = proxy_state.find_cached_file(ytm_id.trim()) {
-            return Some(path);
+fn has_inflight_tmp_for_track(
+    db: &Database,
+    proxy_state: &ProxyState,
+    track_id: &str,
+) -> bool {
+    const EXTS: &[&str] = &["m4a", "mp3", "webm", "ogg", "opus", "aac", "flac", "wav"];
+    for key in candidate_cache_keys_for_track(db, track_id) {
+        let safe = sanitize_cache_key(&key);
+        if safe.is_empty() {
+            continue;
+        }
+        for ext in EXTS {
+            let tmp_path = proxy_state.disk_cache_dir.join(format!("{safe}.{ext}.tmp"));
+            if tmp_path.is_file() {
+                return true;
+            }
         }
     }
-
-    if let Some((path, _)) = proxy_state.find_cached_file(track_id) {
-        return Some(path);
-    }
-
-    None
+    false
 }
 
 fn guess_ext_from_content_type_or_url(content_type: Option<&str>, url: &str) -> Option<&'static str> {
@@ -885,8 +919,39 @@ pub async fn get_or_analyze_beat_map(
 
     let source = match source {
         Some(s) => Some(s),
-        None => find_cached_audio_for_track(db, proxy_state, track_id)
-            .map(|pb| AudioSource::File(pb, "disk_cache")),
+        None => {
+            if let Some(pb) = find_cached_audio_for_track(db, proxy_state, track_id) {
+                Some(AudioSource::File(pb, "disk_cache"))
+            } else {
+                // If the track is currently downloading into audio_cache/*.tmp (or about to start),
+                // poll briefly until the final cached file appears rather than failing immediately.
+                const POLL_INTERVAL_MS: u64 = 500;
+                const MAX_POLL_ATTEMPTS: usize = 30; // ~15s max while .tmp exists
+                const INITIAL_GRACE_ATTEMPTS: usize = 4; // ~2s grace before .tmp appears
+                let mut saw_tmp = has_inflight_tmp_for_track(db, proxy_state, track_id);
+                let mut cached_found = None;
+
+                for attempt in 0..MAX_POLL_ATTEMPTS {
+                    if !saw_tmp && attempt >= INITIAL_GRACE_ATTEMPTS {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
+                    if let Some(pb) = find_cached_audio_for_track(db, proxy_state, track_id) {
+                        cached_found = Some(pb);
+                        break;
+                    }
+                    let tmp_now = has_inflight_tmp_for_track(db, proxy_state, track_id);
+                    if tmp_now {
+                        saw_tmp = true;
+                    } else if saw_tmp {
+                        // .tmp disappeared without producing a final file; fall back to proxy fetch.
+                        break;
+                    }
+                }
+
+                cached_found.map(|pb| AudioSource::File(pb, "disk_cache"))
+            }
+        }
     };
 
     let source = match source {
@@ -901,7 +966,8 @@ pub async fn get_or_analyze_beat_map(
                             track_id,
                             e
                         );
-                        None
+                        find_cached_audio_for_track(db, proxy_state, track_id)
+                            .map(|pb| AudioSource::File(pb, "disk_cache"))
                     }
                 }
             } else {

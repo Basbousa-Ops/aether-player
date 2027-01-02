@@ -1,3 +1,5 @@
+import { powerManager } from './powerManager';
+
 export interface TrackAnalysis {
   trackId: string;
   bpm: number | null;
@@ -293,7 +295,7 @@ export function analyzeFromAnalyser(
       }
 
       if (
-        (typeof document !== 'undefined' && document.hidden) ||
+        powerManager.isSleeping() ||
         (options?.isPlaying && !options.isPlaying())
       ) {
         hasPrev = false;

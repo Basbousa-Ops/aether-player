@@ -37,9 +37,11 @@ export const EqualizerModal: React.FC = () => {
             animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
             exit={{ opacity: 0, scale: 0.95, y: 6, filter: 'blur(2px)' }}
             transition={{ duration: 0.22, ease: APPLE_EASE }}
-            className="glass-modal aether-scroll w-full max-w-3xl max-h-[90%] overflow-y-auto rounded-3xl p-6"
+            className="glass-modal flex w-full max-w-3xl max-h-[90%] flex-col overflow-hidden rounded-3xl"
           >
-            <EqualizerPanel onClose={() => setEqOpen(false)} />
+            <div className="aether-scroll flex-1 min-h-0 overflow-y-auto p-6">
+              <EqualizerPanel onClose={() => setEqOpen(false)} />
+            </div>
           </motion.div>
         </motion.div>
       )}

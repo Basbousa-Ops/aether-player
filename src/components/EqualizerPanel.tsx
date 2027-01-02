@@ -18,6 +18,7 @@ import {
   EQ_PRESETS,
   type AudioFxMode,
 } from '../lib/audioEngine';
+import { powerManager } from '../lib/powerManager';
 import { usePlayerStore } from '../store/playerStore';
 import { FluidSelect } from './ui/FluidSelect';
 
@@ -191,20 +192,29 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
     if (!ctx) return;
 
     let rafId: number | null = null;
+    let wakeMeasureRaf: number | null = null;
     const barCount = 44;
     const smooth = new Float32Array(barCount);
 
     const resize = () => {
+      if (powerManager.isSleeping()) return;
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
       canvas.width = Math.max(240, Math.floor(rect.width * dpr));
       canvas.height = Math.max(100, Math.floor(rect.height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    resize();
+    if (!powerManager.isSleeping()) {
+      resize();
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     window.addEventListener('resize', resize);
 
     const drawFrame = () => {
+      if (powerManager.isSleeping() || canvas.width === 0 || canvas.height === 0) return;
       const w = canvas.clientWidth || 560;
       const h = canvas.clientHeight || 168;
       ctx.clearRect(0, 0, w, h);
@@ -236,32 +246,49 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
 
     const render = () => {
       rafId = null;
-      if (eqResponseView !== 'spectrum' || !isPlaying || document.hidden) return;
+      if (eqResponseView !== 'spectrum' || !isPlaying || powerManager.isSleeping()) return;
       drawFrame();
       rafId = window.requestAnimationFrame(render);
     };
 
-    drawFrame();
-    if (eqResponseView === 'spectrum' && isPlaying && !document.hidden) {
-      rafId = window.requestAnimationFrame(render);
+    if (!powerManager.isSleeping()) {
+      drawFrame();
+      if (eqResponseView === 'spectrum' && isPlaying) {
+        rafId = window.requestAnimationFrame(render);
+      }
     }
 
-    const onVisibility = () => {
-      if (document.hidden) {
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
-      } else if (eqResponseView === 'spectrum' && isPlaying && rafId === null) {
-        rafId = window.requestAnimationFrame(render);
+        if (wakeMeasureRaf !== null) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = null;
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      } else {
+        if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = null;
+          if (powerManager.isSleeping()) return;
+          resize();
+          drawFrame();
+          if (eqResponseView === 'spectrum' && isPlaying && rafId === null) {
+            rafId = window.requestAnimationFrame(render);
+          }
+        });
       }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
+    });
 
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
       window.removeEventListener('resize', resize);
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubPower();
     };
   }, [eqResponseView, isPlaying, accentColor, secondaryColor]);
 

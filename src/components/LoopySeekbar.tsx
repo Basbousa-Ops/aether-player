@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { animate, type AnimationPlaybackControls } from 'motion/react';
 import { Plus, Repeat2, Scissors, Trash2, X } from 'lucide-react';
 import { audioEngine } from '../lib/audioEngine';
 import { formatSec, formatSecPrecise, formatTime } from '../lib/format';
 import { computeRubberBand, SPRING_SCRUB_CLICK } from '../lib/motion';
+import { powerManager } from '../lib/powerManager';
 import { usePlayerStore } from '../store/playerStore';
 import type { SkipZone } from '../types/aether';
 import { FluidPopover } from './ui/FluidPopover';
@@ -16,6 +17,62 @@ interface LoopySeekbarProps {
 
 type DragTarget = 'seek' | 'a' | 'b' | null;
 
+export function generateFallbackWaveform(
+  seedKey: string,
+  durationMs: number,
+  count = 120,
+): number[] {
+  const safeCount = Math.max(1, Math.floor(count));
+  const durSec = Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs / 1000) : 0;
+  const seedStr = `${seedKey}:${durSec}`;
+
+  // FNV-1a 32-bit hash
+  let h = 0x811c9dc5;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  let state = (h >>> 0) || 0x9e3779b9;
+
+  // Mulberry32 PRNG returning [0, 1)
+  const nextRand = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const phraseFreq1 = 2.0 + nextRand() * 2.5;
+  const phrasePhase1 = nextRand() * Math.PI * 2;
+  const phraseFreq2 = 5.0 + nextRand() * 4.5;
+  const phrasePhase2 = nextRand() * Math.PI * 2;
+  const beatFreq = 14.0 + nextRand() * 10.0;
+  const beatPhase = nextRand() * Math.PI * 2;
+
+  const bars: number[] = new Array(safeCount);
+  let prev = 0.5;
+  for (let i = 0; i < safeCount; i++) {
+    const t = safeCount > 1 ? i / (safeCount - 1) : 0.5;
+    const intro = t < 0.1 ? 0.38 + 0.62 * Math.sin((t / 0.1) * (Math.PI * 0.5)) : 1;
+    const outro = t > 0.88 ? 0.35 + 0.65 * Math.sin(((1 - t) / 0.12) * (Math.PI * 0.5)) : 1;
+    const taper = Math.min(intro, outro);
+
+    const macro = 0.54 + 0.24 * Math.sin(t * Math.PI * phraseFreq1 + phrasePhase1);
+    const meso = 0.12 * Math.sin(t * Math.PI * phraseFreq2 + phrasePhase2);
+    const pulse = 0.08 * Math.sin(t * Math.PI * beatFreq + beatPhase);
+    const noise = (nextRand() - 0.5) * 0.3;
+
+    const raw = (macro + meso + pulse + noise) * taper;
+    const smoothed = prev * 0.22 + raw * 0.78;
+    prev = smoothed;
+
+    const clamped = Math.max(0, Math.min(1, smoothed));
+    bars[i] = Math.round(24 + clamped * (235 - 24));
+  }
+
+  return bars;
+}
+
 export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
   showLoopyControls = true,
   compact = false,
@@ -26,6 +83,9 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const trackBeatMap = usePlayerStore((s) => s.trackBeatMap);
   const loopy = usePlayerStore((s) => s.loopy);
+  const accentColor = usePlayerStore((s) => s.accentColor);
+  const secondaryColor = usePlayerStore((s) => s.secondaryColor);
+  const glassPrefs = usePlayerStore((s) => s.glassPrefs);
   const seekTo = usePlayerStore((s) => s.seekTo);
   const updateLoopy = usePlayerStore((s) => s.updateLoopy);
   const clearLoopy = usePlayerStore((s) => s.clearLoopy);
@@ -41,6 +101,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
   const [isHovered, setIsHovered] = useState(false);
   const [hoverFrac, setHoverFrac] = useState<number | null>(null);
   const [skipPopoverOpen, setSkipPopoverOpen] = useState(false);
+  const [trackWidth, setTrackWidth] = useState<number>(compact ? 240 : 480);
 
   // Skip zone creation form state
   const [skipStartStr, setSkipStartStr] = useState('0');
@@ -50,32 +111,151 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const trackShellRef = useRef<HTMLDivElement | null>(null);
   const fillRef = useRef<HTMLDivElement | null>(null);
-  const wavePlayedRef = useRef<HTMLDivElement | null>(null);
+  const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragTarget>(null);
   dragRef.current = dragTarget;
 
+  const [themeTick, setThemeTick] = useState(0);
+
   const currentFracRef = useRef(0);
+  const lastDprRef = useRef(0);
+  const waveformRef = useRef<number[] | null>(null);
+  const isHoveredRef = useRef(isHovered);
+  isHoveredRef.current = isHovered;
+  const accentColorRef = useRef(accentColor);
+  accentColorRef.current = accentColor;
+  const secondaryColorRef = useRef(secondaryColor);
+  secondaryColorRef.current = secondaryColor;
   const startXRef = useRef(0);
   const hasMovedRef = useRef(false);
   const overdragRef = useRef(0);
   const fracAnimRef = useRef<AnimationPlaybackControls | null>(null);
   const overdragAnimRef = useRef<AnimationPlaybackControls | null>(null);
 
-  const applyFracToDom = useCallback((frac: number) => {
-    const f = Math.max(0, Math.min(1, frac));
-    currentFracRef.current = f;
-    if (fillRef.current) {
-      fillRef.current.style.transform = `scaleX(${f})`;
+  const drawWaveform = useCallback((frac: number) => {
+    if (powerManager.isSleeping()) return;
+    const canvas = waveCanvasRef.current;
+    const bars = waveformRef.current;
+    if (!canvas || !bars || bars.length === 0) return;
+
+    const w = Math.max(1, canvas.clientWidth || trackRef.current?.clientWidth || 1);
+    const h = Math.max(1, canvas.clientHeight || 20);
+    const dpr = Math.max(1, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 3));
+    const targetW = Math.max(1, Math.floor(w * dpr));
+    const targetH = Math.max(1, Math.floor(h * dpr));
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (canvas.width !== targetW || canvas.height !== targetH || lastDprRef.current !== dpr) {
+      if (canvas.width !== targetW) canvas.width = targetW;
+      if (canvas.height !== targetH) canvas.height = targetH;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lastDprRef.current = dpr;
     }
-    if (wavePlayedRef.current) {
-      wavePlayedRef.current.style.clipPath = `inset(0 ${((1 - f) * 100).toFixed(3)}% 0 0)`;
-    }
-    if (thumbRef.current && trackRef.current) {
-      const x = f * trackRef.current.clientWidth;
-      thumbRef.current.style.transform = `translate3d(${x}px, -50%, 0)`;
+    ctx.clearRect(0, 0, w, h);
+
+    const f = Number.isFinite(frac) ? Math.max(0, Math.min(1, frac)) : 0;
+    const slotW = w / bars.length;
+    const gap = Math.max(0.8, Math.min(1.4, slotW * 0.31));
+    const barW = Math.max(1.2, slotW - gap);
+    const radius = barW * 0.5;
+
+    const appendBarsPath = () => {
+      ctx.beginPath();
+      const hasNativeRoundRect = typeof ctx.roundRect === 'function';
+      for (let i = 0; i < bars.length; i++) {
+        const val = bars[i];
+        const barH = Math.max(3.2, Math.min(18, (val / 255) * 18));
+        const x = i * slotW + gap * 0.5;
+        const y = (h - barH) * 0.5;
+        const r = Math.min(radius, barW * 0.5, barH * 0.5);
+        if (hasNativeRoundRect) {
+          ctx.roundRect(x, y, barW, barH, r);
+        } else {
+          ctx.moveTo(x + r, y);
+          ctx.lineTo(x + barW - r, y);
+          ctx.arcTo(x + barW, y, x + barW, y + r, r);
+          ctx.lineTo(x + barW, y + barH - r);
+          ctx.arcTo(x + barW, y + barH, x + barW - r, y + barH, r);
+          ctx.lineTo(x + r, y + barH);
+          ctx.arcTo(x, y + barH, x, y + barH - r, r);
+          ctx.lineTo(x, y + r);
+          ctx.arcTo(x, y, x + r, y, r);
+          ctx.closePath();
+        }
+      }
+    };
+
+    // Pass 1: Crisp unplayed bars across full width
+    appendBarsPath();
+    ctx.fillStyle = isHoveredRef.current
+      ? 'rgba(255, 255, 255, 0.44)'
+      : 'rgba(255, 255, 255, 0.30)';
+    ctx.fill();
+
+    // Pass 2: Played bars clipped to [0, w * f] with accent -> secondary vertical gradient
+    if (f > 0) {
+      let resolvedAccent = accentColorRef.current || '#f9a8b8';
+      let resolvedSecondary = secondaryColorRef.current || '#c084fc';
+      try {
+        if (typeof document !== 'undefined') {
+          const styleTarget = canvas || trackRef.current || document.body;
+          const cs = styleTarget ? getComputedStyle(styleTarget) : null;
+          const rootCs = document.documentElement ? getComputedStyle(document.documentElement) : null;
+          const cssAccent =
+            cs?.getPropertyValue('--aether-accent').trim() ||
+            rootCs?.getPropertyValue('--aether-accent').trim();
+          const cssSecondary =
+            cs?.getPropertyValue('--aether-secondary').trim() ||
+            rootCs?.getPropertyValue('--aether-secondary').trim();
+          if (cssAccent) resolvedAccent = cssAccent;
+          if (cssSecondary) resolvedSecondary = cssSecondary;
+        }
+      } catch {
+        // Fallback to store color refs
+      }
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, w * f, h);
+      ctx.clip();
+
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      try {
+        grad.addColorStop(0, resolvedAccent);
+      } catch {
+        grad.addColorStop(0, '#f9a8b8');
+      }
+      try {
+        grad.addColorStop(1, resolvedSecondary);
+      } catch {
+        grad.addColorStop(1, '#c084fc');
+      }
+
+      appendBarsPath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.restore();
     }
   }, []);
+
+  const applyFracToDom = useCallback(
+    (frac: number) => {
+      const f = Number.isFinite(frac) ? Math.max(0, Math.min(1, frac)) : 0;
+      currentFracRef.current = f;
+      if (fillRef.current) {
+        fillRef.current.style.transform = `scaleX(${f})`;
+      }
+      drawWaveform(f);
+      if (thumbRef.current && trackRef.current) {
+        const x = f * trackRef.current.clientWidth;
+        thumbRef.current.style.transform = `translate3d(${x}px, -50%, 0)`;
+      }
+    },
+    [drawWaveform],
+  );
 
   const applyOverdragToDom = useCallback((px: number) => {
     overdragRef.current = px;
@@ -86,7 +266,9 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
 
   const applyProgressToDom = useCallback(
     (posMs: number, durMs: number) => {
-      const frac = durMs > 0 ? Math.max(0, Math.min(1, posMs / durMs)) : 0;
+      const safePos = Number.isFinite(posMs) ? posMs : 0;
+      const frac =
+        durMs > 0 && Number.isFinite(durMs) ? Math.max(0, Math.min(1, safePos / durMs)) : 0;
       applyFracToDom(frac);
     },
     [applyFracToDom],
@@ -94,13 +276,97 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
 
   useEffect(() => {
     const el = trackRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      applyFracToDom(currentFracRef.current);
+    if (!el) return;
+    const syncWidth = () => {
+      const w = el.clientWidth;
+      if (w > 0) {
+        setTrackWidth((prev) => (Math.abs(w - prev) >= 8 ? w : prev));
+      }
+    };
+    const syncCanvasSize = () => {
+      if (powerManager.isSleeping() || powerManager.isPanelAnimating()) return;
+      const canvas = waveCanvasRef.current;
+      if (!canvas) return;
+      const cw = Math.max(1, canvas.clientWidth || el.clientWidth || 1);
+      const ch = Math.max(1, canvas.clientHeight || 20);
+      const dpr = Math.max(1, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 3));
+      const targetW = Math.max(1, Math.floor(cw * dpr));
+      const targetH = Math.max(1, Math.floor(ch * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH || lastDprRef.current !== dpr) {
+        if (canvas.width !== targetW) canvas.width = targetW;
+        if (canvas.height !== targetH) canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+        lastDprRef.current = dpr;
+      }
+    };
+    if (!powerManager.isSleeping()) {
+      syncWidth();
+      syncCanvasSize();
+    } else if (waveCanvasRef.current) {
+      waveCanvasRef.current.width = 0;
+      waveCanvasRef.current.height = 0;
+      lastDprRef.current = 0;
+    }
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (powerManager.isSleeping() || powerManager.isPanelAnimating()) return;
+        syncWidth();
+        syncCanvasSize();
+        applyFracToDom(currentFracRef.current);
+      });
+      ro.observe(el);
+    }
+    const unsubPanelAnim = powerManager.subscribePanelAnimating((animating) => {
+      if (!animating && !powerManager.isSleeping()) {
+        syncWidth();
+        syncCanvasSize();
+        applyFracToDom(currentFracRef.current);
+      }
     });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [applyFracToDom]);
+    let wakeMeasureRaf = 0;
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
+        if (wakeMeasureRaf) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = 0;
+        }
+        if (waveCanvasRef.current) {
+          waveCanvasRef.current.width = 0;
+          waveCanvasRef.current.height = 0;
+          lastDprRef.current = 0;
+        }
+      } else {
+        if (wakeMeasureRaf) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = 0;
+          if (powerManager.isSleeping()) return;
+          syncWidth();
+          syncCanvasSize();
+          const curMs = audioEngine.getCurrentTimeMs();
+          livePosMsRef.current = curMs;
+          applyProgressToDom(curMs, durationMsRef.current);
+          const nextSec = Math.floor(curMs / 1000);
+          setDisplayedSec((prev) => (prev === nextSec ? prev : nextSec));
+        });
+      }
+    });
+    return () => {
+      if (wakeMeasureRaf) window.cancelAnimationFrame(wakeMeasureRaf);
+      ro?.disconnect();
+      unsubPower();
+      unsubPanelAnim();
+    };
+  }, [applyFracToDom, applyProgressToDom]);
+
+  useEffect(() => {
+    const onThemeChanged = () => setThemeTick((t) => t + 1);
+    window.addEventListener('aether-theme-changed', onThemeChanged);
+    return () => window.removeEventListener('aether-theme-changed', onThemeChanged);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -121,6 +387,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
 
   useEffect(() => {
     return audioEngine.subscribeTime((ms) => {
+      if (powerManager.isSleeping()) return;
       if (dragRef.current !== 'seek') {
         livePosMsRef.current = ms;
         if (!fracAnimRef.current) {
@@ -327,15 +594,64 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
       : null;
   const hasLoopBand = aPct !== null && bPct !== null && bPct > aPct;
   const skipZones = loopy?.skip_zones ?? [];
-  const waveform =
+  const rawWaveform =
     trackBeatMap && trackBeatMap.track_id === currentTrack?.id && (trackBeatMap.waveform?.length ?? 0) > 0
       ? trackBeatMap.waveform!
       : null;
 
+  const durationSecRounded =
+    Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs / 1000) : 0;
+  const fallbackWaveform = useMemo(() => {
+    if (!currentTrack) return null;
+    return generateFallbackWaveform(currentTrack.id, durationSecRounded * 1000, 120);
+  }, [currentTrack, durationSecRounded]);
+
+  const sourceWaveform = rawWaveform ?? fallbackWaveform;
+
+  // Adapt bar density to the live seekbar width (~3.5px per bar+gap) so compact bars
+  // never collapse to subpixel widths where unplayed bars vanish.
+  const waveform = useMemo(() => {
+    if (!sourceWaveform || sourceWaveform.length === 0) return null;
+    const targetCount = Math.max(28, Math.min(sourceWaveform.length, Math.floor(trackWidth / 3.5)));
+    if (targetCount >= sourceWaveform.length) return sourceWaveform;
+    const out: number[] = new Array(targetCount);
+    const step = sourceWaveform.length / targetCount;
+    for (let i = 0; i < targetCount; i++) {
+      const start = Math.floor(i * step);
+      const end = Math.max(start + 1, Math.min(sourceWaveform.length, Math.ceil((i + 1) * step)));
+      let peak = 0;
+      for (let j = start; j < end; j++) {
+        if (sourceWaveform[j] > peak) peak = sourceWaveform[j];
+      }
+      out[i] = peak;
+    }
+    return out;
+  }, [sourceWaveform, trackWidth]);
+
+  waveformRef.current = waveform;
+
+  const hasWaveform = Boolean(waveform && waveform.length > 0);
+
+  useLayoutEffect(() => {
+    if (!hasWaveform) return;
+    drawWaveform(currentFracRef.current);
+  }, [
+    hasWaveform,
+    waveform,
+    accentColor,
+    secondaryColor,
+    glassPrefs,
+    isHovered,
+    trackWidth,
+    currentTrack?.id,
+    themeTick,
+    drawWaveform,
+  ]);
+
   return (
-    <div className={`w-full select-none ${className}`}>
+    <div dir="ltr" className={`w-full select-none ${className}`}>
       {/* Timeline Row */}
-      <div className="flex items-center gap-2.5">
+      <div dir="ltr" className="flex items-center gap-2.5">
         <span className="w-10 text-right font-mono text-[11px] tabular-nums text-white/55">
           {formatTime(displayPosMs)}
         </span>
@@ -368,8 +684,14 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
             style={{ willChange: 'transform' }}
           >
             {waveform ? (
-              /* Dual-layer subtle waveform progress bar (0 React re-renders per tick) */
+              /* Single high-DPI <canvas> waveform progress bar (0 React re-renders per tick) */
               <div className="relative h-5 w-full overflow-hidden">
+                <canvas
+                  ref={waveCanvasRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+                />
+
                 {/* Skip Zone Stripes */}
                 {durationSec > 0 &&
                   skipZones.map((zone) => {
@@ -382,7 +704,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
                       <div
                         key={zone.id}
                         title={`Skip Zone${zone.label ? ` (${zone.label})` : ''}: ${formatSec(zone.start_sec)} – ${formatSec(zone.end_sec)}`}
-                        className="skip-zone-stripes pointer-events-none absolute inset-y-0.5 z-10 rounded-sm border border-rose-400/60"
+                        className="skip-zone-stripes pointer-events-none absolute inset-y-0.5 z-20 rounded-sm border border-rose-400/60"
                         style={{ left: `${left}%`, width: `${width}%` }}
                       />
                     );
@@ -391,7 +713,7 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
                 {/* Loopy A-B Region Highlight */}
                 {hasLoopBand && (
                   <div
-                    className={`pointer-events-none absolute inset-y-0.5 z-10 rounded-sm transition-opacity ${
+                    className={`pointer-events-none absolute inset-y-0.5 z-20 rounded-sm transition-opacity ${
                       loopy?.loop_enabled ? 'opacity-90' : 'opacity-40'
                     }`}
                     style={{
@@ -402,45 +724,6 @@ export const LoopySeekbar: React.FC<LoopySeekbarProps> = ({
                     }}
                   />
                 )}
-
-                {/* Unplayed waveform layer */}
-                <div className="pointer-events-none absolute inset-0 flex items-center gap-[1px]">
-                  {waveform.map((val, i) => {
-                    const hPct = Math.max(14, Math.round((val / 255) * 100));
-                    return (
-                      <span
-                        key={i}
-                        className="flex-1 rounded-full bg-white/[0.18]"
-                        style={{ height: `${hPct}%` }}
-                      />
-                    );
-                  })}
-                </div>
-
-                {/* Played waveform layer clipped via clipPath in applyFracToDom */}
-                <div
-                  ref={wavePlayedRef}
-                  className="pointer-events-none absolute inset-0 z-20 flex items-center gap-[1px]"
-                  style={{
-                    clipPath: `inset(0 ${((1 - currentFracRef.current) * 100).toFixed(3)}% 0 0)`,
-                    willChange: 'clip-path',
-                  }}
-                >
-                  {waveform.map((val, i) => {
-                    const hPct = Math.max(14, Math.round((val / 255) * 100));
-                    return (
-                      <span
-                        key={i}
-                        className="flex-1 rounded-full"
-                        style={{
-                          height: `${hPct}%`,
-                          background:
-                            'linear-gradient(180deg, var(--aether-accent), var(--aether-secondary))',
-                        }}
-                      />
-                    );
-                  })}
-                </div>
               </div>
             ) : (
               /* Base Glass Track: 8px inner track scaled via GPU scaleY(0.5 -> 1) for 4px -> 8px expansion */

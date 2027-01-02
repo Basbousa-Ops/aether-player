@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getThumbnailUrl, hexToRgb } from '../lib/format';
+import { AmbientShaderRenderer } from '../lib/ambientShader';
 import { audioEngine } from '../lib/audioEngine';
+import { getThumbnailUrl, hexToRgb } from '../lib/format';
+import { powerManager } from '../lib/powerManager';
 import {
   applyGlassPrefsToDom,
   loadGlassPrefs,
@@ -160,8 +162,11 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
   const performanceSettings = usePlayerStore((s) => s.performanceSettings);
 
   const [prefs, setPrefs] = useState<GlassPrefs>(() => storeGlassPrefs || loadGlassPrefs());
+  const [glUnavailable, setGlUnavailable] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const blurCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wakeLoopRef = useRef<(() => void) | null>(null);
+  const pausedIdleUntilRef = useRef<number>(performance.now() + 1500);
   const animStateRef = useRef({
     t: 0,
     velocity: 0.28,
@@ -175,6 +180,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     sb: 153,
     rgbInit: false,
     barPeaks: new Float32Array(32),
+    shaderBars: new Float32Array(32),
   });
   const liveConfigRef = useRef({
     sceneId: prefs.sceneId,
@@ -186,6 +192,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     sg: 72,
     sb: 153,
     isPlaying,
+    profile: performanceSettings.profile ?? 'balanced',
     frameRateLimit: performanceSettings.frameRateLimit,
     autoPerformance: performanceSettings.autoPerformance,
     energySaver: performanceSettings.energySaver,
@@ -208,24 +215,6 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     };
     window.addEventListener('aether-theme-changed', onThemeChange);
     return () => window.removeEventListener('aether-theme-changed', onThemeChange);
-  }, []);
-
-  // Sync document.hidden to <html data-window-hidden="true"> so CSS animations pause when hidden
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const syncHiddenAttr = () => {
-      if (document.hidden) {
-        document.documentElement.setAttribute('data-window-hidden', 'true');
-      } else {
-        document.documentElement.removeAttribute('data-window-hidden');
-      }
-    };
-    syncHiddenAttr();
-    document.addEventListener('visibilitychange', syncHiddenAttr);
-    return () => {
-      document.removeEventListener('visibilitychange', syncHiddenAttr);
-      document.documentElement.removeAttribute('data-window-hidden');
-    };
   }, []);
 
   const allPalettes = [...OVERGLOW_THEMES, ...(prefs.customColorThemes ?? [])];
@@ -257,10 +246,22 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     sg,
     sb,
     isPlaying,
+    profile: performanceSettings.profile ?? 'balanced',
     frameRateLimit: performanceSettings.frameRateLimit,
     autoPerformance: performanceSettings.autoPerformance,
     energySaver: performanceSettings.energySaver,
   };
+
+  // Reset the 1500ms Auto-Static Idle window whenever playback pauses OR accent/secondary/sceneId changes while paused;
+  // also wake the loop if autoPerformance is toggled off while paused/idle.
+  useEffect(() => {
+    if (!isPlaying) {
+      pausedIdleUntilRef.current = performance.now() + 1500;
+    }
+    if (!powerManager.isSleeping()) {
+      wakeLoopRef.current?.();
+    }
+  }, [isPlaying, accent, secondary, prefs.sceneId, performanceSettings.autoPerformance]);
 
   const isThemeBgMode = !forceMusicBackground && prefs.backgroundMode === 'theme';
   const customBackground = ec.background;
@@ -346,33 +347,77 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
   }
 
   // Optional live audio-reactive scene canvas when scene != 'calm'
-  // Persistent phase/color/energy state ensures play/pause & track changes glide seamlessly with zero jumps
+  // Uses GPU WebGL2/WebGL1 shader when enabled & supported, with seamless 2D Canvas fallback
   const isCanvasActive = prefs.sceneId !== 'calm';
+  const wantGpuShader =
+    isCanvasActive &&
+    performanceSettings.gpuAcceleratedScenes !== false &&
+    !glUnavailable;
+
   useEffect(() => {
     if (!isCanvasActive) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+
+    let shaderRenderer: AmbientShaderRenderer | null = null;
+    let ctx: CanvasRenderingContext2D | null = null;
+
+    if (wantGpuShader) {
+      shaderRenderer = AmbientShaderRenderer.create(canvas);
+      if (!shaderRenderer) {
+        setGlUnavailable(true);
+        return;
+      }
+    } else {
+      ctx = canvas.getContext('2d');
+      if (!ctx) return;
+    }
 
     let raf = 0;
+    let wakeMeasureRaf = 0;
     let lastDrawAt = performance.now();
     const state = animStateRef.current;
     const barPeaks = state.barPeaks;
-
-    const resScale = performanceSettings.energySaver ? 0.35 : 0.5;
+    const shaderBars = state.shaderBars;
+    const profile = performanceSettings.profile ?? 'balanced';
+    const resScale = wantGpuShader
+      ? performanceSettings.energySaver || profile === 'ultra_light'
+        ? 0.45
+        : 0.65
+      : performanceSettings.energySaver || profile === 'ultra_light'
+        ? 0.35
+        : 0.5;
 
     const resize = () => {
-      canvas.width = Math.max(240, Math.floor(window.innerWidth * resScale));
-      canvas.height = Math.max(150, Math.floor(window.innerHeight * resScale));
+      if (powerManager.isSleeping()) return;
+      const rect = canvas.getBoundingClientRect();
+      const cssW = Math.max(1, Math.ceil(rect.width || window.innerWidth));
+      const cssH = Math.max(1, Math.ceil(rect.height || window.innerHeight));
+      if (shaderRenderer) {
+        shaderRenderer.resize(cssW, cssH, resScale);
+      } else {
+        canvas.width = Math.max(240, Math.ceil(cssW * resScale));
+        canvas.height = Math.max(150, Math.ceil(cssH * resScale));
+      }
     };
-    resize();
+
+    if (!powerManager.isSleeping()) {
+      resize();
+    } else {
+      if (shaderRenderer) shaderRenderer.releaseBackingStore();
+      else {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }
     window.addEventListener('resize', resize);
 
     const drawFrame = (dtSec: number) => {
+      if (powerManager.isSleeping()) return;
       const cfg = liveConfigRef.current;
       const w = canvas.width;
       const h = canvas.height;
+      if (w <= 0 || h <= 0) return;
 
       if (!state.rgbInit) {
         state.ar = cfg.ar;
@@ -417,9 +462,40 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       state.velocity += (targetVelocity - state.velocity) * velocityLerp;
       state.t += dtSec * state.velocity;
       const t = state.t;
-
-      ctx.clearRect(0, 0, w, h);
       const scene = cfg.sceneId;
+
+      if (shaderRenderer) {
+        if (scene === 'bars') {
+          const spec = cfg.isPlaying ? audioEngine.getSpectrum(32) : null;
+          const barLerp = 1 - Math.exp(-dtSec * (cfg.isPlaying ? 12 : 4));
+          for (let i = 0; i < 32; i++) {
+            const centerBias = 1 - Math.abs((i / 31) * 2 - 1) * 0.35;
+            const idleWave =
+              0.08 +
+              (0.5 + 0.35 * Math.sin(t * 2.1 + i * 0.42) + 0.15 * Math.cos(t * 3.4 - i * 0.78)) *
+                0.22 *
+                centerBias;
+            const targetVal = spec ? Math.max(idleWave * 0.4, (spec[i] ?? 0) * 0.9) : idleWave;
+            shaderBars[i] += (targetVal - shaderBars[i]) * barLerp;
+          }
+        }
+        shaderRenderer.render({
+          sceneId: scene,
+          time: t,
+          energy,
+          ar,
+          ag,
+          ab,
+          sr,
+          sg,
+          sb,
+          bars: scene === 'bars' ? shaderBars : null,
+        });
+        return;
+      }
+
+      if (!ctx) return;
+      ctx.clearRect(0, 0, w, h);
 
       if (scene === 'aurora') {
         // Vertical shimmering northern-lights curtains
@@ -888,21 +964,48 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       }
     };
 
+    const getTargetFps = () => {
+      const cfg = liveConfigRef.current;
+      let baseCap =
+        cfg.frameRateLimit === '90'
+          ? 90
+          : cfg.frameRateLimit === '60'
+            ? 60
+            : cfg.profile === 'ultra_light'
+              ? 24
+              : cfg.profile === 'balanced'
+                ? 30
+                : 60;
+      if (cfg.energySaver) {
+        baseCap = Math.min(baseCap, cfg.profile === 'ultra_light' ? 24 : 30);
+      }
+      return baseCap;
+    };
+
+    const shouldStopForIdle = (now: number) => {
+      const cfg = liveConfigRef.current;
+      return !cfg.isPlaying && cfg.autoPerformance && !cfg.reduceMotion && now >= pausedIdleUntilRef.current;
+    };
+
     const loop = (now: number) => {
       raf = 0;
       const cfg = liveConfigRef.current;
-      if (document.hidden || cfg.reduceMotion) return;
-      const targetFps = cfg.energySaver
-        ? 30
-        : cfg.frameRateLimit === '90'
-          ? 90
-          : cfg.frameRateLimit === 'adaptive'
-            ? cfg.autoPerformance && !cfg.isPlaying
-              ? state.playFactor > 0.03
-                ? 24 + 36 * state.playFactor
-                : 24
-              : 60
-            : 60;
+      if (powerManager.isSleeping() || cfg.reduceMotion || powerManager.isPanelAnimating()) return;
+
+      if (shouldStopForIdle(now)) {
+        // Snap RGB/energy cleanly to rest and render one final static resting frame, then stop rAF (0% CPU/GPU)
+        state.ar = cfg.ar;
+        state.ag = cfg.ag;
+        state.ab = cfg.ab;
+        state.sr = cfg.sr;
+        state.sg = cfg.sg;
+        state.sb = cfg.sb;
+        state.playFactor = 0;
+        drawFrame(1 / 60);
+        return;
+      }
+
+      const targetFps = getTargetFps();
       const minFrameMs = 1000 / targetFps;
       const elapsedMs = now - lastDrawAt;
       if (elapsedMs >= minFrameMs - 1.5) {
@@ -913,36 +1016,106 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       raf = window.requestAnimationFrame(loop);
     };
 
-    drawFrame(1 / 60);
-    if (!liveConfigRef.current.reduceMotion && !document.hidden) {
+    const startLoop = () => {
+      if (raf || powerManager.isSleeping() || powerManager.isPanelAnimating() || liveConfigRef.current.reduceMotion) return;
+      lastDrawAt = performance.now();
       raf = window.requestAnimationFrame(loop);
+    };
+
+    wakeLoopRef.current = () => {
+      if (powerManager.isSleeping() || powerManager.isPanelAnimating()) return;
+      if (canvas.width === 0 || canvas.height === 0) resize();
+      if (liveConfigRef.current.reduceMotion) {
+        drawFrame(1 / 60);
+        return;
+      }
+      startLoop();
+    };
+
+    if (!powerManager.isSleeping()) {
+      drawFrame(1 / 60);
+      if (!liveConfigRef.current.reduceMotion && !shouldStopForIdle(performance.now())) {
+        startLoop();
+      }
     }
 
-    const onVisibility = () => {
-      if (document.hidden) {
+    if (shaderRenderer) {
+      shaderRenderer.setOnContextRestored(() => {
+        if (powerManager.isSleeping()) return;
+        resize();
+        drawFrame(1 / 60);
+        if (!liveConfigRef.current.reduceMotion && !shouldStopForIdle(performance.now())) {
+          startLoop();
+        }
+      });
+    }
+
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
         if (raf) {
           window.cancelAnimationFrame(raf);
           raf = 0;
         }
-      } else if (!liveConfigRef.current.reduceMotion && !raf) {
-        lastDrawAt = performance.now();
-        raf = window.requestAnimationFrame(loop);
+        if (wakeMeasureRaf) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = 0;
+        }
+        if (shaderRenderer) {
+          shaderRenderer.releaseBackingStore();
+        } else {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      } else {
+        if (wakeMeasureRaf) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = 0;
+          if (powerManager.isSleeping()) return;
+          resize();
+          drawFrame(1 / 60);
+          if (!liveConfigRef.current.reduceMotion && !shouldStopForIdle(performance.now())) {
+            startLoop();
+          }
+        });
       }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
+    });
+
+    const unsubPanelAnim = powerManager.subscribePanelAnimating((animating) => {
+      if (animating) {
+        if (raf) {
+          window.cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else if (!powerManager.isSleeping()) {
+        wakeLoopRef.current?.();
+      }
+    });
 
     return () => {
+      wakeLoopRef.current = null;
       if (raf) window.cancelAnimationFrame(raf);
+      if (wakeMeasureRaf) window.cancelAnimationFrame(wakeMeasureRaf);
       window.removeEventListener('resize', resize);
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubPower();
+      unsubPanelAnim();
+      if (shaderRenderer) {
+        shaderRenderer.dispose();
+      }
     };
-  }, [isCanvasActive, prefs.reduceMotion, performanceSettings.energySaver]);
+  }, [
+    isCanvasActive,
+    wantGpuShader,
+    prefs.reduceMotion,
+    performanceSettings.energySaver,
+    performanceSettings.profile,
+  ]);
 
-  const canvasBlurClass = SOFT_BLUR_SCENES.has(prefs.sceneId)
-    ? performanceSettings.energySaver
-      ? 'blur-[8px]'
-      : 'blur-[14px]'
-    : 'blur-none';
+  const canvasBlurClass =
+    !wantGpuShader && SOFT_BLUR_SCENES.has(prefs.sceneId)
+      ? performanceSettings.energySaver
+        ? 'blur-[8px]'
+        : 'blur-[14px]'
+      : 'blur-none';
 
   return (
     <div
@@ -961,14 +1134,15 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
         ref={blurCanvasRef}
         width={96}
         height={64}
-        className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-700 ${
+        className={`pointer-events-none absolute inset-0 block h-full w-full object-cover transition-opacity duration-700 ${
           blurredArtUrl ? 'opacity-[0.30]' : 'opacity-0'
         }`}
       />
       {prefs.sceneId !== 'calm' && (
         <canvas
+          key={wantGpuShader ? 'gl-scene' : '2d-scene'}
           ref={canvasRef}
-          className={`relative h-full w-full opacity-80 ${canvasBlurClass}`}
+          className={`pointer-events-none absolute inset-0 block h-full w-full opacity-80 ${canvasBlurClass}`}
         />
       )}
     </div>

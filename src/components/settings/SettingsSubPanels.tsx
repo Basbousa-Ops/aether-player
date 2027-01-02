@@ -3,10 +3,11 @@ import {
   Activity,
   Check,
   CheckCircle2,
-  Chrome,
   Copy,
   Cpu,
   Disc3,
+  Download,
+  ExternalLink,
   FileText,
   FolderOpen,
   FolderPlus,
@@ -28,7 +29,6 @@ import {
   Settings,
   Shield,
   Sliders,
-  Sparkles,
   Trash2,
   User,
   Volume2,
@@ -37,7 +37,12 @@ import {
 } from 'lucide-react';
 import { audioEngine } from '../../lib/audioEngine';
 import { getThumbnailUrl } from '../../lib/format';
-import { detectActiveGlassPreset, GLASS_PRESETS, OVERGLOW_THEMES } from '../../lib/themes';
+import {
+  BEAT_PULSE_INTENSITIES,
+  detectActiveGlassPreset,
+  GLASS_PRESETS,
+  OVERGLOW_THEMES,
+} from '../../lib/themes';
 import {
   APP_FONTS,
   DEFAULT_SHORTCUT_DEFS,
@@ -47,9 +52,11 @@ import {
   MUSIC_VIBE_PRESETS,
 } from '../../lib/vibes';
 import { api, isTauriEnv } from '../../lib/tauri';
-import { applyDocumentLanguage, SUPPORTED_LANGUAGES, t } from '../../lib/i18n';
+import { useWindowSleeping } from '../../lib/powerManager';
+import { applyDocumentLanguage, useT } from '../../lib/i18n';
 import { usePlayerStore } from '../../store/playerStore';
 import type {
+  AppResourceUsage,
   ArtworkQuality,
   CacheLimitMb,
   DiscordShowAs,
@@ -57,6 +64,9 @@ import type {
   GlassPresetId,
   LyricsHighlightMode,
   LyricsTextSize,
+  MemoryTrimResult,
+  PerformanceProfile,
+  Playlist,
   ProxyType,
   RepeatMode,
   SettingsTab,
@@ -73,6 +83,7 @@ import { SpringToggle } from '../ui/SpringToggle';
 export interface SettingsTabMeta {
   id: SettingsTab;
   label: string;
+  labelKey: string;
   squircleClass: string;
   icon: React.ReactNode;
 }
@@ -81,60 +92,70 @@ export const OVERGLOW_SETTINGS_TABS: SettingsTabMeta[] = [
   {
     id: 'general',
     label: 'General',
+    labelKey: 'settings.general',
     squircleClass: 'bg-slate-500 text-white',
     icon: <Settings className="h-3.5 w-3.5" />,
   },
   {
     id: 'playback',
     label: 'Playback',
+    labelKey: 'settings.playback',
     squircleClass: 'bg-pink-500 text-white',
     icon: <Play className="h-3.5 w-3.5 fill-current" />,
   },
   {
     id: 'equalizer',
     label: 'Equalizer',
+    labelKey: 'settings.equalizer',
     squircleClass: 'bg-orange-500 text-white',
     icon: <Sliders className="h-3.5 w-3.5" />,
   },
   {
     id: 'lyrics',
     label: 'Lyrics',
+    labelKey: 'settings.lyrics',
     squircleClass: 'bg-amber-400 text-zinc-950',
     icon: <Mic2 className="h-3.5 w-3.5" />,
   },
   {
     id: 'appearance',
     label: 'Appearance',
+    labelKey: 'settings.appearance',
     squircleClass: 'bg-emerald-500 text-white',
     icon: <Palette className="h-3.5 w-3.5" />,
   },
   {
     id: 'performance',
     label: 'Performance',
+    labelKey: 'settings.performance',
     squircleClass: 'bg-cyan-500 text-zinc-950',
     icon: <Cpu className="h-3.5 w-3.5" />,
   },
   {
     id: 'downloads_storage',
     label: 'Downloads & Storage',
+    labelKey: 'settings.downloadsStorage',
     squircleClass: 'bg-blue-500 text-white',
     icon: <HardDrive className="h-3.5 w-3.5" />,
   },
   {
     id: 'connections',
     label: 'Connections',
+    labelKey: 'settings.connections',
     squircleClass: 'bg-indigo-500 text-white',
     icon: <Link2 className="h-3.5 w-3.5" />,
   },
   {
     id: 'keyboard',
     label: 'Keyboard',
+    labelKey: 'settings.keyboard',
     squircleClass: 'bg-purple-500 text-white',
     icon: <Keyboard className="h-3.5 w-3.5" />,
   },
   {
     id: 'about',
     label: 'About',
+    labelKey: 'settings.about',
     squircleClass: 'bg-zinc-500 text-white',
     icon: <Info className="h-3.5 w-3.5" />,
   },
@@ -183,89 +204,375 @@ const SettingRow: React.FC<{
 );
 
 /* =========================================================
-   1. GENERAL TAB PANELS
+   1. GENERAL TAB PANELS & SHARED ACCOUNT HELPERS
    ========================================================= */
 
+type AccountProvider = 'spotify' | 'ytm' | 'soundcloud';
+
+function getProviderSyncStats(playlists: Playlist[], provider: AccountProvider) {
+  const matching = playlists.filter((p) => p.source === provider);
+  const playlistCount = matching.length;
+  const trackCount = matching.reduce(
+    (acc, p) => acc + (p.track_count || p.tracks.length || 0),
+    0
+  );
+  return { playlistCount, trackCount };
+}
+
+function formatHandle(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  return trimmed.startsWith('@') ? trimmed : `@${trimmed}`;
+}
+
+function extractSoundcloudHandle(
+  permalinkUrl: string | null | undefined,
+  username?: string | null
+): string | null {
+  const raw = permalinkUrl?.trim();
+  if (raw) {
+    try {
+      const url = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
+      const slug = url.pathname.split('/').filter(Boolean)[0];
+      if (slug) return `@${slug.replace(/^@+/, '')}`;
+    } catch {
+      const slug = raw
+        .replace(/^https?:\/\/(www\.)?soundcloud\.com\//i, '')
+        .split('/')[0];
+      if (slug) return `@${slug.replace(/^@+/, '')}`;
+    }
+  }
+  const cleanUser = username?.trim().replace(/^@+/, '');
+  return cleanUser ? `@${cleanUser}` : null;
+}
+
+function formatRelativeSync(
+  lastSyncedAt: number | null,
+  translate: (key: string, vars?: Record<string, string | number>) => string
+): string | null {
+  if (!lastSyncedAt) return null;
+  const diffMs = Math.max(0, Date.now() - lastSyncedAt);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return translate('titlebar.justNow');
+  if (mins < 60) return translate('titlebar.minutesAgo', { count: mins });
+  const hours = Math.floor(mins / 60);
+  return translate('titlebar.hoursAgo', { count: hours });
+}
+
+function formatSpotifyPlan(
+  product: string | null | undefined,
+  translate: (key: string) => string
+): string | null {
+  const clean = product?.trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === 'premium') return translate('settings.planPremium');
+  if (clean === 'free' || clean === 'open') return translate('settings.planFree');
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
+const AccountAvatar: React.FC<{
+  avatarUrl?: string | null;
+  alt: string;
+  provider: AccountProvider;
+  sizeClass?: string;
+}> = ({ avatarUrl, alt, provider, sizeClass = 'h-11 w-11' }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [avatarUrl]);
+
+  if (avatarUrl && !failed) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={alt}
+        onError={() => setFailed(true)}
+        className={`${sizeClass} shrink-0 rounded-full object-cover border border-white/15 shadow`}
+      />
+    );
+  }
+
+  const fallback =
+    provider === 'spotify'
+      ? {
+          bg: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30',
+          icon: <User className="h-5 w-5" />,
+        }
+      : provider === 'ytm'
+        ? {
+            bg: 'bg-rose-500/20 text-rose-300 border-rose-400/30',
+            icon: <Play className="h-5 w-5 fill-current" />,
+          }
+        : {
+            bg: 'bg-orange-500/20 text-orange-300 border-orange-400/30',
+            icon: <Disc3 className="h-5 w-5" />,
+          };
+
+  return (
+    <div
+      className={`flex ${sizeClass} shrink-0 items-center justify-center rounded-full border ${fallback.bg}`}
+    >
+      {fallback.icon}
+    </div>
+  );
+};
+
 const GeneralAccountCard: React.FC = () => {
+  const { t } = useT();
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
+  const ytmStatus = usePlayerStore((s) => s.ytmStatus);
+  const soundcloudStatus = usePlayerStore((s) => s.soundcloudStatus);
+  const playlists = usePlayerStore((s) => s.playlists);
+  const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
+  const lastSyncedAt = usePlayerStore((s) => s.lastSyncedAt);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
+
   const loginSpotify = usePlayerStore((s) => s.loginSpotify);
   const disconnectSpotify = usePlayerStore((s) => s.disconnectSpotify);
+  const loginYtm = usePlayerStore((s) => s.loginYtm);
+  const disconnectYtm = usePlayerStore((s) => s.disconnectYtm);
+  const loginSoundcloud = usePlayerStore((s) => s.loginSoundcloud);
+  const disconnectSoundcloud = usePlayerStore((s) => s.disconnectSoundcloud);
+  const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
 
-  const avatar = getThumbnailUrl(spotifyStatus?.avatar_url, proxyPort, 'card');
+  const spAvatar = getThumbnailUrl(spotifyStatus?.avatar_url, proxyPort, 'card');
+  const ytmAvatar = getThumbnailUrl(ytmStatus?.avatar_url, proxyPort, 'card');
+  const scAvatar = getThumbnailUrl(soundcloudStatus?.avatar_url, proxyPort, 'card');
+
+  const spStats = useMemo(() => getProviderSyncStats(playlists, 'spotify'), [playlists]);
+  const ytmStats = useMemo(() => getProviderSyncStats(playlists, 'ytm'), [playlists]);
+  const scStats = useMemo(() => getProviderSyncStats(playlists, 'soundcloud'), [playlists]);
+
+  const anyConnected = Boolean(
+    spotifyStatus?.connected || ytmStatus?.connected || soundcloudStatus?.connected
+  );
+  const relSync = formatRelativeSync(lastSyncedAt, t);
+  const autoSyncLabel = isSyncingAccounts
+    ? t('titlebar.syncing')
+    : relSync
+      ? `${t('settings.autoSyncActive')} · ${t('settings.syncedTime', { time: relSync })}`
+      : t('settings.autoSyncActive');
+
+  const formatTier = (raw?: string | null): string | null => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return null;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'premium') return 'Premium';
+    if (lower === 'free' || lower === 'open') return 'Free';
+    if (lower === 'go+') return 'Go+';
+    return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  };
+
+  const spPlan = formatSpotifyPlan(spotifyStatus?.product, t);
+  const ytmPlan = formatTier(ytmStatus?.product);
+  const scPlan = formatTier(soundcloudStatus?.product);
+  const ytmHandle = formatHandle(ytmStatus?.handle);
+  const scHandle = extractSoundcloudHandle(
+    soundcloudStatus?.permalink_url,
+    soundcloudStatus?.username
+  );
+
+  const rows: {
+    id: AccountProvider;
+    serviceName: string;
+    badgeClass: string;
+    connected: boolean;
+    displayName: string;
+    avatarUrl?: string;
+    planBadge?: string | null;
+    handle?: string | null;
+    stats: { playlistCount: number; trackCount: number };
+    onSignIn: () => Promise<void>;
+    onDisconnect: () => Promise<void>;
+  }[] = [
+    {
+      id: 'spotify',
+      serviceName: 'Spotify',
+      badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/25',
+      connected: Boolean(spotifyStatus?.connected),
+      displayName: spotifyStatus?.connected
+        ? spotifyStatus.display_name || 'Spotify'
+        : 'Spotify',
+      avatarUrl: spAvatar,
+      planBadge: spotifyStatus?.connected ? spPlan : null,
+      stats: spStats,
+      onSignIn: loginSpotify,
+      onDisconnect: disconnectSpotify,
+    },
+    {
+      id: 'ytm',
+      serviceName: 'YouTube Music',
+      badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-400/25',
+      connected: Boolean(ytmStatus?.connected),
+      displayName: ytmStatus?.connected
+        ? ytmStatus.account_name || 'YouTube Music'
+        : 'YouTube Music',
+      avatarUrl: ytmAvatar,
+      planBadge: ytmStatus?.connected ? ytmPlan : null,
+      handle: ytmStatus?.connected ? ytmHandle : null,
+      stats: ytmStats,
+      onSignIn: loginYtm,
+      onDisconnect: disconnectYtm,
+    },
+    {
+      id: 'soundcloud',
+      serviceName: 'SoundCloud',
+      badgeClass: 'bg-orange-500/15 text-orange-300 border-orange-400/25',
+      connected: Boolean(soundcloudStatus?.connected),
+      displayName: soundcloudStatus?.connected
+        ? soundcloudStatus.username || 'SoundCloud'
+        : 'SoundCloud',
+      avatarUrl: scAvatar,
+      planBadge: soundcloudStatus?.connected ? scPlan : null,
+      handle: soundcloudStatus?.connected ? scHandle : null,
+      stats: scStats,
+      onSignIn: loginSoundcloud,
+      onDisconnect: disconnectSoundcloud,
+    },
+  ];
 
   return (
     <section className="glass-panel rounded-3xl p-6 space-y-4">
-      <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
-        Account
-      </h3>
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5 min-w-0">
-          {avatar ? (
-            <img
-              src={avatar}
-              alt={spotifyStatus?.display_name || 'Profile'}
-              className="h-12 w-12 rounded-full object-cover border border-white/15 shadow"
-            />
-          ) : (
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/10 border border-white/15 text-white/75">
-              <User className="h-5 w-5" />
-            </div>
-          )}
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-base font-bold text-white">
-                {spotifyStatus?.connected
-                  ? spotifyStatus.display_name || 'Spotify User'
-                  : 'Guest Listener'}
-              </span>
-              {spotifyStatus?.connected ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-300">
-                  <CheckCircle2 className="h-3 w-3" />
-                  Connected
-                  {spotifyStatus.product ? ` · ${spotifyStatus.product}` : ''}
-                </span>
-              ) : (
-                <span className="inline-flex items-center rounded-full bg-white/[0.06] border border-white/10 px-2 py-0.5 text-[10.5px] font-medium text-white/55">
-                  Not signed in
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-white/55 mt-0.5 truncate">
-              {spotifyStatus?.connected
-                ? 'Spotify account synced with your Aether library & recommendations.'
-                : 'Sign in with Spotify to sync playlists, Liked Songs, and personalized Home.'}
-            </p>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="text-sm font-bold text-white">
+            {t('settings.connectedAccounts')}
+          </h3>
+          <p className="text-xs text-white/55 mt-0.5">
+            {t('settings.connectedAccountsDesc')}
+          </p>
         </div>
 
-        <div>
-          {spotifyStatus?.connected ? (
-            <button
-              type="button"
-              onClick={() => void disconnectSpotify()}
-              className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-rose-300 hover:text-rose-200"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Disconnect
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void loginSpotify()}
-              className="flex items-center gap-1.5 rounded-full bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400 transition-colors"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              Sign in
-            </button>
-          )}
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-[11px] font-medium text-white/75">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isSyncingAccounts
+                  ? 'bg-amber-400 animate-pulse'
+                  : anyConnected
+                    ? 'bg-emerald-400'
+                    : 'bg-white/35'
+              }`}
+            />
+            <span>{autoSyncLabel}</span>
+          </span>
+
+          <button
+            type="button"
+            disabled={isSyncingAccounts || !anyConnected}
+            onClick={() => void syncAllAccounts()}
+            title={t('settings.syncNow')}
+            aria-label={t('settings.syncNow')}
+            className="glass-pill flex h-8 w-8 items-center justify-center rounded-full text-white/80 hover:text-white disabled:opacity-40"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${isSyncingAccounts ? 'animate-spin' : ''}`}
+            />
+          </button>
         </div>
+      </div>
+
+      <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-white/[0.025]">
+        {rows.map((row) => (
+          <div
+            key={row.id}
+            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+          >
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <AccountAvatar
+                avatarUrl={row.avatarUrl}
+                alt={row.displayName}
+                provider={row.id}
+                sizeClass="h-10 w-10"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="truncate text-sm font-bold text-white">
+                    {row.displayName}
+                  </span>
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${row.badgeClass}`}
+                  >
+                    {row.serviceName}
+                  </span>
+                  {row.connected ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      <CheckCircle2 className="h-2.5 w-2.5" />
+                      {t('settings.connected')}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-full bg-white/[0.06] border border-white/10 px-2 py-0.5 text-[10px] font-medium text-white/50">
+                      {t('settings.notConnected')}
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-white/55">
+                  {row.connected ? (
+                    <>
+                      {row.planBadge && (
+                        <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-semibold text-white/80">
+                          {row.planBadge}
+                        </span>
+                      )}
+                      {row.handle && (
+                        <span className="truncate font-medium text-white/75">
+                          {row.handle}
+                        </span>
+                      )}
+                      {(row.planBadge || row.handle) && (
+                        <span className="text-white/30">·</span>
+                      )}
+                      <span>
+                        {t('settings.playlistsCount', {
+                          playlists: row.stats.playlistCount,
+                        })}
+                      </span>
+                      <span className="text-white/30">·</span>
+                      <span>
+                        {t('settings.tracksCount', {
+                          tracks: row.stats.trackCount,
+                        })}
+                      </span>
+                    </>
+                  ) : (
+                    <span>{t('settings.notConnected')}</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0">
+              {row.connected ? (
+                <button
+                  type="button"
+                  onClick={() => void row.onDisconnect()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:text-rose-200"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  {t('settings.disconnect')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void row.onSignIn()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/15"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  {t('settings.signIn')}
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
       </div>
     </section>
   );
 };
 
 const GeneralLanguageAndStartupCard: React.FC = () => {
+  const { t } = useT();
   const generalSettings = usePlayerStore((s) => s.generalSettings);
   const updateGeneralSettings = usePlayerStore((s) => s.updateGeneralSettings);
   const showToast = usePlayerStore((s) => s.showToast);
@@ -273,61 +580,59 @@ const GeneralLanguageAndStartupCard: React.FC = () => {
   return (
     <section className="glass-panel rounded-3xl p-6 space-y-4">
       <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
-        Language &amp; Window Behavior
+        {t('settings.section.generalLanguage')}
       </h3>
 
       <SettingRow
-        title={t(generalSettings.language, 'settings.language')}
-        description="Choose the preferred display language for Aether (Arabic switches to RTL)."
+        title={t('settings.language')}
+        description={t('settings.languageDesc')}
         borderTop={false}
       >
         <FluidSelect
           value={generalSettings.language}
-          options={SUPPORTED_LANGUAGES.map((lang) => ({
-            value: lang.code,
-            label: lang.code === 'ar' ? 'العربية (Arabic)' : lang.nativeLabel,
-          }))}
+          options={[
+            { value: 'en', label: 'English' },
+            { value: 'ar', label: 'العربية (Arabic)' },
+            { value: 'es', label: 'Español (Spanish)' },
+            { value: 'fr', label: 'Français (French)' },
+          ]}
           onChange={(nextLang) => {
             updateGeneralSettings({ language: nextLang });
             applyDocumentLanguage(nextLang);
             showToast('Language preference saved', 'info');
           }}
-          ariaLabel="Language"
+          ariaLabel={t('settings.language')}
           align="right"
-          className="min-w-[160px]"
+          className="min-w-[175px]"
         />
       </SettingRow>
 
       <div className="pt-3 border-t border-white/[0.07] space-y-3.5">
-        <div className="text-xs font-bold uppercase tracking-wider text-white/45">
-          Startup and window behavior
-        </div>
-
         <SettingRow
-          title="Launch on Windows startup"
-          description="Control whether Aether starts automatically when you sign in."
+          title={t('settings.launchOnStartup')}
+          description={t('settings.launchOnStartupDesc')}
           borderTop={false}
         >
           <FluidSelect<StartupLaunchMode>
             value={generalSettings.startupLaunch}
             options={[
-              { value: 'off', label: 'Off' },
-              { value: 'on', label: 'On' },
+              { value: 'off', label: t('player.off') },
+              { value: 'on', label: t('player.on') },
               { value: 'minimized', label: 'Minimized' },
             ]}
             onChange={(mode) => {
               updateGeneralSettings({ startupLaunch: mode });
               showToast(`Startup launch: ${mode}`, 'info');
             }}
-            ariaLabel="Launch on Windows startup"
+            ariaLabel={t('settings.launchOnStartup')}
             align="right"
             className="min-w-[150px]"
           />
         </SettingRow>
 
         <SettingRow
-          title="Close button minimizes to tray"
-          description="Keep music playing in the background system tray when closing the window."
+          title={t('settings.closeToTray')}
+          description={t('settings.closeToTrayDesc')}
         >
           <ToggleSwitch
             checked={generalSettings.closeToTray}
@@ -338,7 +643,7 @@ const GeneralLanguageAndStartupCard: React.FC = () => {
                 'info'
               );
             }}
-            ariaLabel="Close button minimizes to tray"
+            ariaLabel={t('settings.closeToTray')}
           />
         </SettingRow>
       </div>
@@ -351,6 +656,7 @@ const GeneralLanguageAndStartupCard: React.FC = () => {
    ========================================================= */
 
 const PlaybackControlsCard: React.FC = () => {
+  const { t } = useT();
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
   const audioFx = usePlayerStore((s) => s.audioFx);
@@ -405,12 +711,12 @@ const PlaybackControlsCard: React.FC = () => {
   return (
     <section className="glass-panel rounded-3xl p-6 space-y-4">
       <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
-        Playback &amp; Audio Routing
+        {t('settings.section.playbackQuality')}
       </h3>
 
       {/* Volume */}
       <SettingRow
-        title="Volume"
+        title={t('player.volume')}
         description="Master playback gain level."
         borderTop={false}
       >
@@ -419,7 +725,7 @@ const PlaybackControlsCard: React.FC = () => {
             type="button"
             onClick={toggleMute}
             className="rounded-full p-1.5 text-white/75 hover:bg-white/10 hover:text-white"
-            aria-label={muted ? 'Unmute' : 'Mute'}
+            aria-label={muted ? t('player.unmute') : t('player.mute')}
           >
             {muted || volume === 0 ? (
               <VolumeX className="h-4 w-4 text-rose-300" />
@@ -433,7 +739,7 @@ const PlaybackControlsCard: React.FC = () => {
             step={0.01}
             value={effectiveVolume}
             onChange={(v) => setVolume(v)}
-            ariaLabel="Master Volume"
+            ariaLabel={t('player.volume')}
             instant
           />
           <span className="w-10 text-right font-mono text-xs font-semibold tabular-nums text-white/75">
@@ -444,13 +750,13 @@ const PlaybackControlsCard: React.FC = () => {
 
       {/* 8D Sound + Automatic 8D Speed */}
       <SettingRow
-        title="8D sound"
+        title={t('player.eightDSound')}
         description="Spatial 360° stereo auto-panning around your headphones."
       >
         <ToggleSwitch
           checked={audioFx === '8d'}
           onChange={(v) => setAudioFx(v ? '8d' : 'none')}
-          ariaLabel="8D sound"
+          ariaLabel={t('player.eightDSound')}
         />
       </SettingRow>
 
@@ -505,20 +811,20 @@ const PlaybackControlsCard: React.FC = () => {
 
       {/* Audio Output */}
       <SettingRow
-        title="Audio output"
+        title={t('player.audioOutput')}
         description="Route audio directly to headphones, speakers, or an external DAC."
       >
         <FluidSelect
           value={audioOutputDeviceId}
           options={[
-            { value: 'default', label: 'System Default' },
-            ...outputDevices.map((d) => ({
+            { value: 'default', label: t('player.defaultOutput') },
+            ...outputDevices.map((d, idx) => ({
               value: d.deviceId,
-              label: d.label || `Output (${d.deviceId.slice(0, 8)})`,
+              label: d.label || t('player.outputN', { n: idx + 1 }),
             })),
           ]}
           onChange={(deviceId) => void setAudioOutputDevice(deviceId)}
-          ariaLabel="Audio output device"
+          ariaLabel={t('player.audioOutput')}
           align="right"
           className="max-w-[230px]"
         />
@@ -546,23 +852,23 @@ const PlaybackControlsCard: React.FC = () => {
 
       {/* DJ Automix */}
       <SettingRow
-        title="DJ Automix"
+        title={t('player.automix')}
         description="Smooth equal-power crossfade and gentle EQ transition curve between tracks."
       >
         <ToggleSwitch
           checked={automixEnabled}
           onChange={setAutomixEnabled}
-          ariaLabel="DJ Automix"
+          ariaLabel={t('player.automix')}
         />
       </SettingRow>
 
       {/* Repeat */}
-      <SettingRow title="Repeat" description="Control queue and single-track looping.">
+      <SettingRow title={t('player.repeat')} description="Control queue and single-track looping.">
         <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
           {(
             [
-              { id: 'off', label: 'Off' },
-              { id: 'all', label: 'All' },
+              { id: 'off', label: t('player.off') },
+              { id: 'all', label: t('sidebar.all') },
               { id: 'one', label: 'One' },
             ] as { id: RepeatMode; label: string }[]
           ).map((m) => (
@@ -583,8 +889,8 @@ const PlaybackControlsCard: React.FC = () => {
       </SettingRow>
 
       {/* Shuffle */}
-      <SettingRow title="Shuffle" description="Play upcoming tracks in random order.">
-        <ToggleSwitch checked={shuffle} onChange={toggleShuffle} ariaLabel="Shuffle" />
+      <SettingRow title={t('player.shuffle')} description="Play upcoming tracks in random order.">
+        <ToggleSwitch checked={shuffle} onChange={toggleShuffle} ariaLabel={t('player.shuffle')} />
       </SettingRow>
 
       {/* Auto-advance */}
@@ -612,7 +918,7 @@ const PlaybackControlsCard: React.FC = () => {
       </SettingRow>
 
       <SettingRow
-        title="Sleep timer"
+        title={t('player.sleepTimer')}
         description={
           sleepTimerMode === 'end_of_track'
             ? 'Active: pauses at end of current track.'
@@ -631,7 +937,7 @@ const PlaybackControlsCard: React.FC = () => {
                 : 'glass-pill text-white/75 hover:text-white'
             }`}
           >
-            Off
+            {t('player.off')}
           </button>
           {[15, 30, 60].map((m) => (
             <button
@@ -653,7 +959,7 @@ const PlaybackControlsCard: React.FC = () => {
             }`}
           >
             <Moon className="h-3 w-3" />
-            End of track
+            {t('player.endOfTrack')}
           </button>
         </div>
       </SettingRow>
@@ -662,6 +968,7 @@ const PlaybackControlsCard: React.FC = () => {
 };
 
 const PlaybackVibesCard: React.FC = () => {
+  const { t } = useT();
   const vibePreset = usePlayerStore((s) => s.vibePreset);
   const playbackRate = usePlayerStore((s) => s.playbackRate);
   const preservesPitch = usePlayerStore((s) => s.preservesPitch);
@@ -676,7 +983,7 @@ const PlaybackVibesCard: React.FC = () => {
         <div className="flex items-center gap-2">
           <Gauge className="h-4 w-4 text-pink-300" />
           <div>
-            <h3 className="text-sm font-bold text-white">Speed &amp; Music Vibes</h3>
+            <h3 className="text-sm font-bold text-white">{t('player.speedAndVibes')}</h3>
             <p className="text-xs text-white/55">
               Coordinate speed, tape pitch shift, and DSP atmosphere in one click.
             </p>
@@ -692,7 +999,7 @@ const PlaybackVibesCard: React.FC = () => {
             className="glass-pill flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold text-white/80 hover:text-white"
           >
             <RotateCcw className="h-3 w-3" />
-            Reset
+            {t('player.reset')}
           </button>
         </div>
       </div>
@@ -729,14 +1036,14 @@ const PlaybackVibesCard: React.FC = () => {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[0.07]">
         <div className="flex items-center justify-between gap-3">
-          <span className="text-xs font-semibold text-white/80">Fine speed</span>
+          <span className="text-xs font-semibold text-white/80">{t('player.fineSpeed')}</span>
           <OverglowSlider
             min={0.5}
             max={2.0}
             step={0.01}
             value={playbackRate}
             onChange={(v) => setPlaybackRate(v)}
-            ariaLabel="Fine playback speed"
+            ariaLabel={t('player.fineSpeed')}
           />
           <span className="w-11 text-right font-mono text-xs text-white/75">
             {playbackRate.toFixed(2)}x
@@ -745,15 +1052,15 @@ const PlaybackVibesCard: React.FC = () => {
 
         <div className="flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold text-white">Preserve pitch</div>
+            <div className="text-xs font-semibold text-white">{t('player.preservePitch')}</div>
             <div className="text-[11px] text-white/50">
-              {preservesPitch ? 'Natural vocal pitch' : 'Analog tape pitch shift'}
+              {preservesPitch ? t('player.preservePitchOn') : t('player.preservePitchOff')}
             </div>
           </div>
           <ToggleSwitch
             checked={preservesPitch}
             onChange={setPreservesPitch}
-            ariaLabel="Preserve pitch"
+            ariaLabel={t('player.preservePitch')}
           />
         </div>
       </div>
@@ -825,6 +1132,7 @@ const LyricsFontsCard: React.FC = () => {
 };
 
 const LyricsStyleAndTimingCard: React.FC = () => {
+  const { t } = useT();
   const lyricsSettings = usePlayerStore((s) => s.lyricsSettings);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const updateLyricsSettings = usePlayerStore((s) => s.updateLyricsSettings);
@@ -836,7 +1144,7 @@ const LyricsStyleAndTimingCard: React.FC = () => {
   return (
     <section className="glass-panel rounded-3xl p-6 space-y-4">
       <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
-        Lyrics Display &amp; Sync
+        {t('settings.section.lyricsDisplay')}
       </h3>
 
       <SettingRow
@@ -960,6 +1268,7 @@ const LyricsStyleAndTimingCard: React.FC = () => {
           options={[
             { value: 'en', label: 'English (en)' },
             { value: 'ar', label: 'Arabic (ar)' },
+            { value: 'egyptian arabic', label: 'Egyptian Arabic (ar-EG)' },
             { value: 'es', label: 'Spanish (es)' },
             { value: 'fr', label: 'French (fr)' },
             { value: 'de', label: 'German (de)' },
@@ -1023,6 +1332,7 @@ const LyricsStyleAndTimingCard: React.FC = () => {
    ========================================================= */
 
 const AppearanceThemesAndGlassCard: React.FC = () => {
+  const { t } = useT();
   const glassPrefs = usePlayerStore((s) => s.glassPrefs);
   const appearanceSettings = usePlayerStore((s) => s.appearanceSettings);
   const setActiveView = usePlayerStore((s) => s.setActiveView);
@@ -1064,7 +1374,7 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
             className="accent-glow-btn inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
           >
             <Palette className="h-3.5 w-3.5" />
-            Themes
+            {t('themes.title')}
           </button>
           <button
             type="button"
@@ -1075,7 +1385,7 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
             className="glass-pill inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold text-white/75 hover:text-white"
           >
             <RotateCcw className="h-3 w-3" />
-            Reset
+            {t('themes.reset')}
           </button>
         </div>
       </div>
@@ -1224,6 +1534,42 @@ const AppearanceThemesAndGlassCard: React.FC = () => {
           </span>
         </div>
       </div>
+
+      <SettingRow
+        title={t('titlebar.beatPulse')}
+        description="Pulse album artwork and visualizers in sync with the song's beat"
+      >
+        <ToggleSwitch
+          checked={glassPrefs.beatPulseEnabled}
+          onChange={(v) => updateGlassPrefs({ beatPulseEnabled: v })}
+          ariaLabel={t('titlebar.beatPulse')}
+        />
+      </SettingRow>
+
+      {glassPrefs.beatPulseEnabled && !glassPrefs.reduceMotion && (
+        <SettingRow
+          title="Pulse intensity"
+          description="Control how strongly album artwork and visualizers react to the beat."
+        >
+          <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+            {BEAT_PULSE_INTENSITIES.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                title={b.sub}
+                onClick={() => updateGlassPrefs({ beatPulseIntensity: b.id })}
+                className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+                  glassPrefs.beatPulseIntensity === b.id
+                    ? 'bg-white text-black shadow'
+                    : 'text-white/70 hover:text-white'
+                }`}
+              >
+                {b.name}
+              </button>
+            ))}
+          </div>
+        </SettingRow>
+      )}
     </section>
   );
 };
@@ -1438,79 +1784,287 @@ const AppearanceZoomAndArtworkCard: React.FC = () => {
    ========================================================= */
 
 const PerformancePanelCard: React.FC = () => {
+  const { t } = useT();
   const performanceSettings = usePlayerStore((s) => s.performanceSettings);
   const glassPrefs = usePlayerStore((s) => s.glassPrefs);
   const updatePerformanceSettings = usePlayerStore((s) => s.updatePerformanceSettings);
   const updateGlassPrefs = usePlayerStore((s) => s.updateGlassPrefs);
+  const showToast = usePlayerStore((s) => s.showToast);
+
+  const sleeping = useWindowSleeping();
+  const [usage, setUsage] = useState<AppResourceUsage | null>(null);
+  const [trimming, setTrimming] = useState(false);
+  const [lastTrim, setLastTrim] = useState<MemoryTrimResult | null>(null);
+
+  useEffect(() => {
+    if (!isTauriEnv() || sleeping) return;
+    let cancelled = false;
+
+    const fetchUsage = async () => {
+      const res = await api.getAppResourceUsage();
+      if (!cancelled && res) {
+        setUsage(res);
+      }
+    };
+
+    void fetchUsage();
+    const id = window.setInterval(() => {
+      void fetchUsage();
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [sleeping]);
+
+  const handleTrimMemory = async () => {
+    if (!isTauriEnv() || trimming) return;
+    setTrimming(true);
+    try {
+      const result = await api.trimAppMemory();
+      if (result) {
+        setLastTrim(result);
+        showToast(
+          `Trimmed ${result.freed_mb.toFixed(1)} MB across ${result.process_count} processes`,
+          'success'
+        );
+        const refreshed = await api.getAppResourceUsage();
+        if (refreshed) setUsage(refreshed);
+      }
+    } finally {
+      setTrimming(false);
+    }
+  };
+
+  const activeProfile: PerformanceProfile = performanceSettings.profile ?? 'balanced';
 
   return (
-    <section className="glass-panel rounded-3xl p-6 space-y-4">
-      <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
-        Rendering &amp; Battery Optimization
-      </h3>
+    <div className="space-y-4">
+      {/* Live Resource Monitor Card */}
+      <section className="glass-panel rounded-3xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-400/25">
+              <Activity className="h-4.5 w-4.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-white">Live Resource Monitor</h3>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                    usage?.deep_sleep_active || sleeping
+                      ? 'border-indigo-400/35 bg-indigo-500/20 text-indigo-200'
+                      : performanceSettings.deepSleepEnabled
+                        ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/10 bg-white/[0.06] text-white/55'
+                  }`}
+                >
+                  <Moon className="h-2.5 w-2.5" />
+                  {usage?.deep_sleep_active || sleeping
+                    ? `Deep Sleep: Active (${usage?.occlusion_reason || 'hidden'})`
+                    : performanceSettings.deepSleepEnabled
+                      ? `Deep Sleep: Armed (${usage?.occlusion_reason || 'visible'})`
+                      : 'Deep Sleep: Off'}
+                </span>
+              </div>
+              <p className="text-xs text-white/55 mt-0.5">
+                Real-time Aether + WebView2 process tree memory &amp; CPU usage (sampled only while this tab is open).
+              </p>
+            </div>
+          </div>
 
-      <SettingRow
-        title="Frame rate limit"
-        description="Cap animated background scenes and spectrum visualizer refresh rate."
-        borderTop={false}
-      >
-        <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
-          {(
-            [
-              { id: '60', label: '60 fps' },
-              { id: '90', label: '90 fps' },
-              { id: 'adaptive', label: 'Adaptive' },
-            ] as { id: FrameRateLimit; label: string }[]
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => updatePerformanceSettings({ frameRateLimit: opt.id })}
-              className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
-                performanceSettings.frameRateLimit === opt.id
-                  ? 'bg-white text-black shadow'
-                  : 'text-white/70 hover:text-white'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+          <button
+            type="button"
+            disabled={!isTauriEnv() || trimming}
+            onClick={() => void handleTrimMemory()}
+            className="accent-glow-btn inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${trimming ? 'animate-spin' : ''}`} />
+            <span>{trimming ? 'Trimming…' : 'Trim Memory Now'}</span>
+          </button>
         </div>
-      </SettingRow>
 
-      <SettingRow
-        title="Automatic performance"
-        description="Automatically balance scene detail when the window is unfocused or busy."
-      >
-        <ToggleSwitch
-          checked={performanceSettings.autoPerformance}
-          onChange={(v) => updatePerformanceSettings({ autoPerformance: v })}
-          ariaLabel="Automatic performance"
-        />
-      </SettingRow>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-3">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-white/45">
+              Total RAM
+            </div>
+            <div className="mt-1 font-mono text-lg font-extrabold text-white tabular-nums">
+              {usage ? `${usage.total_ram_mb.toFixed(1)} MB` : '—'}
+            </div>
+            <div className="text-[10.5px] text-white/45">
+              {usage ? `${usage.process_count} processes` : 'Desktop telemetry'}
+            </div>
+          </div>
 
-      <SettingRow
-        title="Energy saver, 30 fps"
-        description="Throttle ambient visuals to 30 fps to minimize GPU and battery drain."
-      >
-        <ToggleSwitch
-          checked={performanceSettings.energySaver}
-          onChange={(v) => updatePerformanceSettings({ energySaver: v })}
-          ariaLabel="Energy saver, 30 fps"
-        />
-      </SettingRow>
+          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-3">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-white/45">
+              WebView / GPU
+            </div>
+            <div className="mt-1 font-mono text-lg font-extrabold text-cyan-300 tabular-nums">
+              {usage ? `${usage.webview_ram_mb.toFixed(1)} MB` : '—'}
+            </div>
+            <div className="text-[10.5px] text-white/45">
+              {usage ? `GPU proc: ${usage.gpu_ram_mb.toFixed(1)} MB` : 'Renderer & GPU'}
+            </div>
+          </div>
 
-      <SettingRow
-        title="Reduce motion"
-        description="Disable hero wave, halo breathing, and UI transition animations."
-      >
-        <ToggleSwitch
-          checked={glassPrefs.reduceMotion}
-          onChange={(v) => updateGlassPrefs({ reduceMotion: v })}
-          ariaLabel="Reduce motion"
-        />
-      </SettingRow>
-    </section>
+          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-3">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-white/45">
+              Rust Core
+            </div>
+            <div className="mt-1 font-mono text-lg font-extrabold text-emerald-300 tabular-nums">
+              {usage ? `${usage.rust_ram_mb.toFixed(1)} MB` : '—'}
+            </div>
+            <div className="text-[10.5px] text-white/45">Audio proxy &amp; Win32</div>
+          </div>
+
+          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-3">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-white/45">
+              CPU Usage
+            </div>
+            <div className="mt-1 font-mono text-lg font-extrabold text-white tabular-nums">
+              {usage ? `${usage.cpu_percent.toFixed(1)}%` : '—'}
+            </div>
+            <div className="text-[10.5px] text-white/45">Across process tree</div>
+          </div>
+        </div>
+
+        {lastTrim && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/25 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
+            <span>
+              Last trim freed <strong className="font-mono">{lastTrim.freed_mb.toFixed(1)} MB</strong> ({lastTrim.before_mb.toFixed(1)} MB → {lastTrim.after_mb.toFixed(1)} MB across {lastTrim.process_count} processes)
+            </span>
+          </div>
+        )}
+      </section>
+
+      {/* Performance Profile & Engine Controls */}
+      <section className="glass-panel rounded-3xl p-6 space-y-4">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
+          {t('settings.section.performanceHardware')}
+        </h3>
+
+        <SettingRow
+          title="Performance profile"
+          description={
+            activeProfile === 'ultra_light'
+              ? 'Ultra Light: 24 fps ambient cap, reduced glass blur radius, lowest CPU/GPU/VRAM.'
+              : activeProfile === 'full_visuals'
+                ? 'Full Visuals: 60/90 fps ambient scenes with full frosted glass optics.'
+                : 'Balanced: 30 fps GPU WebGL scenes (auto-pauses when paused) with full frosted glass.'
+          }
+          borderTop={false}
+        >
+          <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+            {(
+              [
+                { id: 'ultra_light', label: 'Ultra Light' },
+                { id: 'balanced', label: 'Balanced' },
+                { id: 'full_visuals', label: 'Full Visuals' },
+              ] as { id: PerformanceProfile; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => updatePerformanceSettings({ profile: opt.id })}
+                className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+                  activeProfile === opt.id
+                    ? 'bg-white text-black shadow'
+                    : 'text-white/70 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </SettingRow>
+
+        <SettingRow
+          title="Deep Sleep when hidden / minimized / behind windows"
+          description="Shuts down visualizers, GPU blur surfaces, and UI loops when minimized, in tray, or completely covered by other windows — keeping only audio and Miniplayer running."
+        >
+          <ToggleSwitch
+            checked={performanceSettings.deepSleepEnabled}
+            onChange={(v) => updatePerformanceSettings({ deepSleepEnabled: v })}
+            ariaLabel="Deep Sleep when hidden, minimized, or behind windows"
+          />
+        </SettingRow>
+
+        <SettingRow
+          title="GPU-Accelerated Ambient Scenes"
+          description="Render background scenes with native WebGL fragment shaders without extra CSS blur passes."
+        >
+          <ToggleSwitch
+            checked={performanceSettings.gpuAcceleratedScenes}
+            onChange={(v) => updatePerformanceSettings({ gpuAcceleratedScenes: v })}
+            ariaLabel="GPU-Accelerated Ambient Scenes"
+          />
+        </SettingRow>
+
+        <SettingRow
+          title="Frame rate limit"
+          description="Cap animated background scenes and spectrum visualizer refresh rate."
+        >
+          <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
+            {(
+              [
+                { id: '60', label: '60 fps' },
+                { id: '90', label: '90 fps' },
+                { id: 'adaptive', label: 'Adaptive' },
+              ] as { id: FrameRateLimit; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => updatePerformanceSettings({ frameRateLimit: opt.id })}
+                className={`rounded-full px-3 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+                  performanceSettings.frameRateLimit === opt.id
+                    ? 'bg-white text-black shadow'
+                    : 'text-white/70 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </SettingRow>
+
+        <SettingRow
+          title="Automatic performance"
+          description="Auto-static idle pauses ambient background rendering after 1.5s when playback is paused."
+        >
+          <ToggleSwitch
+            checked={performanceSettings.autoPerformance}
+            onChange={(v) => updatePerformanceSettings({ autoPerformance: v })}
+            ariaLabel="Automatic performance"
+          />
+        </SettingRow>
+
+        <SettingRow
+          title="Energy saver, 30 fps"
+          description="Throttle ambient visuals to 30 fps to minimize GPU and battery drain."
+        >
+          <ToggleSwitch
+            checked={performanceSettings.energySaver}
+            onChange={(v) => updatePerformanceSettings({ energySaver: v })}
+            ariaLabel="Energy saver, 30 fps"
+          />
+        </SettingRow>
+
+        <SettingRow
+          title="Reduce motion"
+          description="Disable hero wave, halo breathing, and UI transition animations."
+        >
+          <ToggleSwitch
+            checked={glassPrefs.reduceMotion}
+            onChange={(v) => updateGlassPrefs({ reduceMotion: v })}
+            ariaLabel="Reduce motion"
+          />
+        </SettingRow>
+      </section>
+    </div>
   );
 };
 
@@ -1519,6 +2073,7 @@ const PerformancePanelCard: React.FC = () => {
    ========================================================= */
 
 const StorageQualityAndCacheCard: React.FC = () => {
+  const { t } = useT();
   const storageSettings = usePlayerStore((s) => s.storageSettings);
   const updateStorageSettings = usePlayerStore((s) => s.updateStorageSettings);
   const clearAppCache = usePlayerStore((s) => s.clearAppCache);
@@ -1546,7 +2101,7 @@ const StorageQualityAndCacheCard: React.FC = () => {
   return (
     <section className="glass-panel rounded-3xl p-6 space-y-4">
       <h3 className="text-xs font-bold uppercase tracking-wider text-white/45">
-        Streaming &amp; Cache
+        {t('settings.section.storageCache')}
       </h3>
 
       <SettingRow
@@ -1580,7 +2135,7 @@ const StorageQualityAndCacheCard: React.FC = () => {
       </SettingRow>
 
       <SettingRow
-        title="Offline audio cache usage"
+        title={t('settings.audioCache')}
         description={
           audioCacheInfo?.cache_dir
             ? `Cached streams stored in ${audioCacheInfo.cache_dir}`
@@ -1630,7 +2185,7 @@ const StorageQualityAndCacheCard: React.FC = () => {
       </SettingRow>
 
       <SettingRow
-        title="Clear cache"
+        title={t('settings.clearCache')}
         description="Purge cached artwork colors, search history, and browser storage caches."
       >
         <button
@@ -1639,7 +2194,7 @@ const StorageQualityAndCacheCard: React.FC = () => {
           className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 hover:text-rose-200"
         >
           <Trash2 className="h-3.5 w-3.5" />
-          Clear cache
+          {t('settings.clearCache')}
         </button>
       </SettingRow>
     </section>
@@ -1756,9 +2311,11 @@ const StorageLocalFoldersCard: React.FC = () => {
    ========================================================= */
 
 const ConnectionsAccountsCard: React.FC = () => {
+  const { t } = useT();
   const spotifyStatus = usePlayerStore((s) => s.spotifyStatus);
   const ytmStatus = usePlayerStore((s) => s.ytmStatus);
   const soundcloudStatus = usePlayerStore((s) => s.soundcloudStatus);
+  const playlists = usePlayerStore((s) => s.playlists);
   const isSyncingAccounts = usePlayerStore((s) => s.isSyncingAccounts);
   const proxyPort = usePlayerStore((s) => s.appInfo?.proxy_port);
 
@@ -1767,15 +2324,14 @@ const ConnectionsAccountsCard: React.FC = () => {
   const loginYtm = usePlayerStore((s) => s.loginYtm);
   const disconnectYtm = usePlayerStore((s) => s.disconnectYtm);
   const syncYtmLibrary = usePlayerStore((s) => s.syncYtmLibrary);
+  const loginSoundcloud = usePlayerStore((s) => s.loginSoundcloud);
   const connectSoundcloud = usePlayerStore((s) => s.connectSoundcloud);
   const disconnectSoundcloud = usePlayerStore((s) => s.disconnectSoundcloud);
   const syncSoundcloudLibrary = usePlayerStore((s) => s.syncSoundcloudLibrary);
   const syncAllAccounts = usePlayerStore((s) => s.syncAllAccounts);
-  const openBrowserConnectModal = usePlayerStore((s) => s.openBrowserConnectModal);
-  const openExtensionFolder = usePlayerStore((s) => s.openExtensionFolder);
-  const showToast = usePlayerStore((s) => s.showToast);
 
   const [scTokenInput, setScTokenInput] = useState('');
+  const [showScTokenForm, setShowScTokenForm] = useState(false);
   const [scConnecting, setScConnecting] = useState(false);
   const [ytmSyncing, setYtmSyncing] = useState(false);
   const [scSyncing, setScSyncing] = useState(false);
@@ -1798,6 +2354,7 @@ const ConnectionsAccountsCard: React.FC = () => {
       const res = await connectSoundcloud(trimmed);
       if (res?.connected) {
         setScTokenInput('');
+        setShowScTokenForm(false);
       }
     } finally {
       setScConnecting(false);
@@ -1813,68 +2370,126 @@ const ConnectionsAccountsCard: React.FC = () => {
     }
   };
 
-  const handleGoogleSystemBrowserLogin = async () => {
-    try {
-      await api.openGoogleSystemBrowserLogin();
-      showToast('Opened Google sign-in in your system browser', 'info');
-    } catch (err) {
-      showToast(
-        `Could not open system browser: ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
-    }
+  const spAvatar = getThumbnailUrl(spotifyStatus?.avatar_url, proxyPort, 'card');
+  const ytmAvatar = getThumbnailUrl(ytmStatus?.avatar_url, proxyPort, 'card');
+  const scAvatar = getThumbnailUrl(soundcloudStatus?.avatar_url, proxyPort, 'card');
+
+  const spStats = useMemo(() => getProviderSyncStats(playlists, 'spotify'), [playlists]);
+  const ytmStats = useMemo(() => getProviderSyncStats(playlists, 'ytm'), [playlists]);
+  const scStats = useMemo(() => getProviderSyncStats(playlists, 'soundcloud'), [playlists]);
+
+  const formatTier = (raw?: string | null): string | null => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return null;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'premium') return 'Premium';
+    if (lower === 'free' || lower === 'open') return 'Free';
+    if (lower === 'go+') return 'Go+';
+    return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
   };
 
-  const spAvatar = getThumbnailUrl(spotifyStatus?.avatar_url, proxyPort, 'card');
-  const scAvatar = getThumbnailUrl(soundcloudStatus?.avatar_url, proxyPort, 'card');
+  const spPlan = formatSpotifyPlan(spotifyStatus?.product, t);
+  const ytmPlan = formatTier(ytmStatus?.product);
+  const scPlan = formatTier(soundcloudStatus?.product);
+  const ytmHandle = formatHandle(ytmStatus?.handle);
+  const scHandle = extractSoundcloudHandle(
+    soundcloudStatus?.permalink_url,
+    soundcloudStatus?.username
+  );
 
   return (
     <div className="space-y-4">
       {/* Spotify Account */}
       <section className="glass-panel rounded-3xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            {spAvatar ? (
-              <img
-                src={spAvatar}
-                alt=""
-                className="h-11 w-11 rounded-full object-cover border border-white/15"
-              />
-            ) : (
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400 border border-emerald-400/25">
-                <User className="h-5 w-5" />
+          <div className="flex items-center gap-3.5 min-w-0">
+            <AccountAvatar
+              avatarUrl={spAvatar}
+              alt={spotifyStatus?.display_name || 'Spotify'}
+              provider="spotify"
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-bold text-white">
+                  {spotifyStatus?.connected
+                    ? spotifyStatus.display_name || 'Spotify'
+                    : 'Spotify'}
+                </h3>
+                <span className="inline-flex items-center rounded-full border border-emerald-400/25 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  Spotify
+                </span>
+                {spotifyStatus?.connected ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" />
+                    {t('settings.connected')}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-white/[0.06] border border-white/10 px-2 py-0.5 text-[10px] font-medium text-white/55">
+                    {t('settings.notConnected')}
+                  </span>
+                )}
               </div>
-            )}
-            <div>
-              <h3 className="text-base font-bold text-white">Spotify Account</h3>
-              <p className="text-xs text-white/55">
-                {spotifyStatus?.connected
-                  ? `Signed in as ${spotifyStatus.display_name || 'Spotify User'} — 2-way library & home sync active.`
-                  : 'Sign in directly inside Aether to sync playlists, Liked Songs, and Home feed.'}
-              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-white/55">
+                {spotifyStatus?.connected ? (
+                  <>
+                    {spPlan && (
+                      <>
+                        <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[10.5px] font-semibold text-white/85">
+                          {spPlan}
+                        </span>
+                        <span className="text-white/30">·</span>
+                      </>
+                    )}
+                    <span>
+                      {t('settings.playlistsCount', {
+                        playlists: spStats.playlistCount,
+                      })}
+                    </span>
+                    <span className="text-white/30">·</span>
+                    <span>
+                      {t('settings.tracksCount', {
+                        tracks: spStats.trackCount,
+                      })}
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    Sign in inside Aether to sync playlists, Liked Songs, and your Home feed.
+                  </span>
+                )}
+              </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
             {spotifyStatus?.connected ? (
               <>
                 <button
                   type="button"
                   disabled={isSyncingAccounts}
                   onClick={() => void syncAllAccounts()}
-                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white"
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${isSyncingAccounts ? 'animate-spin' : ''}`}
                   />
-                  {isSyncingAccounts ? 'Syncing...' : 'Sync Now'}
+                  {isSyncingAccounts ? t('titlebar.syncing') : t('settings.syncNow')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loginSpotify()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/85 hover:text-white"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  {t('settings.switchAccount')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void disconnectSpotify()}
-                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300"
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:text-rose-200"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  Disconnect
+                  {t('settings.disconnect')}
                 </button>
               </>
             ) : (
@@ -1884,34 +2499,84 @@ const ConnectionsAccountsCard: React.FC = () => {
                 className="flex items-center gap-2 rounded-full bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400 transition-colors"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                Sign in with Spotify
+                {t('settings.signInSpotify')}
               </button>
             )}
           </div>
         </div>
       </section>
 
-      {/* YouTube / Google Account */}
+      {/* YouTube Music (Google) Account */}
       <section className="glass-panel rounded-3xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-400/25">
-              <Play className="h-5 w-5 fill-current" />
-            </div>
-            <div>
-              <h3 className="text-base font-bold text-white">YouTube / Google Account</h3>
-              <p className="text-xs text-white/55">
-                Sign in with Google to unlock reliable streaming &amp; sync YouTube Music library.
-              </p>
+          <div className="flex items-center gap-3.5 min-w-0">
+            <AccountAvatar
+              avatarUrl={ytmAvatar}
+              alt={ytmStatus?.account_name || 'YouTube Music'}
+              provider="ytm"
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-bold text-white">
+                  {ytmStatus?.connected
+                    ? ytmStatus.account_name || 'YouTube Music'
+                    : 'YouTube Music (Google)'}
+                </h3>
+                <span className="inline-flex items-center rounded-full border border-rose-400/25 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                  YouTube Music
+                </span>
+                {ytmStatus?.connected ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" />
+                    {t('settings.connected')}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-white/[0.06] border border-white/10 px-2 py-0.5 text-[10px] font-medium text-white/55">
+                    {t('settings.notConnected')}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-white/55">
+                {ytmStatus?.connected ? (
+                  <>
+                    {ytmPlan && (
+                      <>
+                        <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[10.5px] font-semibold text-white/85">
+                          {ytmPlan}
+                        </span>
+                        <span className="text-white/30">·</span>
+                      </>
+                    )}
+                    {ytmHandle && (
+                      <>
+                        <span className="font-medium text-white/80">{ytmHandle}</span>
+                        <span className="text-white/30">·</span>
+                      </>
+                    )}
+                    <span>
+                      {t('settings.playlistsCount', {
+                        playlists: ytmStats.playlistCount,
+                      })}
+                    </span>
+                    <span className="text-white/30">·</span>
+                    <span>
+                      {t('settings.tracksCount', {
+                        tracks: ytmStats.trackCount,
+                      })}
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    Sign in with Google to unlock reliable streaming &amp; sync your YouTube Music library.
+                  </span>
+                )}
+              </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
             {ytmStatus?.connected ? (
               <>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-3 py-1 text-xs font-semibold text-emerald-300">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  {ytmStatus.account_name || 'Connected'}
-                </span>
                 <button
                   type="button"
                   disabled={ytmSyncing || isSyncingAccounts}
@@ -1921,7 +2586,15 @@ const ConnectionsAccountsCard: React.FC = () => {
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${ytmSyncing || isSyncingAccounts ? 'animate-spin' : ''}`}
                   />
-                  {ytmSyncing ? 'Syncing...' : 'Sync Now'}
+                  {ytmSyncing ? t('titlebar.syncing') : t('settings.syncNow')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loginYtm()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/85 hover:text-white"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  {t('settings.switchAccount')}
                 </button>
                 <button
                   type="button"
@@ -1929,150 +2602,186 @@ const ConnectionsAccountsCard: React.FC = () => {
                   className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:text-rose-200"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  Disconnect
+                  {t('settings.disconnect')}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void loginYtm()}
+                className="flex items-center gap-2 rounded-full bg-rose-500 px-4 py-2 text-xs font-bold text-white hover:bg-rose-400 transition-colors"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                {t('settings.signInGoogle')}
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* SoundCloud Account */}
+      <section className="glass-panel rounded-3xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <AccountAvatar
+              avatarUrl={scAvatar}
+              alt={soundcloudStatus?.username || 'SoundCloud'}
+              provider="soundcloud"
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-bold text-white">
+                  {soundcloudStatus?.connected
+                    ? soundcloudStatus.username || 'SoundCloud'
+                    : 'SoundCloud'}
+                </h3>
+                <span className="inline-flex items-center rounded-full border border-orange-400/25 bg-orange-500/15 px-2 py-0.5 text-[10px] font-semibold text-orange-300">
+                  SoundCloud
+                </span>
+                {soundcloudStatus?.connected ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" />
+                    {t('settings.connected')}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-white/[0.06] border border-white/10 px-2 py-0.5 text-[10px] font-medium text-white/55">
+                    {t('settings.notConnected')}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-white/55">
+                {soundcloudStatus?.connected ? (
+                  <>
+                    {scPlan && (
+                      <>
+                        <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[10.5px] font-semibold text-white/85">
+                          {scPlan}
+                        </span>
+                        <span className="text-white/30">·</span>
+                      </>
+                    )}
+                    {scHandle && (
+                      <>
+                        <span className="font-medium text-white/80">{scHandle}</span>
+                        <span className="text-white/30">·</span>
+                      </>
+                    )}
+                    <span>
+                      {t('settings.playlistsCount', {
+                        playlists: scStats.playlistCount,
+                      })}
+                    </span>
+                    <span className="text-white/30">·</span>
+                    <span>
+                      {t('settings.tracksCount', {
+                        tracks: scStats.trackCount,
+                      })}
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    Sign in inside Aether to sync your SoundCloud likes and playlists.
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {soundcloudStatus?.connected ? (
+              <>
+                <button
+                  type="button"
+                  disabled={scSyncing || isSyncingAccounts}
+                  onClick={() => void handleSoundcloudSyncNow()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${scSyncing || isSyncingAccounts ? 'animate-spin' : ''}`}
+                  />
+                  {scSyncing ? t('titlebar.syncing') : t('settings.syncNow')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void disconnectSoundcloud()}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:text-rose-200"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  {t('settings.disconnect')}
                 </button>
               </>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void handleGoogleSystemBrowserLogin()}
-                  className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-bold text-black hover:bg-white/90 transition-colors"
+                  onClick={() => void loginSoundcloud()}
+                  className="flex items-center gap-2 rounded-full bg-orange-500 px-4 py-2 text-xs font-bold text-black hover:bg-orange-400 transition-colors"
                 >
-                  <Chrome className="h-3.5 w-3.5" />
-                  Sign in with Google (System Browser)
+                  <LogIn className="h-3.5 w-3.5" />
+                  {t('settings.signInSoundcloud')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => void loginYtm()}
-                  className="flex items-center gap-2 rounded-full bg-rose-500 px-4 py-2 text-xs font-bold text-white hover:bg-rose-400 transition-colors"
+                  onClick={() => setShowScTokenForm((prev) => !prev)}
+                  className="px-2 py-1 text-[11px] font-medium text-white/45 hover:text-white/80 transition-colors"
                 >
-                  <LogIn className="h-3.5 w-3.5" />
-                  Sign in with YouTube
+                  {t('settings.useTokenInstead')}
                 </button>
               </div>
             )}
           </div>
         </div>
-      </section>
 
-      {/* SoundCloud Account (Optional) */}
-      <section className="glass-panel rounded-3xl p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            {scAvatar ? (
-              <img
-                src={scAvatar}
-                alt=""
-                className="h-11 w-11 rounded-full object-cover border border-white/15"
-              />
-            ) : (
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-orange-500/20 text-orange-400 border border-orange-400/25">
-                <Disc3 className="h-5 w-5" />
-              </div>
-            )}
-            <div>
-              <h3 className="text-base font-bold text-white">SoundCloud Account</h3>
-              <p className="text-xs text-white/55">
-                {soundcloudStatus?.connected
-                  ? `Connected as ${soundcloudStatus.username || 'SoundCloud User'} — Likes & Playlists sync active.`
-                  : 'Public SoundCloud search & streaming work without an account. Optionally paste your oauth_token or cookie to sync Likes & Playlists.'}
-              </p>
-            </div>
-          </div>
-          {soundcloudStatus?.connected && (
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-orange-500/15 border border-orange-400/30 px-3 py-1 text-xs font-semibold text-orange-300">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {soundcloudStatus.username || 'Connected'}
-              </span>
-              <button
-                type="button"
-                disabled={scSyncing || isSyncingAccounts}
-                onClick={() => void handleSoundcloudSyncNow()}
-                className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${scSyncing || isSyncingAccounts ? 'animate-spin' : ''}`}
-                />
-                {scSyncing ? 'Syncing...' : 'Sync Now'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void disconnectSoundcloud()}
-                className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:text-rose-200"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                Disconnect
-              </button>
-            </div>
-          )}
-        </div>
-        {!soundcloudStatus?.connected && (
+        {!soundcloudStatus?.connected && showScTokenForm && (
           <form
             onSubmit={(e) => void handleSoundcloudConnect(e)}
-            className="flex flex-wrap items-center gap-2 pt-1"
+            className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.07]"
           >
             <input
               type="password"
               value={scTokenInput}
               onChange={(e) => setScTokenInput(e.target.value)}
-              placeholder="Paste SoundCloud oauth_token or cookie string…"
+              placeholder={t('settings.pasteSoundcloudToken')}
               className="glass-input flex-1 min-w-[220px] rounded-full px-4 py-2 text-xs text-white placeholder:text-white/40"
             />
             <button
               type="submit"
               disabled={scConnecting || !scTokenInput.trim()}
-              className="flex items-center gap-1.5 rounded-full bg-orange-500 px-4 py-2 text-xs font-bold text-black hover:bg-orange-400 transition-colors disabled:opacity-45"
+              className="glass-pill flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-45"
             >
-              <LogIn className="h-3.5 w-3.5" />
-              {scConnecting ? 'Connecting…' : 'Connect SoundCloud'}
+              {scConnecting ? '...' : t('settings.connect')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowScTokenForm(false);
+                setScTokenInput('');
+              }}
+              className="rounded-full px-3 py-2 text-xs font-medium text-white/55 hover:text-white"
+            >
+              {t('settings.cancel')}
             </button>
           </form>
         )}
-      </section>
-
-      {/* Browser Extension Connect */}
-      <section className="glass-panel rounded-3xl p-6 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
-            <Chrome className="h-5 w-5" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-white">Browser Extension Sync</h3>
-            <p className="text-xs text-white/55">
-              Connect Chrome/Edge cookies or open the Aether companion extension folder.
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={openBrowserConnectModal}
-            className="glass-pill rounded-full px-3.5 py-1.5 text-xs font-semibold text-white hover:text-white"
-          >
-            Browser Connect
-          </button>
-          <button
-            type="button"
-            onClick={() => void openExtensionFolder()}
-            className="glass-pill rounded-full px-3.5 py-1.5 text-xs font-semibold text-white/75 hover:text-white"
-          >
-            Extension Folder
-          </button>
-        </div>
       </section>
     </div>
   );
 };
 
 const ConnectionsDiscordAndProxyCard: React.FC = () => {
+  const { t } = useT();
   const discordRpcEnabled = usePlayerStore((s) => s.discordRpcEnabled);
   const connectionsSettings = usePlayerStore((s) => s.connectionsSettings);
   const setDiscordRpcEnabled = usePlayerStore((s) => s.setDiscordRpcEnabled);
   const updateConnectionsSettings = usePlayerStore((s) => s.updateConnectionsSettings);
   const showToast = usePlayerStore((s) => s.showToast);
   const [proxyUrlDraft, setProxyUrlDraft] = useState(connectionsSettings.proxyUrl ?? '');
+
+  const discordShowAs: DiscordShowAs =
+    connectionsSettings.discordShowAs === 'artist' ||
+    connectionsSettings.discordShowAs === 'song'
+      ? connectionsSettings.discordShowAs
+      : 'aether';
 
   useEffect(() => {
     setProxyUrlDraft(connectionsSettings.proxyUrl ?? '');
@@ -2092,30 +2801,31 @@ const ConnectionsDiscordAndProxyCard: React.FC = () => {
     <section className="glass-panel rounded-3xl p-6 space-y-4">
       <div className="flex items-center gap-2">
         <Activity className="h-4 w-4 text-indigo-400" />
-        <h3 className="text-sm font-bold text-white">Discord Rich Presence &amp; Proxy</h3>
+        <h3 className="text-sm font-bold text-white">{t('settings.section.connectionsDiscordProxy')}</h3>
       </div>
 
       <SettingRow
-        title="Share listening activity"
+        title={t('titlebar.discordRpc')}
         description="Display your currently playing track and timestamps on Discord."
         borderTop={false}
       >
         <ToggleSwitch
           checked={discordRpcEnabled}
           onChange={setDiscordRpcEnabled}
-          ariaLabel="Share listening activity"
+          ariaLabel={t('titlebar.discordRpc')}
         />
       </SettingRow>
 
       <SettingRow
         title="Show in Discord as"
-        description="Choose the application label displayed in your Discord activity status."
+        description="Choose whether Discord displays Listening to Aether, Artist, or Song."
       >
         <div className="flex items-center rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-xs font-semibold">
           {(
             [
               { id: 'aether', label: 'Aether' },
-              { id: 'spotify', label: 'Spotify' },
+              { id: 'artist', label: 'Artist' },
+              { id: 'song', label: 'Song' },
             ] as { id: DiscordShowAs; label: string }[]
           ).map((opt) => (
             <button
@@ -2123,7 +2833,7 @@ const ConnectionsDiscordAndProxyCard: React.FC = () => {
               type="button"
               onClick={() => updateConnectionsSettings({ discordShowAs: opt.id })}
               className={`rounded-full px-3.5 py-1 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
-                connectionsSettings.discordShowAs === opt.id
+                discordShowAs === opt.id
                   ? 'bg-indigo-500 text-white shadow'
                   : 'text-white/70 hover:text-white'
               }`}
@@ -2158,7 +2868,7 @@ const ConnectionsDiscordAndProxyCard: React.FC = () => {
       </SettingRow>
 
       <SettingRow
-        title="Proxy URL"
+        title={t('settings.proxyUrl')}
         description="Optional HTTP or SOCKS5 proxy address (e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080)."
       >
         <div className="flex items-center gap-2">
@@ -2170,7 +2880,7 @@ const ConnectionsDiscordAndProxyCard: React.FC = () => {
               if (e.key === 'Enter') handleApplyProxyUrl();
             }}
             placeholder="http://127.0.0.1:7890"
-            aria-label="Proxy URL"
+            aria-label={t('settings.proxyUrl')}
             className="glass-input w-56 rounded-xl px-3 py-1.5 font-mono text-xs text-white placeholder:text-white/35"
           />
           <button
@@ -2178,7 +2888,7 @@ const ConnectionsDiscordAndProxyCard: React.FC = () => {
             onClick={handleApplyProxyUrl}
             className="glass-pill rounded-xl px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/15"
           >
-            Apply
+            {t('themes.apply')}
           </button>
         </div>
       </SettingRow>
@@ -2193,6 +2903,7 @@ const ConnectionsDiscordAndProxyCard: React.FC = () => {
 const KeyboardShortcutsCard: React.FC<{ searchQuery?: string }> = ({
   searchQuery = '',
 }) => {
+  const { t } = useT();
   const keyboardSettings = usePlayerStore((s) => s.keyboardSettings);
   const updateKeyboardSettings = usePlayerStore((s) => s.updateKeyboardSettings);
   const setCapturingShortcut = usePlayerStore((s) => s.setCapturingShortcut);
@@ -2280,7 +2991,7 @@ const KeyboardShortcutsCard: React.FC<{ searchQuery?: string }> = ({
         </SettingRow>
 
         <SettingRow
-          title="Global OS Hotkeys"
+          title={t('settings.globalHotkeys')}
           description="Control playback from any app using system-wide Win32 hotkeys."
         >
           <ToggleSwitch
@@ -2293,7 +3004,7 @@ const KeyboardShortcutsCard: React.FC<{ searchQuery?: string }> = ({
                 'info'
               );
             }}
-            ariaLabel="Global OS Hotkeys"
+            ariaLabel={t('settings.globalHotkeys')}
           />
         </SettingRow>
 
@@ -2323,7 +3034,7 @@ const KeyboardShortcutsCard: React.FC<{ searchQuery?: string }> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-white">
-              Keyboard Shortcuts ({DEFAULT_SHORTCUT_DEFS.length})
+              {t('settings.section.keyboardShortcuts')} ({DEFAULT_SHORTCUT_DEFS.length})
             </h3>
             <p className="text-xs text-white/55">
               Click any shortcut to rebind · Backspace clears · Esc cancels
@@ -2403,6 +3114,7 @@ const KeyboardShortcutsCard: React.FC<{ searchQuery?: string }> = ({
    ========================================================= */
 
 const AboutPanelCard: React.FC = () => {
+  const { t } = useT();
   const appInfo = usePlayerStore((s) => s.appInfo);
   const glassPrefs = usePlayerStore((s) => s.glassPrefs);
   const appearanceSettings = usePlayerStore((s) => s.appearanceSettings);
@@ -2412,6 +3124,14 @@ const AboutPanelCard: React.FC = () => {
   const eqEnabled = usePlayerStore((s) => s.eqEnabled);
   const eqMode = usePlayerStore((s) => s.eqMode);
   const showToast = usePlayerStore((s) => s.showToast);
+  const updateInfo = usePlayerStore((s) => s.updateInfo);
+  const updateChecking = usePlayerStore((s) => s.updateChecking);
+  const updateDownloading = usePlayerStore((s) => s.updateDownloading);
+  const updateProgress = usePlayerStore((s) => s.updateProgress);
+  const includeBetaUpdates = usePlayerStore((s) => s.includeBetaUpdates);
+  const checkForUpdates = usePlayerStore((s) => s.checkForUpdates);
+  const installUpdate = usePlayerStore((s) => s.installUpdate);
+  const setIncludeBetaUpdates = usePlayerStore((s) => s.setIncludeBetaUpdates);
 
   const [licenseOpen, setLicenseOpen] = useState(false);
 
@@ -2420,8 +3140,12 @@ const AboutPanelCard: React.FC = () => {
   const handleCopyDebugInfo = async () => {
     const safeDiagnostics = {
       app: 'Aether Player',
-      version: appInfo?.version || '0.1.0',
-      runtime: isTauriEnv() ? 'tauri-desktop' : 'web-preview',
+      version: appInfo?.version || '1.0.0-beta.1',
+      runtime: isTauriEnv()
+        ? typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+          ? 'tauri-android'
+          : 'tauri-desktop'
+        : 'web-preview',
       proxyPort: appInfo?.proxy_port ?? null,
       ytDlpReady: appInfo?.yt_dlp_ready ?? null,
       themeId: glassPrefs.themeId,
@@ -2454,10 +3178,22 @@ const AboutPanelCard: React.FC = () => {
     }
   };
 
-  const versionStr = appInfo?.version || '0.1.0';
+  const versionStr = appInfo?.version || '1.0.0-beta.1';
+  const displayVersionLabel = `v1-beta (${versionStr})`;
   const themeLabel =
     OVERGLOW_THEMES.find((th) => th.id === glassPrefs.themeId)?.name ||
     glassPrefs.themeId;
+
+  const formattedPublishedAt = (() => {
+    if (!updateInfo?.published_at) return null;
+    const d = new Date(updateInfo.published_at);
+    return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString();
+  })();
+
+  const downloadPercent = Math.max(
+    0,
+    Math.min(100, updateProgress?.percent ?? 0)
+  );
 
   return (
     <div className="space-y-4">
@@ -2469,12 +3205,12 @@ const AboutPanelCard: React.FC = () => {
               <Disc3 className="h-8 w-8 text-white" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <h3 className="text-xl font-extrabold tracking-tight text-white">
-                  Aether
+                  {t('settings.section.aboutApp')}
                 </h3>
                 <span className="rounded-full border border-white/15 bg-white/[0.08] px-2.5 py-0.5 text-[11px] font-semibold text-white/85">
-                  Version {versionStr}
+                  {displayVersionLabel}
                 </span>
               </div>
               <p className="text-xs text-white/55 mt-1">
@@ -2508,7 +3244,7 @@ const AboutPanelCard: React.FC = () => {
           <div className="flex items-center justify-between gap-4 py-3 text-xs">
             <span className="text-white/50">Application</span>
             <span className="font-medium text-white/90">
-              Aether Desktop {versionStr}
+              Aether Desktop {displayVersionLabel}
             </span>
           </div>
           <div className="flex items-center justify-between gap-4 py-3 text-xs">
@@ -2526,7 +3262,11 @@ const AboutPanelCard: React.FC = () => {
           <div className="flex items-center justify-between gap-4 py-3 text-xs">
             <span className="text-white/50">Platform</span>
             <span className="font-medium text-white/90">
-              {isTauriEnv() ? 'Windows Desktop' : 'Web Preview'}
+              {isTauriEnv()
+                ? typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+                  ? 'Android Mobile'
+                  : 'Windows Desktop'
+                : 'Web Preview'}
             </span>
           </div>
         </div>
@@ -2535,6 +3275,143 @@ const AboutPanelCard: React.FC = () => {
           <span>Designed with Liquid Glass optics &amp; real-time synced lyrics.</span>
           <span>MIT Licensed</span>
         </div>
+      </section>
+
+      {/* Frosted-Glass Software Updates Card */}
+      <section className="glass-panel rounded-3xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <h3 className="text-sm font-bold text-white">Software Updates</h3>
+            {updateChecking ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-200">
+                <RefreshCw className="h-3 w-3 animate-spin" />
+                Checking...
+              </span>
+            ) : updateInfo?.available ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--aether-accent)]/40 bg-[var(--aether-accent)]/20 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--aether-accent)]" />
+                Update available: {updateInfo.latest_tag}
+              </span>
+            ) : updateInfo ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                <CheckCircle2 className="h-3 w-3" />
+                Up to date
+              </span>
+            ) : (
+              <span className="inline-flex items-center rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-white/65">
+                {displayVersionLabel}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={updateChecking || updateDownloading}
+            onClick={() => void checkForUpdates(false)}
+            className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+            Check for updates
+          </button>
+        </div>
+
+        <SettingRow
+          title="Include beta releases"
+          description="Receive pre-release beta updates alongside stable releases."
+        >
+          <ToggleSwitch
+            checked={includeBetaUpdates}
+            onChange={setIncludeBetaUpdates}
+            ariaLabel="Include beta releases"
+          />
+        </SettingRow>
+
+        {updateInfo?.available && (
+          <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="text-sm font-bold text-white truncate">
+                  {updateInfo.release_name || updateInfo.latest_tag}
+                </span>
+                <span className="rounded-full border border-white/15 bg-white/[0.08] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-white/85">
+                  {updateInfo.latest_tag}
+                </span>
+                {updateInfo.is_prerelease && (
+                  <span className="rounded-full border border-amber-400/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                    Beta
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 text-[11px] text-white/50">
+                {formattedPublishedAt && <span>{formattedPublishedAt}</span>}
+                {updateInfo.asset_size && updateInfo.asset_size > 0 && (
+                  <>
+                    {formattedPublishedAt && <span>·</span>}
+                    <span>{(updateInfo.asset_size / 1_048_576).toFixed(1)} MB</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {updateInfo.notes?.trim() && (
+              <div className="aether-scroll max-h-40 overflow-y-auto rounded-xl border border-white/[0.07] bg-black/25 p-3 text-xs leading-relaxed text-white/75 whitespace-pre-wrap">
+                {updateInfo.notes.trim()}
+              </div>
+            )}
+
+            {(updateDownloading || updateProgress) && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-white/75">
+                  <span>
+                    {updateProgress?.stage === 'launching'
+                      ? 'Launching installer...'
+                      : 'Downloading installer...'}
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {updateProgress && updateProgress.total_bytes > 0
+                      ? `${(updateProgress.downloaded_bytes / 1_048_576).toFixed(1)} / ${(updateProgress.total_bytes / 1_048_576).toFixed(1)} MB · `
+                      : ''}
+                    {Math.round(downloadPercent)}%
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-[var(--aether-accent)] transition-[width] duration-150"
+                    style={{ width: `${downloadPercent}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {updateInfo.download_url && (
+                <button
+                  type="button"
+                  disabled={updateDownloading}
+                  onClick={() => void installUpdate()}
+                  className="flex items-center gap-2 rounded-full bg-[var(--aether-accent)] px-4 py-2 text-xs font-bold text-[#0d0b14] shadow transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {updateDownloading
+                    ? updateProgress?.stage === 'launching'
+                      ? 'Launching...'
+                      : 'Downloading...'
+                    : 'Download & Install'}
+                </button>
+              )}
+              {updateInfo.html_url && (
+                <button
+                  type="button"
+                  onClick={() => void api.openExternalUrl(updateInfo.html_url)}
+                  className="glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold text-white/85 hover:text-white"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open on GitHub
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
       {licenseOpen && (
@@ -2607,6 +3484,7 @@ export interface SettingSectionDescriptor {
   id: string;
   tab: SettingsTab;
   title: string;
+  titleKey?: string;
   keywords: string;
   render: (searchQuery: string) => React.ReactNode;
 }
@@ -2622,93 +3500,104 @@ export const SETTING_SECTION_DESCRIPTORS: SettingSectionDescriptor[] = [
   {
     id: 'general-account',
     tab: 'general',
-    title: 'Account Profile',
-    keywords: 'account profile spotify sign in disconnect status avatar',
+    title: 'Connected Accounts',
+    titleKey: 'settings.section.generalAccount',
+    keywords:
+      'account profile spotify youtube soundcloud auto-sync signed in connect disconnect الحسابات المتصلة سبوتيفاي يوتيوب ساوندكلاود مزامنة cuentas conectadas comptes connectés',
     render: () => <GeneralAccountCard />,
   },
   {
     id: 'general-language-startup',
     tab: 'general',
-    title: 'Language & Startup Behavior',
+    title: 'Language & Startup',
+    titleKey: 'settings.section.generalLanguage',
     keywords:
-      'language english arabic startup windows launch minimized close button tray minimize',
+      'language english arabic spanish french startup windows launch minimized close button tray minimize اللغة العربية الإسبانية الفرنسية بدء التشغيل تصغير idioma inicio bandeja langue démarrage',
     render: () => <GeneralLanguageAndStartupCard />,
   },
   {
     id: 'playback-controls',
     tab: 'playback',
-    title: 'Playback & Audio Routing',
+    title: 'Streaming & Playback',
+    titleKey: 'settings.section.playbackQuality',
     keywords:
-      'volume mute 8d sound automatic speed normalize quiet normal loud audio output device dac headphones crossfade repeat off all one shuffle auto-advance fall asleep gently sleep timer end of track',
+      'volume mute 8d sound automatic speed normalize quiet normal loud audio output device dac headphones crossfade repeat off all one shuffle auto-advance fall asleep gently sleep timer end of track التشغيل الصوت مؤقت النوم عشوائي تكرار reproducción volumen temporizador lecture sortie',
     render: () => <PlaybackControlsCard />,
   },
   {
     id: 'playback-vibes',
     tab: 'playback',
-    title: 'Speed & Music Vibes',
-    keywords: `speed rate pitch preserve tape ${ALL_VIBES_KEYWORDS}`,
+    title: 'Crossfade & ReplayGain',
+    titleKey: 'settings.section.playbackTransitions',
+    keywords: `speed rate pitch preserve tape vibes slowed nightcore crossfade replaygain السرعة الأجواء velocidad tono vitesse ambiance ${ALL_VIBES_KEYWORDS}`,
     render: () => <PlaybackVibesCard />,
   },
   {
     id: 'equalizer-inline',
     tab: 'equalizer',
-    title: 'Parametric Equalizer & DSP Effects',
+    title: '10-Band Equalizer & Effects',
+    titleKey: 'settings.section.equalizerBands',
     keywords:
-      'equalizer eq 6-band 12-band basic pro preset custom undo reset response spectrum auto preamp effect underwater wave lofi telephone echo chorus reverb 8d',
+      'equalizer eq 6-band 12-band basic pro preset custom undo reset response spectrum auto preamp effect underwater wave lofi telephone echo chorus reverb 8d معادل الصوت المؤثرات ecualizador efectos égaliseur effets',
     render: () => <EqualizerInlineCard />,
   },
   {
     id: 'lyrics-fonts',
     tab: 'lyrics',
     title: 'Lyrics Font Family (16 Fonts)',
-    keywords: `lyrics font family ${ALL_LYRIC_FONT_KEYWORDS}`,
+    keywords: `lyrics font family كلمات الأغاني الخطوط letras fuentes paroles polices ${ALL_LYRIC_FONT_KEYWORDS}`,
     render: () => <LyricsFontsCard />,
   },
   {
     id: 'lyrics-options',
     tab: 'lyrics',
-    title: 'Lyrics Display, Furigana & Timing',
+    title: 'Lyrics Display & Sync',
+    titleKey: 'settings.section.lyricsDisplay',
     keywords:
-      'lyrics text size small normal large highlight by word by line fill furigana kanji japanese korean chinese latin letters romanize timing adjustment offset ms',
+      'lyrics text size small normal large highlight by word by line fill furigana kanji japanese korean chinese latin letters romanize timing adjustment offset ms translation كلمات الأغاني عرض الكلمات الترجمة letras sincronización paroles',
     render: () => <LyricsStyleAndTimingCard />,
   },
   {
     id: 'appearance-glass',
     tab: 'appearance',
-    title: 'Themes, Sidebar Covers & Glass Optics',
+    title: 'Overglow Glass & Motion',
+    titleKey: 'settings.section.appearanceGlass',
     keywords:
-      'themes library covers only glass clear default tinted transparency blur refraction edge highlights rounded corners',
+      'themes library covers only glass clear default tinted transparency blur refraction edge highlights rounded corners beat pulse intensity المظهر السمات الزجاج نبض الإيقاع apariencia temas cristal apparence thèmes verre',
     render: () => <AppearanceThemesAndGlassCard />,
   },
   {
     id: 'appearance-fonts',
     tab: 'appearance',
     title: 'App Font (15 Fonts)',
-    keywords: `app font typography ${ALL_APP_FONT_KEYWORDS}`,
+    keywords: `app font typography الخطوط fuente police ${ALL_APP_FONT_KEYWORDS}`,
     render: () => <AppearanceFontsCard />,
   },
   {
     id: 'appearance-zoom-artwork',
     tab: 'appearance',
-    title: 'Zoom Level & Artwork Quality',
+    title: 'Fonts & Artwork Quality',
+    titleKey: 'settings.section.appearanceTypography',
     keywords:
-      'zoom level dense default spacious 70 80 90 100 110 120 130 blurred artwork quality low highest',
+      'zoom level dense default spacious 70 80 90 100 110 120 130 blurred artwork quality low highest التكبير جودة الأغلفة الخطوط zoom carátulas polices pochettes',
     render: () => <AppearanceZoomAndArtworkCard />,
   },
   {
     id: 'performance-panel',
     tab: 'performance',
-    title: 'Frame Rate, Energy Saver & Reduce Motion',
+    title: 'Hardware & Memory',
+    titleKey: 'settings.section.performanceHardware',
     keywords:
-      'performance frame rate limit 60 fps 90 fps adaptive automatic energy saver 30 fps reduce motion battery gpu',
+      'performance frame rate limit 60 fps 90 fps adaptive automatic energy saver 30 fps reduce motion battery gpu الأداء الذاكرة الطاقة تقليل الحركة rendimiento energía performances matériel',
     render: () => <PerformancePanelCard />,
   },
   {
     id: 'storage-quality-cache',
     tab: 'downloads_storage',
-    title: 'Streaming Quality & Cache Management',
+    title: 'Downloads & Offline Cache',
+    titleKey: 'settings.section.storageCache',
     keywords:
-      'downloads storage streaming quality low normal high highest cache limit restart 128 256 512 1g 2g clear cache',
+      'downloads storage streaming quality low normal high highest cache limit restart 128 256 512 1g 2g clear cache التنزيلات التخزين الذاكرة المؤقتة descargas caché stockage',
     render: () => <StorageQualityAndCacheCard />,
   },
   {
@@ -2716,37 +3605,42 @@ export const SETTING_SECTION_DESCRIPTORS: SettingSectionDescriptor[] = [
     tab: 'downloads_storage',
     title: 'Local Music Folders',
     keywords:
-      'local music folders scan rescan mp3 flac wav aac ogg m4a folder add remove',
+      'local music folders scan rescan mp3 flac wav aac ogg m4a folder add remove الملفات المحلية المجلدات carpetas locales dossiers locaux',
     render: () => <StorageLocalFoldersCard />,
   },
   {
     id: 'connections-accounts',
     tab: 'connections',
-    title: 'Spotify, YouTube & Browser Extension',
+    title: 'Spotify, YouTube Music & SoundCloud',
+    titleKey: 'settings.section.connectionsAccounts',
     keywords:
-      'connections spotify youtube google account sync browser extension connect',
+      'spotify youtube music soundcloud account login oauth disconnect sync الاتصالات سبوتيفاي يوتيوب ساوندكلاود حسابات conexiones cuentas servicios connexions comptes',
     render: () => <ConnectionsAccountsCard />,
   },
   {
     id: 'connections-discord-proxy',
     tab: 'connections',
-    title: 'Discord Rich Presence & Network Proxy',
+    title: 'Discord Rich Presence & Proxy',
+    titleKey: 'settings.section.connectionsDiscordProxy',
     keywords:
-      'discord rich presence share listening activity show as aether spotify proxy type auto none http socks5',
+      'discord rich presence share listening activity show as aether artist song proxy type auto none http socks5 proxy url الوكيل ديسكورد proxy presencia présence',
     render: () => <ConnectionsDiscordAndProxyCard />,
   },
   {
     id: 'keyboard-shortcuts',
     tab: 'keyboard',
-    title: 'Media Keys & 23 Rebindable Shortcuts',
-    keywords: `keyboard media keys shortcuts other windows rebind ${ALL_SHORTCUT_KEYWORDS}`,
+    title: 'Keyboard Shortcuts',
+    titleKey: 'settings.section.keyboardShortcuts',
+    keywords: `keyboard media keys global os hotkeys shortcuts other windows rebind لوحة المفاتيح الاختصارات teclado atajos clavier raccourcis ${ALL_SHORTCUT_KEYWORDS}`,
     render: (q) => <KeyboardShortcutsCard searchQuery={q} />,
   },
   {
     id: 'about-panel',
     tab: 'about',
-    title: 'About Aether, Diagnostics & License',
-    keywords: 'about version diagnostics copy debug info license mit',
+    title: 'About Aether',
+    titleKey: 'settings.section.aboutApp',
+    keywords:
+      'about version diagnostics copy debug info license mit software updates check release beta download install حول الإصدار الترخيص التحديثات acerca de licencia à propos licence',
     render: () => <AboutPanelCard />,
   },
 ];

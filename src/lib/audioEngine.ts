@@ -1,5 +1,6 @@
 import type { LoopyConfig, Track } from '../types/aether';
 import { analyzeFromAnalyser, type TrackAnalysis } from './audioAnalyzer';
+import { powerManager } from './powerManager';
 
 export const EQ_FREQUENCIES = [
   32, 64, 125, 250, 500, 1000, 2000, 4000, 6000, 8000, 12000, 16000,
@@ -147,6 +148,8 @@ class AudioEngine {
   private automixEnabled = false;
   private analysisAbort: AbortController | null = null;
   private playbackRate = 1.0;
+  private lastMediaTimeSec = 0;
+  private lastMediaPerfMs = 0;
   private preservesPitch = true;
 
   private loopy: LoopyConfig | null = null;
@@ -168,7 +171,9 @@ class AudioEngine {
   private highFreqSubscribers = new Set<TimeSubscriber>();
   private monitorTimerId: number | null = null;
   private monitorIntervalMs = 0;
+  private monitorSleepMode = false;
   private lastStoreEmitAt = 0;
+  private unsubPower: (() => void) | null = null;
   private dspAttached = false;
   private bypassConnected = false;
   private dspConnected = false;
@@ -224,7 +229,7 @@ class AudioEngine {
       const now = performance.now();
       this.enforceLoopy(now);
       this.enforceTrimCues();
-      if (typeof document !== 'undefined' && document.hidden) {
+      if (powerManager.isSleeping()) {
         if (now - this.lastStoreEmitAt >= 1000) {
           this.lastStoreEmitAt = now;
           this.callbacks.onTimeUpdate?.(this.getCurrentTimeMs(), this.getDurationMs());
@@ -276,15 +281,24 @@ class AudioEngine {
       this.callbacks.onError?.(reason);
     });
 
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.hidden) {
+    this.unsubPower = powerManager.subscribe((st) => {
+      if (st.sleeping) {
+        this.disconnectVisualizerTap();
+        if (!this.audio.paused && this.hasActiveLoopy()) {
+          this.startMonitor();
+        } else {
           this.stopMonitor();
-        } else if (!this.audio.paused) {
+        }
+      } else {
+        const posMs = this.getCurrentTimeMs();
+        this.lastStoreEmitAt = performance.now();
+        this.timeSubscribers.forEach((fn) => fn(posMs));
+        this.callbacks.onTimeUpdate?.(posMs, this.getDurationMs());
+        if (!this.audio.paused) {
           this.startMonitor();
         }
-      });
-    }
+      }
+    });
 
     this.setupMediaSessionHandlers();
   }
@@ -723,6 +737,44 @@ class AudioEngine {
     return Number.isFinite(this.audio.currentTime) ? this.audio.currentTime * 1000 : 0;
   }
 
+  /**
+   * High-precision, latency-compensated track position in ms for beat-map sync.
+   * Interpolates between HTMLAudioElement.currentTime ticks at the active playbackRate
+   * and subtracts Web Audio output/base latency so visuals stay locked to speaker audio
+   * across speed changes (Slowed/Nightcore) and DSP effects (Reverb/Echo/EQ).
+   */
+  getSyncedPlaybackTimeMs(): number {
+    const rawSec = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+    const nowPerf = performance.now();
+    const rate = Math.max(0.25, this.playbackRate);
+
+    if (this.audio.paused) {
+      this.lastMediaTimeSec = rawSec;
+      this.lastMediaPerfMs = nowPerf;
+      return rawSec * 1000;
+    }
+
+    // Re-anchor whenever the browser updates audio.currentTime or on seek/jump
+    if (Math.abs(rawSec - this.lastMediaTimeSec) > 0.0005 || this.lastMediaPerfMs === 0) {
+      this.lastMediaTimeSec = rawSec;
+      this.lastMediaPerfMs = nowPerf;
+    }
+
+    // Smooth 60 FPS interpolation capped at 120ms so stalled/buffering audio never drifts
+    const elapsedSec = Math.min(0.12, Math.max(0, (nowPerf - this.lastMediaPerfMs) / 1000));
+    let syncedSec = this.lastMediaTimeSec + elapsedSec * rate;
+
+    // Compensate for Web Audio output + base latency (in track-time seconds)
+    if (this.ctx && this.dspAttached) {
+      const outputLat = Number.isFinite(this.ctx.outputLatency) ? this.ctx.outputLatency : 0;
+      const baseLat = Number.isFinite(this.ctx.baseLatency) ? this.ctx.baseLatency : 0;
+      const totalLatSec = Math.min(0.25, Math.max(0, outputLat + baseLat));
+      syncedSec -= totalLatSec * rate;
+    }
+
+    return Math.max(0, syncedSec * 1000);
+  }
+
   getDurationMs(): number {
     return Number.isFinite(this.audio.duration) ? this.audio.duration * 1000 : 0;
   }
@@ -996,6 +1048,8 @@ class AudioEngine {
   setPlaybackRate(rate: number): void {
     const clamped = Math.max(0.5, Math.min(2.0, Math.round(rate * 100) / 100));
     this.playbackRate = clamped;
+    this.lastMediaTimeSec = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+    this.lastMediaPerfMs = performance.now();
     this.applyPlaybackRate();
   }
 
@@ -1184,6 +1238,22 @@ class AudioEngine {
     this.scheduleIdleSuspend();
   }
 
+  dispose(): void {
+    this.unsubPower?.();
+    this.unsubPower = null;
+    this.pause();
+    this.clearIdleSuspendTimer();
+    try {
+      this.audio.removeAttribute('src');
+      this.audio.load();
+    } catch {
+      // ignore teardown errors
+    }
+    if (this.ctx && this.ctx.state !== 'closed') {
+      void this.ctx.close().catch(() => {});
+    }
+  }
+
   seek(sec: number): void {
     if (!Number.isFinite(sec)) return;
     const dur = Number.isFinite(this.audio.duration) ? this.audio.duration : Infinity;
@@ -1222,7 +1292,7 @@ class AudioEngine {
   }
 
   getBassEnergy(): number {
-    if (this.audio.paused) return 0;
+    if (this.audio.paused || powerManager.isSleeping()) return 0;
     if (!this.dspAttached || !this.analyser) {
       this.ensureDspNodes();
     }
@@ -1239,7 +1309,7 @@ class AudioEngine {
 
   getSpectrum(barCount: number): number[] {
     const count = Math.max(1, barCount);
-    if (this.audio.paused) {
+    if (this.audio.paused || powerManager.isSleeping()) {
       return new Array<number>(count).fill(0);
     }
     if (!this.dspAttached || !this.analyser) {
@@ -1341,6 +1411,10 @@ class AudioEngine {
     }
   }
 
+  private hasActiveLoopy(): boolean {
+    return Boolean(this.loopy?.loop_enabled || (this.loopy?.skip_zones?.length ?? 0) > 0);
+  }
+
   private getMonitorIntervalMs(): number {
     const hasHighFreqConsumer =
       this.highFreqSubscribers.size > 0 ||
@@ -1351,13 +1425,18 @@ class AudioEngine {
   }
 
   private updateMonitorCadence(): void {
-    if (
-      this.monitorTimerId !== null &&
-      !this.audio.paused &&
-      !(typeof document !== 'undefined' && document.hidden)
-    ) {
+    if (this.audio.paused) return;
+    if (powerManager.isSleeping()) {
+      if (this.hasActiveLoopy()) {
+        this.startMonitor();
+      } else {
+        this.stopMonitor();
+      }
+      return;
+    }
+    if (this.monitorTimerId !== null) {
       const desiredMs = this.getMonitorIntervalMs();
-      if (desiredMs !== this.monitorIntervalMs) {
+      if (desiredMs !== this.monitorIntervalMs || this.monitorSleepMode) {
         this.startMonitor();
       }
     }
@@ -1368,23 +1447,36 @@ class AudioEngine {
       window.clearInterval(this.monitorTimerId);
       this.monitorTimerId = null;
       this.monitorIntervalMs = 0;
+      this.monitorSleepMode = false;
     }
   }
 
   private startMonitor(): void {
     if (this.audio.paused) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
+    const sleeping = powerManager.isSleeping();
+    if (sleeping && !this.hasActiveLoopy()) {
+      this.stopMonitor();
+      return;
+    }
 
-    const desiredMs = this.getMonitorIntervalMs();
+    const desiredMs = sleeping ? 250 : this.getMonitorIntervalMs();
     if (this.monitorTimerId !== null) {
-      if (this.monitorIntervalMs === desiredMs) return;
+      if (this.monitorIntervalMs === desiredMs && this.monitorSleepMode === sleeping) {
+        return;
+      }
       this.stopMonitor();
     }
 
     this.monitorIntervalMs = desiredMs;
+    this.monitorSleepMode = sleeping;
     this.monitorTimerId = window.setInterval(() => {
-      if (this.audio.paused || (typeof document !== 'undefined' && document.hidden)) {
+      const nowSleeping = powerManager.isSleeping();
+      if (this.audio.paused || (nowSleeping && !this.hasActiveLoopy())) {
         this.stopMonitor();
+        return;
+      }
+      if (nowSleeping !== this.monitorSleepMode) {
+        this.startMonitor();
         return;
       }
 
@@ -1394,9 +1486,11 @@ class AudioEngine {
         this.enforceTrimCues();
 
         const posMs = this.audio.currentTime * 1000;
-        this.timeSubscribers.forEach((fn) => fn(posMs));
+        if (!nowSleeping) {
+          this.timeSubscribers.forEach((fn) => fn(posMs));
+        }
 
-        // 1Hz (1000ms) store updates to avoid app-wide Zustand churn
+        // 1Hz (1000ms) store updates to avoid app-wide Zustand churn (kept alive during sleep for stats/fade/SMTC)
         if (now - this.lastStoreEmitAt >= 1000) {
           this.lastStoreEmitAt = now;
           this.callbacks.onTimeUpdate?.(posMs, this.getDurationMs());
@@ -1515,3 +1609,14 @@ class AudioEngine {
 }
 
 export const audioEngine = new AudioEngine();
+
+const viteHot = (import.meta as ImportMeta & { hot?: { dispose: (cb: () => void) => void } }).hot;
+if (viteHot) {
+  viteHot.dispose(() => {
+    try {
+      audioEngine.dispose();
+    } catch {
+      // ignore HMR teardown errors
+    }
+  });
+}

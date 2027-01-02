@@ -25,6 +25,7 @@ import {
   formatTime,
   getThumbnailUrl,
 } from '../lib/format';
+import { useT } from '../lib/i18n';
 import { usePlayerStore } from '../store/playerStore';
 import type {
   SearchSourceFilter,
@@ -34,7 +35,40 @@ import type {
   TrackSource,
 } from '../types/aether';
 
-type SearchTab = 'all' | 'songs' | 'playlists' | 'albums' | 'artists';
+type SearchTab = 'all' | 'songs' | 'videos' | 'playlists' | 'albums' | 'artists';
+
+const PROVIDER_TIMEOUT_MS = 7500;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, ms);
+    promise
+      .then((value) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(value);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(fallback);
+        }
+      });
+  });
+}
+
+function trackDedupeKey(t: Track): string {
+  return t.ytm_video_id ? `ytm:${t.ytm_video_id}` : t.id;
+}
 
 const SOURCE_TABS: { id: SearchSourceFilter; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -131,6 +165,8 @@ export const SearchView: React.FC = () => {
   const importYtmPlaylist = usePlayerStore((s) => s.importYtmPlaylist);
   const previewEntity = usePlayerStore((s) => s.previewEntity);
   const openArtist = usePlayerStore((s) => s.openArtist);
+  const showToast = usePlayerStore((s) => s.showToast);
+  const { t, rtl } = useT();
 
   const [query, setQuery] = useState(storeSearchQuery);
   const [sourceFilter, setSourceFilter] = useState<SearchSourceFilter>('all');
@@ -142,6 +178,7 @@ export const SearchView: React.FC = () => {
     null
   );
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const [playingEntityUri, setPlayingEntityUri] = useState<string | null>(null);
   const reqIdRef = useRef(0);
 
   useEffect(() => {
@@ -179,28 +216,107 @@ export const SearchView: React.FC = () => {
     activeSource: SearchSourceFilter,
     activeTab: SearchTab
   ): Promise<SpotifySearchResults> => {
+    if (activeTab === 'videos') {
+      const videoTracks = await withTimeout(
+        api.youtubeVideoSearch(trimmed, 24),
+        PROVIDER_TIMEOUT_MS,
+        [] as Track[]
+      );
+      return {
+        ...EMPTY_RESULTS,
+        tracks: videoTracks,
+      };
+    }
     if (activeSource === 'spotify') {
-      return await api.spotifySearchAll(trimmed, activeTab);
+      return await withTimeout(
+        api.spotifySearchAll(trimmed, activeTab),
+        PROVIDER_TIMEOUT_MS,
+        EMPTY_RESULTS
+      );
     }
     if (activeSource === 'ytm') {
-      return await api.ytmSearchAll(trimmed, activeTab);
+      if (activeTab === 'all' || activeTab === 'songs') {
+        const [ytmSettled, ytVidSettled] = await Promise.allSettled([
+          withTimeout(
+            api.ytmSearchAll(trimmed, activeTab),
+            PROVIDER_TIMEOUT_MS,
+            EMPTY_RESULTS
+          ),
+          withTimeout(
+            api.youtubeVideoSearch(trimmed, 12),
+            PROVIDER_TIMEOUT_MS,
+            [] as Track[]
+          ),
+        ]);
+        const ytmRes =
+          ytmSettled.status === 'fulfilled' ? ytmSettled.value : EMPTY_RESULTS;
+        const ytVideos =
+          ytVidSettled.status === 'fulfilled' ? ytVidSettled.value : ([] as Track[]);
+        return {
+          ...ytmRes,
+          tracks: interleaveUnique([ytmRes.tracks, ytVideos], trackDedupeKey),
+        };
+      }
+      return await withTimeout(
+        api.ytmSearchAll(trimmed, activeTab),
+        PROVIDER_TIMEOUT_MS,
+        EMPTY_RESULTS
+      );
     }
     if (activeSource === 'soundcloud') {
-      return await api.soundcloudSearchAll(trimmed, activeTab);
+      return await withTimeout(
+        api.soundcloudSearchAll(trimmed, activeTab),
+        PROVIDER_TIMEOUT_MS,
+        EMPTY_RESULTS
+      );
     }
     if (activeSource === 'all') {
-      const [spRes, ytmRes, scRes, localTracks] = await Promise.all([
-        api.spotifySearchAll(trimmed, activeTab).catch(() => EMPTY_RESULTS),
-        api.ytmSearchAll(trimmed, activeTab).catch(() => EMPTY_RESULTS),
-        api.soundcloudSearchAll(trimmed, activeTab).catch(() => EMPTY_RESULTS),
-        api.unifiedSearch(trimmed, 'local', 'songs').catch(() => [] as Track[]),
-      ]);
+      const [spSettled, ytmSettled, ytVidSettled, scSettled, localSettled] =
+        await Promise.allSettled([
+          withTimeout(
+            api.spotifySearchAll(trimmed, activeTab),
+            PROVIDER_TIMEOUT_MS,
+            EMPTY_RESULTS
+          ),
+          withTimeout(
+            api.ytmSearchAll(trimmed, activeTab),
+            PROVIDER_TIMEOUT_MS,
+            EMPTY_RESULTS
+          ),
+          activeTab === 'all' || activeTab === 'songs'
+            ? withTimeout(
+                api.youtubeVideoSearch(trimmed, 12),
+                PROVIDER_TIMEOUT_MS,
+                [] as Track[]
+              )
+            : Promise.resolve([] as Track[]),
+          withTimeout(
+            api.soundcloudSearchAll(trimmed, activeTab),
+            PROVIDER_TIMEOUT_MS,
+            EMPTY_RESULTS
+          ),
+          withTimeout(
+            api.unifiedSearch(trimmed, 'local', 'songs'),
+            PROVIDER_TIMEOUT_MS,
+            [] as Track[]
+          ),
+        ]);
+      const spRes =
+        spSettled.status === 'fulfilled' ? spSettled.value : EMPTY_RESULTS;
+      const ytmRes =
+        ytmSettled.status === 'fulfilled' ? ytmSettled.value : EMPTY_RESULTS;
+      const ytVideos =
+        ytVidSettled.status === 'fulfilled' ? ytVidSettled.value : ([] as Track[]);
+      const scRes =
+        scSettled.status === 'fulfilled' ? scSettled.value : EMPTY_RESULTS;
+      const localTracks =
+        localSettled.status === 'fulfilled' ? localSettled.value : ([] as Track[]);
       return {
         top_result:
           spRes.top_result ?? ytmRes.top_result ?? scRes.top_result ?? null,
         tracks: interleaveUnique(
-          [spRes.tracks, ytmRes.tracks, scRes.tracks, localTracks],
-          (t) => t.id
+          [spRes.tracks, ytmRes.tracks, scRes.tracks, ytVideos, localTracks],
+          trackDedupeKey
         ),
         playlists: interleaveUnique(
           [spRes.playlists, ytmRes.playlists, scRes.playlists],
@@ -216,7 +332,11 @@ export const SearchView: React.FC = () => {
         ),
       };
     }
-    const tracks = await api.unifiedSearch(trimmed, 'local', 'songs');
+    const tracks = await withTimeout(
+      api.unifiedSearch(trimmed, 'local', 'songs'),
+      PROVIDER_TIMEOUT_MS,
+      [] as Track[]
+    );
     return {
       ...EMPTY_RESULTS,
       tracks,
@@ -302,6 +422,45 @@ export const SearchView: React.FC = () => {
     void previewEntity(ent.uri, src);
   };
 
+  const handlePlayEntity = async (ent: SpotifySearchEntity) => {
+    if (ent.kind === 'track' && ent.track) {
+      await playTrack(ent.track, results.tracks.length > 0 ? results.tracks : [ent.track]);
+      return;
+    }
+    const src = resolveEntitySource(ent);
+    if (ent.kind === 'artist') {
+      await openArtist(ent.uri, src);
+      return;
+    }
+    const existing = playlists.find((p) => p.id === ent.uri);
+    if (existing && existing.tracks.length > 0) {
+      await playTrack(existing.tracks[0], existing.tracks, 0);
+      return;
+    }
+    if (!isTauriEnv() || !ent.uri) return;
+    setPlayingEntityUri(ent.uri);
+    try {
+      const pl =
+        src === 'ytm'
+          ? await api.ytmPreviewEntity(ent.uri)
+          : src === 'soundcloud'
+            ? await api.soundcloudPreviewEntity(ent.uri)
+            : await api.spotifyPreviewEntity(ent.uri);
+      if (pl && pl.tracks.length > 0) {
+        await playTrack(pl.tracks[0], pl.tracks, 0);
+      } else {
+        showToast('No playable tracks found', 'error');
+      }
+    } catch (err) {
+      showToast(
+        `Could not play item: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setPlayingEntityUri((curr) => (curr === ent.uri ? null : curr));
+    }
+  };
+
   const hasAnyResults =
     Boolean(results.top_result) ||
     results.tracks.length > 0 ||
@@ -312,7 +471,7 @@ export const SearchView: React.FC = () => {
   const renderEntityCard = (ent: SpotifySearchEntity, idx: number) => {
     const isArtist = ent.kind === 'artist';
     const isSaved = playlists.some((p) => p.id === ent.uri);
-    const isOpening = openingEntityUri === ent.uri;
+    const isOpening = openingEntityUri === ent.uri || playingEntityUri === ent.uri;
     const art = getThumbnailUrl(ent.artwork_url, proxyPort, 'card');
     const srcBadge = SOURCE_BADGE_META[resolveEntitySource(ent)];
 
@@ -370,8 +529,14 @@ export const SearchView: React.FC = () => {
             </span>
           )}
 
-          <div
-            className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] shadow-xl ${
+          <button
+            type="button"
+            aria-label={`Play ${ent.title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handlePlayEntity(ent);
+            }}
+            className={`absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full accent-glow-btn transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:scale-105 active:scale-95 shadow-xl ${
               isOpening
                 ? 'opacity-100 translate-y-0'
                 : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
@@ -382,7 +547,7 @@ export const SearchView: React.FC = () => {
             ) : (
               <Play className="h-4.5 w-4.5 fill-white text-white translate-x-[1px]" />
             )}
-          </div>
+          </button>
         </div>
 
         <div
@@ -565,9 +730,9 @@ export const SearchView: React.FC = () => {
 
                   <FluidPopover
                     open={playlistMenuTrackId === track.id}
-                    origin="top right"
+                    origin={rtl ? 'top left' : 'top right'}
                     offset={{ y: -4 }}
-                    className="glass-modal absolute right-0 top-8 z-40 w-48 rounded-2xl p-1.5 text-xs"
+                    className="glass-modal absolute end-0 top-8 z-40 w-48 rounded-2xl p-1.5 text-xs"
                   >
                     <button
                       type="button"
@@ -575,17 +740,17 @@ export const SearchView: React.FC = () => {
                         addToQueue(track);
                         setPlaylistMenuTrackId(null);
                       }}
-                      className="w-full rounded-xl px-2.5 py-1.5 text-left text-white/85 hover:bg-white/10 transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+                      className="w-full rounded-xl px-2.5 py-1.5 text-start text-white/85 hover:bg-white/10 transition-colors duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
                     >
-                      Add to Up Next Queue
+                      {t('player.addToQueue')}
                     </button>
                     <div className="my-1 h-px bg-white/10" />
                     <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white/40">
-                      Add to Playlist
+                      {t('player.addToPlaylist')}
                     </div>
                     {playlists.length === 0 ? (
                       <div className="px-2.5 py-1.5 text-[11px] text-white/40">
-                        No playlists yet
+                        {t('player.noPlaylistsYet')}
                       </div>
                     ) : (
                       playlists.slice(0, 14).map((pl) => (
@@ -638,9 +803,10 @@ export const SearchView: React.FC = () => {
                 setQuery(e.target.value);
                 setStoreSearchQuery(e.target.value);
               }}
-              placeholder="Search Spotify, YouTube Music, SoundCloud, Local files, or paste a URL…"
+              placeholder={t('search.placeholder')}
+              aria-label={t('search.title')}
               autoFocus
-              className="glass-input w-full rounded-2xl py-3.5 pl-12 pr-12 text-[15px] text-white placeholder:text-white/40"
+              className="glass-input w-full rounded-2xl py-3.5 ps-12 pe-12 text-[15px] text-white placeholder:text-white/40"
             />
             {query && (
               <button
@@ -723,7 +889,7 @@ export const SearchView: React.FC = () => {
                   : 'glass-pill text-white/70 hover:text-white'
               }`}
             >
-              {s.label}
+              {s.id === 'all' ? t('library.all') : s.id === 'local' ? t('library.local') : s.label}
             </button>
           ))}
         </div>
@@ -733,24 +899,25 @@ export const SearchView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
-                { id: 'all', label: 'All' },
-                { id: 'songs', label: 'Songs' },
-                { id: 'playlists', label: 'Playlists' },
-                { id: 'albums', label: 'Albums' },
-                { id: 'artists', label: 'Artists' },
+                { id: 'all', label: t('library.all') },
+                { id: 'songs', label: t('search.songs') },
+                { id: 'videos', label: 'Videos' },
+                { id: 'playlists', label: t('search.playlists') },
+                { id: 'albums', label: t('search.albums') },
+                { id: 'artists', label: t('search.artists') },
               ] as { id: SearchTab; label: string }[]
-            ).map((t) => (
+            ).map((tabItem) => (
               <button
-                key={t.id}
+                key={tabItem.id}
                 type="button"
-                onClick={() => setTab(t.id)}
+                onClick={() => setTab(tabItem.id)}
                 className={`rounded-full px-3.5 py-1 text-[11.5px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
-                  tab === t.id
+                  tab === tabItem.id
                     ? 'bg-white text-black shadow-md'
                     : 'glass-pill text-white/65 hover:text-white'
                 }`}
               >
-                {t.label}
+                {tabItem.label}
               </button>
             ))}
           </div>
@@ -762,15 +929,17 @@ export const SearchView: React.FC = () => {
         <div className="flex flex-col items-center justify-center gap-3 py-16 text-white/60">
           <Loader2 className="h-7 w-7 animate-spin text-[var(--aether-secondary)]" />
           <span className="text-sm">
-            {sourceFilter === 'all'
-              ? 'Searching Spotify, YouTube Music & SoundCloud…'
-              : sourceFilter === 'ytm'
-                ? 'Searching YouTube Music…'
-                : sourceFilter === 'soundcloud'
-                  ? 'Searching SoundCloud…'
-                  : sourceFilter === 'local'
-                    ? 'Searching Local Files…'
-                    : 'Searching Spotify…'}
+            {tab === 'videos'
+              ? 'Searching YouTube Videos…'
+              : sourceFilter === 'all'
+                ? 'Searching Spotify, YouTube & SoundCloud…'
+                : sourceFilter === 'ytm'
+                  ? 'Searching YouTube…'
+                  : sourceFilter === 'soundcloud'
+                    ? 'Searching SoundCloud…'
+                    : sourceFilter === 'local'
+                      ? 'Searching Local Files…'
+                      : 'Searching Spotify…'}
           </span>
         </div>
       ) : hasAnyResults ? (
@@ -784,7 +953,7 @@ export const SearchView: React.FC = () => {
                   {results.top_result && (
                     <div className="space-y-3">
                       <h2 className="text-lg font-bold tracking-tight text-white">
-                        Top Result
+                        {t('search.topResult')}
                       </h2>
                       {(() => {
                         const top = results.top_result;
@@ -793,7 +962,7 @@ export const SearchView: React.FC = () => {
                           proxyPort,
                           'card'
                         );
-                        const isTopOpening = openingEntityUri === top.uri;
+                        const isTopOpening = openingEntityUri === top.uri || playingEntityUri === top.uri;
                         return (
                           <div
                             onClick={() => handleOpenEntity(top)}
@@ -848,8 +1017,14 @@ export const SearchView: React.FC = () => {
                               </div>
                             </div>
 
-                            <div
-                              className={`absolute bottom-5 right-5 flex h-12 w-12 items-center justify-center rounded-full accent-glow-btn shadow-xl transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+                            <button
+                              type="button"
+                              aria-label={`Play ${top.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handlePlayEntity(top);
+                              }}
+                              className={`absolute bottom-5 right-5 flex h-12 w-12 items-center justify-center rounded-full accent-glow-btn shadow-xl transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:scale-110 active:scale-95 ${
                                 isTopOpening
                                   ? 'opacity-100 scale-100'
                                   : 'opacity-90 group-hover:opacity-100 group-hover:scale-105'
@@ -860,7 +1035,7 @@ export const SearchView: React.FC = () => {
                               ) : (
                                 <Play className="h-5 w-5 fill-white text-white translate-x-[1px]" />
                               )}
-                            </div>
+                            </button>
                           </div>
                         );
                       })()}
@@ -872,7 +1047,7 @@ export const SearchView: React.FC = () => {
                     <div className="space-y-3 min-w-0">
                       <div className="flex items-center justify-between">
                         <h2 className="text-lg font-bold tracking-tight text-white">
-                          Songs
+                          {t('search.songs')}
                         </h2>
                         <button
                           type="button"
@@ -893,7 +1068,7 @@ export const SearchView: React.FC = () => {
                 <section className="space-y-3.5">
                   <div className="flex items-center justify-between">
                     <h2 className="text-xl font-bold tracking-tight text-white">
-                      Playlists
+                      {t('search.playlists')}
                     </h2>
                     <button
                       type="button"
@@ -914,7 +1089,7 @@ export const SearchView: React.FC = () => {
                 <section className="space-y-3.5">
                   <div className="flex items-center justify-between">
                     <h2 className="text-xl font-bold tracking-tight text-white">
-                      Albums
+                      {t('search.albums')}
                     </h2>
                     <button
                       type="button"
@@ -935,7 +1110,7 @@ export const SearchView: React.FC = () => {
                 <section className="space-y-3.5">
                   <div className="flex items-center justify-between">
                     <h2 className="text-xl font-bold tracking-tight text-white">
-                      Artists
+                      {t('search.artists')}
                     </h2>
                     <button
                       type="button"
@@ -955,6 +1130,9 @@ export const SearchView: React.FC = () => {
 
           {/* SONGS TAB */}
           {tab === 'songs' && results.tracks.length > 0 && renderTrackRows(results.tracks, false)}
+
+          {/* VIDEOS TAB */}
+          {tab === 'videos' && results.tracks.length > 0 && renderTrackRows(results.tracks, false)}
 
           {/* PLAYLISTS TAB */}
           {tab === 'playlists' && results.playlists.length > 0 && (
@@ -979,7 +1157,7 @@ export const SearchView: React.FC = () => {
         </div>
       ) : searched ? (
         <div className="glass-panel rounded-3xl py-16 text-center text-sm text-white/50">
-          No {tab === 'all' ? 'results' : tab} found for “{query}”.
+          {t('search.noResults')}
         </div>
       ) : (
         <div className="space-y-6">

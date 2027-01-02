@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import { audioEngine } from '../lib/audioEngine';
+import { powerManager } from '../lib/powerManager';
 import {
   CINEMA_GRADIENT_ORBS,
   CINEMA_LAYOUTS,
@@ -55,6 +56,7 @@ import {
   isRtlText,
 } from '../lib/format';
 import {
+  computeLineFillProgress,
   computeLineWords,
   findActiveLineIndex,
   getInstrumentalGapProgress,
@@ -113,20 +115,29 @@ const CinemaLookStageCanvas: React.FC<{
     if (!ctx) return;
 
     let rafId: number | null = null;
+    let wakeMeasureRaf: number | null = null;
     const startMs = performance.now();
     let smoothBass = 0;
 
     const resize = () => {
+      if (powerManager.isSleeping()) return;
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
       canvas.width = Math.max(320, Math.floor(rect.width * dpr));
       canvas.height = Math.max(200, Math.floor(rect.height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    resize();
+    if (!powerManager.isSleeping()) {
+      resize();
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     window.addEventListener('resize', resize);
 
     const draw = (now: number) => {
+      if (powerManager.isSleeping() || canvas.width === 0 || canvas.height === 0) return;
       const w = canvas.clientWidth || window.innerWidth;
       const h = canvas.clientHeight || window.innerHeight;
       const rawBass = active ? audioEngine.getBassEnergy() : 0;
@@ -147,32 +158,49 @@ const CinemaLookStageCanvas: React.FC<{
 
     const loop = (now: number) => {
       rafId = null;
-      if (!active || document.hidden) return;
+      if (!active || powerManager.isSleeping()) return;
       draw(now);
       rafId = window.requestAnimationFrame(loop);
     };
 
-    draw(performance.now());
-    if (active && !document.hidden) {
-      rafId = window.requestAnimationFrame(loop);
+    if (!powerManager.isSleeping()) {
+      draw(performance.now());
+      if (active) {
+        rafId = window.requestAnimationFrame(loop);
+      }
     }
 
-    const onVisibility = () => {
-      if (document.hidden) {
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
-      } else if (active && rafId === null) {
-        rafId = window.requestAnimationFrame(loop);
+        if (wakeMeasureRaf !== null) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = null;
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      } else {
+        if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = null;
+          if (powerManager.isSleeping()) return;
+          resize();
+          draw(performance.now());
+          if (active && rafId === null) {
+            rafId = window.requestAnimationFrame(loop);
+          }
+        });
       }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
+    });
 
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
       window.removeEventListener('resize', resize);
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubPower();
     };
   }, [lookId, adjust, accent, secondary, coverImage, active]);
 
@@ -203,13 +231,20 @@ const LookThumbCanvas: React.FC<{
 
     const W = 164;
     const H = 92;
-    canvas.width = W;
-    canvas.height = H;
-
     let rafId: number | null = null;
+    let wakeMeasureRaf: number | null = null;
     const startMs = performance.now();
 
+    const syncThumbSize = () => {
+      if (powerManager.isSleeping()) return;
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+
     const drawStaticOrAnimated = (now: number) => {
+      if (powerManager.isSleeping() || canvas.width === 0 || canvas.height === 0) return;
       renderCinemaLookFrame(ctx, W, H, lookId, {
         timeSec: animateThumb ? (now - startMs) * 0.001 + 1.8 : 2.1,
         bass: animateThumb ? Math.max(0.2, audioEngine.getBassEnergy()) : 0.35,
@@ -222,20 +257,54 @@ const LookThumbCanvas: React.FC<{
       });
     };
 
-    drawStaticOrAnimated(performance.now());
-
-    if (animateThumb && !document.hidden) {
-      const tick = (now: number) => {
-        rafId = null;
-        if (document.hidden) return;
-        drawStaticOrAnimated(now);
-        rafId = window.requestAnimationFrame(tick);
-      };
+    const tick = (now: number) => {
+      rafId = null;
+      if (!animateThumb || powerManager.isSleeping()) return;
+      drawStaticOrAnimated(now);
       rafId = window.requestAnimationFrame(tick);
+    };
+
+    if (!powerManager.isSleeping()) {
+      syncThumbSize();
+      drawStaticOrAnimated(performance.now());
+      if (animateThumb) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
     }
+
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        if (wakeMeasureRaf !== null) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = null;
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      } else {
+        if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = null;
+          if (powerManager.isSleeping()) return;
+          syncThumbSize();
+          drawStaticOrAnimated(performance.now());
+          if (animateThumb && rafId === null) {
+            rafId = window.requestAnimationFrame(tick);
+          }
+        });
+      }
+    });
 
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+      unsubPower();
     };
   }, [lookId, adjust, accent, secondary, coverImage, animateThumb]);
 
@@ -261,19 +330,28 @@ const StageVisualizerCanvas: React.FC<{
     if (!ctx) return;
 
     let rafId: number | null = null;
+    let wakeMeasureRaf: number | null = null;
     const smoothed = new Float32Array(48);
 
     const resize = () => {
+      if (powerManager.isSleeping()) return;
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
       canvas.width = Math.max(300, Math.floor(rect.width * dpr));
       canvas.height = Math.max(120, Math.floor(rect.height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    resize();
+    if (!powerManager.isSleeping()) {
+      resize();
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     window.addEventListener('resize', resize);
 
     const drawFrame = () => {
+      if (powerManager.isSleeping() || canvas.width === 0 || canvas.height === 0) return;
       const w = canvas.clientWidth || 800;
       const h = canvas.clientHeight || 180;
       ctx.clearRect(0, 0, w, h);
@@ -310,32 +388,49 @@ const StageVisualizerCanvas: React.FC<{
 
     const render = () => {
       rafId = null;
-      if (!active || document.hidden) return;
+      if (!active || powerManager.isSleeping()) return;
       drawFrame();
       rafId = window.requestAnimationFrame(render);
     };
 
-    drawFrame();
-    if (active && !document.hidden) {
-      rafId = window.requestAnimationFrame(render);
+    if (!powerManager.isSleeping()) {
+      drawFrame();
+      if (active) {
+        rafId = window.requestAnimationFrame(render);
+      }
     }
 
-    const onVisibility = () => {
-      if (document.hidden) {
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
-      } else if (active && rafId === null) {
-        rafId = window.requestAnimationFrame(render);
+        if (wakeMeasureRaf !== null) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = null;
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      } else {
+        if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = null;
+          if (powerManager.isSleeping()) return;
+          resize();
+          drawFrame();
+          if (active && rafId === null) {
+            rafId = window.requestAnimationFrame(render);
+          }
+        });
       }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
+    });
 
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
       window.removeEventListener('resize', resize);
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubPower();
     };
   }, [accent, secondary, active]);
 
@@ -356,22 +451,31 @@ const OrbitVisualizerCanvas: React.FC<{
     if (!ctx) return;
 
     let rafId: number | null = null;
+    let wakeMeasureRaf: number | null = null;
     const start = performance.now();
     const smoothSpec = new Float32Array(64);
     const [ar, ag, ab] = hexToRgb(accent);
     const [sr, sg, sb] = hexToRgb(secondary);
 
     const resize = () => {
+      if (powerManager.isSleeping()) return;
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
       canvas.width = Math.max(400, Math.floor(rect.width * dpr));
       canvas.height = Math.max(400, Math.floor(rect.height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    resize();
+    if (!powerManager.isSleeping()) {
+      resize();
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     window.addEventListener('resize', resize);
 
     const drawFrame = (now: number) => {
+      if (powerManager.isSleeping() || canvas.width === 0 || canvas.height === 0) return;
       const t = (now - start) * 0.001;
       const w = canvas.clientWidth || 700;
       const h = canvas.clientHeight || 500;
@@ -443,32 +547,49 @@ const OrbitVisualizerCanvas: React.FC<{
 
     const render = (now: number) => {
       rafId = null;
-      if (!active || document.hidden) return;
+      if (!active || powerManager.isSleeping()) return;
       drawFrame(now);
       rafId = window.requestAnimationFrame(render);
     };
 
-    drawFrame(performance.now());
-    if (active && !document.hidden) {
-      rafId = window.requestAnimationFrame(render);
+    if (!powerManager.isSleeping()) {
+      drawFrame(performance.now());
+      if (active) {
+        rafId = window.requestAnimationFrame(render);
+      }
     }
 
-    const onVisibility = () => {
-      if (document.hidden) {
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
-      } else if (active && rafId === null) {
-        rafId = window.requestAnimationFrame(render);
+        if (wakeMeasureRaf !== null) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = null;
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      } else {
+        if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = null;
+          if (powerManager.isSleeping()) return;
+          resize();
+          drawFrame(performance.now());
+          if (active && rafId === null) {
+            rafId = window.requestAnimationFrame(render);
+          }
+        });
       }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
+    });
 
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
       window.removeEventListener('resize', resize);
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubPower();
     };
   }, [accent, secondary, active]);
 
@@ -911,7 +1032,7 @@ export const CinemaMode: React.FC = () => {
     let lastTimeEmit = 0;
 
     const unsub = audioEngine.subscribeTime((ms) => {
-      if (document.hidden || !synced || !showLyricsInCinema) return;
+      if (powerManager.isSleeping() || !synced || !showLyricsInCinema) return;
       const effMs = ms + offset;
       const gap = getInstrumentalGapProgress(lines, effMs);
       if (needsSmooth || gap !== null) {
@@ -930,9 +1051,23 @@ export const CinemaMode: React.FC = () => {
         setLivePosMs(ms);
       }
     });
+
     if (!isPlaying) {
       setBassEnergy(0);
-      return unsub;
+      const unsubWakeOnly = powerManager.subscribe((ps) => {
+        if (!ps.sleeping) {
+          const curMs = audioEngine.getCurrentTimeMs();
+          lastIdx = synced ? findActiveLineIndex(lines, curMs + offset) : -1;
+          lastGapAfter = synced
+            ? (getInstrumentalGapProgress(lines, curMs + offset)?.afterIndex ?? null)
+            : null;
+          setLivePosMs(curMs);
+        }
+      });
+      return () => {
+        unsub();
+        unsubWakeOnly();
+      };
     }
 
     let rafId: number | null = null;
@@ -941,7 +1076,7 @@ export const CinemaMode: React.FC = () => {
 
     const loop = (now: number) => {
       rafId = null;
-      if (document.hidden) return;
+      if (powerManager.isSleeping()) return;
       if (now - lastEmit >= 50) {
         lastEmit = now;
         const target = audioEngine.getBassEnergy();
@@ -951,35 +1086,60 @@ export const CinemaMode: React.FC = () => {
       rafId = window.requestAnimationFrame(loop);
     };
 
-    const onVisibility = () => {
-      if (document.hidden) {
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
-      } else if (rafId === null) {
-        rafId = window.requestAnimationFrame(loop);
+      } else {
+        const curMs = audioEngine.getCurrentTimeMs();
+        lastIdx = synced ? findActiveLineIndex(lines, curMs + offset) : -1;
+        lastGapAfter = synced
+          ? (getInstrumentalGapProgress(lines, curMs + offset)?.afterIndex ?? null)
+          : null;
+        setLivePosMs(curMs);
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(loop);
+        }
       }
-    };
+    });
 
-    document.addEventListener('visibilitychange', onVisibility);
-    if (!document.hidden) {
+    if (!powerManager.isSleeping()) {
       rafId = window.requestAnimationFrame(loop);
     }
 
     return () => {
       unsub();
       if (rafId !== null) window.cancelAnimationFrame(rafId);
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubPower();
     };
   }, [cinemaOpen, isPlaying, lyrics, lyricsSettings.highlightMode, showLyricsInCinema]);
 
-  // Live clock ticker for Big Clock & Lock Screen styles
+  // Live clock ticker for Big Clock & Lock Screen styles (paused during Deep Sleep)
   useEffect(() => {
     if (!cinemaOpen || (cinemaStyle !== 'big-clock' && cinemaStyle !== 'lock-screen')) return;
     setNowDate(new Date());
-    const id = window.setInterval(() => setNowDate(new Date()), 1000);
-    return () => window.clearInterval(id);
+    let id: number | null = !powerManager.isSleeping()
+      ? window.setInterval(() => setNowDate(new Date()), 1000)
+      : null;
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
+        if (id !== null) {
+          window.clearInterval(id);
+          id = null;
+        }
+      } else {
+        setNowDate(new Date());
+        if (id === null) {
+          id = window.setInterval(() => setNowDate(new Date()), 1000);
+        }
+      }
+    });
+    return () => {
+      if (id !== null) window.clearInterval(id);
+      unsubPower();
+    };
   }, [cinemaOpen, cinemaStyle]);
 
   // Auto-hide controls after 3.2s of inactivity — PAUSED while cinemaDrawerOpen is true!
@@ -1090,21 +1250,13 @@ export const CinemaMode: React.FC = () => {
     const rtl = isRtlText(line.text);
     const isBg = Boolean(line.is_background);
     const isDuetRight = !rtl && line.agent === 'v2';
-    const lineEndMs =
-      line.end_ms && line.end_ms > line.start_ms + 150
-        ? line.end_ms
-        : next && next.start_ms > line.start_ms + 250
-          ? Math.min(line.start_ms + 6500, next.start_ms - 80)
-          : line.start_ms + 2500;
-    const lineProgress = isCurrent
-      ? Math.max(
-          0,
-          Math.min(
-            1,
-            (effectiveMs - line.start_ms) / Math.max(300, lineEndMs - line.start_ms)
-          )
-        )
-      : 0;
+    const lineProgress = computeLineFillProgress(
+      line,
+      next ?? undefined,
+      effectiveMs,
+      isCurrent,
+      false
+    );
     const words =
       lyricsSettings.highlightMode === 'word'
         ? computeLineWords(line, next ?? undefined, effectiveMs, isCurrent, false)

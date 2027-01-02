@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import { audioEngine } from '../lib/audioEngine';
+import { powerManager } from '../lib/powerManager';
 import type { HeroSceneId } from '../lib/themes';
+import { usePlayerStore } from '../store/playerStore';
 
 interface HeroBackgroundCanvasProps {
   sceneId: HeroSceneId;
@@ -69,9 +71,17 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
   isPlaying,
   reduceMotion = false,
 }) => {
+  const activeView = usePlayerStore((s) => s.activeView);
+  const cinemaOpen = usePlayerStore((s) => s.cinemaOpen);
+  const isHomeVisible = activeView === 'home' && !cinemaOpen;
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const isHomeVisibleRef = useRef(isHomeVisible);
+  isHomeVisibleRef.current = isHomeVisible;
+  const pausedUntilRef = useRef<number>(performance.now() + 1500);
+  const wakeRef = useRef<(() => void) | null>(null);
   const animStateRef = useRef({
     elapsed: 0,
     velocity: 0.35,
@@ -80,6 +90,15 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
     initialized: false,
     smoothedBars: new Float32Array(32),
   });
+
+  useEffect(() => {
+    if (!isPlaying) {
+      pausedUntilRef.current = performance.now() + 1500;
+    }
+    if (isHomeVisible && !powerManager.isSleeping() && !reduceMotion) {
+      wakeRef.current?.();
+    }
+  }, [isPlaying, isHomeVisible, reduceMotion]);
 
   useEffect(() => {
     if (sceneId === 'none') return;
@@ -94,8 +113,10 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
     let colors = readThemeRgb();
 
     const updateSize = () => {
+      if (powerManager.isSleeping()) return;
       const rect = canvas.getBoundingClientRect();
-      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      if (rect.width <= 0 || rect.height <= 0) return;
+      dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
       width = Math.max(1, Math.round(rect.width));
       height = Math.max(1, Math.round(rect.height));
       canvas.width = Math.round(width * dpr);
@@ -103,12 +124,20 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
-    updateSize();
+    if (!powerManager.isSleeping()) {
+      updateSize();
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     const ro = new ResizeObserver(updateSize);
     ro.observe(canvas);
 
     const onThemeChanged = () => {
       colors = readThemeRgb();
+      if (!powerManager.isSleeping() && isHomeVisibleRef.current && canvas.width > 0) {
+        drawFrame(performance.now());
+      }
     };
     window.addEventListener('aether-theme-changed', onThemeChanged);
 
@@ -134,11 +163,23 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
     }));
 
     let rafId: number | null = null;
+    let wakeMeasureRaf: number | null = null;
     let lastTime = performance.now();
     let lastColorPoll = 0;
     const state = animStateRef.current;
 
+    const shouldAnimate = (now: number) =>
+      !reduceMotion &&
+      !powerManager.isSleeping() &&
+      isHomeVisibleRef.current &&
+      (isPlayingRef.current || now < pausedUntilRef.current);
+
     const drawFrame = (now: number) => {
+      if (powerManager.isSleeping() || width <= 0 || height <= 0) {
+        rafId = null;
+        return;
+      }
+
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
@@ -342,7 +383,7 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
         }
       }
 
-      if (!reduceMotion && document.visibilityState === 'visible') {
+      if (shouldAnimate(now)) {
         rafId = window.requestAnimationFrame(drawFrame);
       } else {
         rafId = null;
@@ -350,30 +391,59 @@ export const HeroBackgroundCanvas: React.FC<HeroBackgroundCanvasProps> = ({
     };
 
     const startLoop = () => {
-      if (rafId !== null) return;
+      if (rafId !== null || powerManager.isSleeping() || !isHomeVisibleRef.current) return;
+      if (canvas.width === 0 || canvas.height === 0) updateSize();
       lastTime = performance.now();
+      if (reduceMotion) {
+        drawFrame(lastTime);
+        return;
+      }
       rafId = window.requestAnimationFrame(drawFrame);
     };
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
+    wakeRef.current = startLoop;
+
+    const unsubPower = powerManager.subscribe((ps) => {
+      if (ps.sleeping) {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
-      } else if (!reduceMotion) {
+        if (wakeMeasureRaf !== null) {
+          window.cancelAnimationFrame(wakeMeasureRaf);
+          wakeMeasureRaf = null;
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      } else {
+        if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
+        wakeMeasureRaf = window.requestAnimationFrame(() => {
+          wakeMeasureRaf = null;
+          if (powerManager.isSleeping()) return;
+          updateSize();
+          if (isHomeVisibleRef.current) {
+            lastTime = performance.now();
+            drawFrame(lastTime);
+            if (shouldAnimate(lastTime)) startLoop();
+          }
+        });
+      }
+    });
+
+    if (!powerManager.isSleeping() && isHomeVisibleRef.current) {
+      drawFrame(performance.now());
+      if (shouldAnimate(performance.now())) {
         startLoop();
       }
-    };
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    startLoop();
+    }
 
     return () => {
+      wakeRef.current = null;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (wakeMeasureRaf !== null) window.cancelAnimationFrame(wakeMeasureRaf);
       ro.disconnect();
       window.removeEventListener('aether-theme-changed', onThemeChanged);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      unsubPower();
     };
   }, [sceneId, reduceMotion]);
 

@@ -355,12 +355,14 @@ fn parse_inline_word_tags(raw: &str, line_end_ms: i64) -> (String, Vec<LyricWord
         if word_text.trim().is_empty() {
             continue;
         }
+        let char_count = word_text.trim().chars().count() as i64;
+        let realistic_word_dur = (char_count * 120).clamp(350, 1200);
         let end_ms = if i + 1 < matches.len() && matches[i + 1].2 > start_ms {
             matches[i + 1].2
         } else if line_end_ms > start_ms {
-            line_end_ms
+            line_end_ms.min(start_ms + realistic_word_dur)
         } else {
-            start_ms + 300
+            start_ms + realistic_word_dur
         };
         words.push(LyricWord {
             text: word_text,
@@ -424,10 +426,24 @@ pub fn parse_lrc_lines(lrc: &str) -> Vec<LyricLine> {
             continue;
         }
 
+        let effective_end_ms = if let Some(last_word) = words.last() {
+            last_word.end_ms.max(start_ms + 300)
+        } else {
+            let word_count = text.split_whitespace().count() as i64;
+            let char_count = text.chars().count() as i64;
+            let est_vocal_ms = (word_count * 360).max(char_count * 75).clamp(700, 5200);
+            let available_ms = if i + 1 < entries.len() && entries[i + 1].0 > start_ms + 380 {
+                entries[i + 1].0 - start_ms - 80
+            } else {
+                est_vocal_ms
+            };
+            start_ms + available_ms.min(est_vocal_ms)
+        };
+
         lines.push(LyricLine {
             text,
             start_ms,
-            end_ms,
+            end_ms: effective_end_ms,
             words,
             is_background,
             agent: agent.clone(),

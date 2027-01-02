@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, isTauriEnv } from '../lib/tauri';
+import { powerManager } from '../lib/powerManager';
 import {
   formatSecPrecise,
   formatTime,
@@ -450,7 +451,7 @@ export const MiniplayerApp: React.FC = () => {
 
     const tick = (now: number) => {
       rafId = null;
-      if (document.hidden) return;
+      if (powerManager.isSleeping()) return;
       const a = syncAnchorRef.current;
       if (!a.playing) return;
 
@@ -486,25 +487,24 @@ export const MiniplayerApp: React.FC = () => {
     };
 
     const start = () => {
-      if (rafId === null && !document.hidden) {
+      if (rafId === null && !powerManager.isSleeping()) {
         rafId = window.requestAnimationFrame(tick);
       }
     };
 
-    const onVisibility = () => {
-      if (document.hidden) {
+    const unsubPower = powerManager.subscribe((st) => {
+      if (st.sleeping) {
         stop();
       } else {
         start();
       }
-    };
+    });
 
-    document.addEventListener('visibilitychange', onVisibility);
     start();
 
     return () => {
       stop();
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubPower();
     };
   }, [isPlaying, syncActiveWordsDom, syncGapDotsDom]);
 
@@ -656,7 +656,8 @@ export const MiniplayerApp: React.FC = () => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (!target) return;
-    if (target.closest('button, input, a, [data-no-drag]')) return;
+    if (target.closest('button, input, a, select, textarea, [role="slider"], [data-no-drag]')) return;
+    e.preventDefault();
     if (isTauriEnv()) {
       void getCurrentWindow().startDragging().catch(() => {});
     }
@@ -840,34 +841,81 @@ export const MiniplayerApp: React.FC = () => {
     window.addEventListener('pointercancel', onUp);
   };
 
+  const seekToPositionMs = useCallback(
+    (rawTargetMs: number) => {
+      const maxMs = durationMs > 500 ? durationMs - 250 : durationMs;
+      const targetMs = maxMs > 0 ? Math.max(0, Math.min(maxMs, rawTargetMs)) : Math.max(0, rawTargetMs);
+      const now = performance.now();
+      seekHoldUntilRef.current = now + 350;
+      syncAnchorRef.current.posMs = targetMs;
+      syncAnchorRef.current.at = now;
+      livePosMsRef.current = targetMs;
+      applySeekDom(targetMs, durationMs);
+      setDisplayedSec(Math.floor(targetMs / 1000));
+      const ls = lyricsStateRef.current;
+      if (ls.isSynced && ls.lyrics) {
+        const eff = targetMs + ls.offsetMs;
+        const idx = findActiveLineIndex(ls.lyrics.lines, eff);
+        if (idx !== activeIdxRef.current) {
+          activeIdxRef.current = idx;
+          setActiveIdx(idx);
+        }
+        const gap = getInstrumentalGapProgress(ls.lyrics.lines, eff);
+        const nextGapAfter = gap ? gap.afterIndex : null;
+        if (nextGapAfter !== instrumentalGapAfterIdxRef.current) {
+          instrumentalGapAfterIdxRef.current = nextGapAfter;
+          setInstrumentalGapAfterIdx(nextGapAfter);
+        }
+        syncActiveWordsDom(eff);
+        if (gap) syncGapDotsDom(gap.progress);
+      }
+      sendCmd('seek', { position_ms: targetMs });
+    },
+    [applySeekDom, durationMs, sendCmd, syncActiveWordsDom, syncGapDotsDom]
+  );
+
   const handleLyricLineSeek = (lineStartMs: number) => {
-    const targetMs = Math.max(0, lineStartMs - offsetMs);
-    const now = performance.now();
+    resetLyricsScrollIntent();
     setFreeScrolling(false);
-    seekHoldUntilRef.current = now + 350;
-    syncAnchorRef.current.posMs = targetMs;
-    syncAnchorRef.current.at = now;
-    livePosMsRef.current = targetMs;
-    applySeekDom(targetMs, durationMs);
-    setDisplayedSec(Math.floor(targetMs / 1000));
-    if (isSynced && lyrics) {
-      const eff = targetMs + offsetMs;
-      const idx = findActiveLineIndex(lyrics.lines, eff);
-      if (idx !== activeIdxRef.current) {
-        activeIdxRef.current = idx;
-        setActiveIdx(idx);
-      }
-      const gap = getInstrumentalGapProgress(lyrics.lines, eff);
-      const nextGapAfter = gap ? gap.afterIndex : null;
-      if (nextGapAfter !== instrumentalGapAfterIdxRef.current) {
-        instrumentalGapAfterIdxRef.current = nextGapAfter;
-        setInstrumentalGapAfterIdx(nextGapAfter);
-      }
-      syncActiveWordsDom(eff);
-      if (gap) syncGapDotsDom(gap.progress);
-    }
-    sendCmd('seek', { position_ms: targetMs });
+    lastActiveIdxRef.current = -1;
+    seekToPositionMs(Math.max(0, lineStartMs - offsetMs));
   };
+
+  // Keyboard shortcuts for miniplayer: Left/Right seek, Shift+Left/Right prev/next, Space play/pause
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+          sendCmd('prev');
+        } else {
+          seekToPositionMs(livePosMsRef.current - 5000);
+        }
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+          sendCmd('next');
+        } else {
+          seekToPositionMs(livePosMsRef.current + 5000);
+        }
+      } else if (e.key === 'MediaTrackPrevious') {
+        e.preventDefault();
+        sendCmd('prev');
+      } else if (e.key === 'MediaTrackNext') {
+        e.preventDefault();
+        sendCmd('next');
+      } else if (e.key === ' ' && target?.tagName !== 'BUTTON') {
+        e.preventDefault();
+        sendCmd('toggle');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [seekToPositionMs, sendCmd]);
 
   const handleSetLoopA = () => {
     if (!track) return;
@@ -913,8 +961,9 @@ export const MiniplayerApp: React.FC = () => {
   if (skin === 'lyrics') {
     return (
       <div
+        data-tauri-drag-region
         onPointerDown={handleRootPointerDown}
-        className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[8px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
+        className="aether-miniplayer-shell group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[8px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
         style={{
           background: `radial-gradient(circle at 20% 15%, color-mix(in srgb, ${accent} 38%, rgba(10,12,22,0.97)), rgba(7, 8, 16, 0.98) 60%, color-mix(in srgb, ${secondary} 24%, rgba(7,9,16,0.99)))`,
         }}
@@ -934,11 +983,12 @@ export const MiniplayerApp: React.FC = () => {
 
         {/* Hover-Revealed Top Controls + Quick Toggle Back to Visual Skin */}
         <div
-          data-no-drag
+          data-tauri-drag-region
           className="absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3 pt-2.5 pb-4 opacity-0 group-hover/mini:opacity-100 focus-within:opacity-100 transition-opacity duration-200"
         >
           <button
             type="button"
+            data-no-drag
             onClick={handleReturnToVisualSkin}
             title={`Switch back to ${SKIN_LABELS[lastVisualSkin]} view`}
             className="flex items-center gap-1.5 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-[10.5px] font-semibold text-white/90 shadow-lg transition-[transform,color,background-color,border-color,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] hover:border-white/35 hover:bg-black/85 hover:text-white cursor-pointer"
@@ -953,7 +1003,7 @@ export const MiniplayerApp: React.FC = () => {
             <span>{SKIN_LABELS[lastVisualSkin]}</span>
           </button>
 
-          <div className="flex items-center gap-1">
+          <div data-no-drag className="flex items-center gap-1">
             <button
               type="button"
               onClick={handleCycleSkin}
@@ -1202,6 +1252,7 @@ export const MiniplayerApp: React.FC = () => {
             <div className="flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => sendCmd('prev')}
                 title="Previous"
                 className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-colors"
@@ -1210,6 +1261,7 @@ export const MiniplayerApp: React.FC = () => {
               </button>
               <button
                 type="button"
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => sendCmd('toggle')}
                 title={isPlaying ? 'Pause' : 'Play'}
                 className="accent-glow-btn flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white"
@@ -1222,6 +1274,7 @@ export const MiniplayerApp: React.FC = () => {
               </button>
               <button
                 type="button"
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => sendCmd('next')}
                 title="Next"
                 className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white transition-colors"
@@ -1271,8 +1324,9 @@ export const MiniplayerApp: React.FC = () => {
 
   return (
     <div
+      data-tauri-drag-region
       onPointerDown={handleRootPointerDown}
-      className="group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[8px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
+      className="aether-miniplayer-shell group/mini relative flex h-screen w-screen flex-col overflow-hidden rounded-[8px] border border-white/15 text-white select-none shadow-2xl cursor-grab active:cursor-grabbing"
       style={{
         background: `radial-gradient(circle at 20% 15%, color-mix(in srgb, ${accent} 38%, rgba(12,14,24,0.96)), rgba(9, 10, 18, 0.96) 60%, color-mix(in srgb, ${secondary} 26%, rgba(8,10,18,0.98)))`,
       }}

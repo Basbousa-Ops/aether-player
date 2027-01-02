@@ -7,6 +7,7 @@ import type {
   WindowBackgroundMode,
   WindowStyleId,
 } from '../types/aether';
+import { getContrastInkColor } from './format';
 
 export type {
   BuiltInWindowStyleId,
@@ -902,6 +903,31 @@ const VALID_HERO_CIRCLE_STYLES = new Set<HeroCircleStyleId>(
   HERO_CIRCLE_STYLES.map((s) => s.id)
 );
 
+export type BeatPulseIntensity = 'subtle' | 'balanced' | 'intense';
+
+export const BEAT_PULSE_INTENSITIES: {
+  id: BeatPulseIntensity;
+  name: string;
+  sub: string;
+  multiplier: number;
+}[] = [
+  { id: 'subtle', name: 'Subtle', sub: 'Gentle breathing pulse — easy on the eyes', multiplier: 0.36 },
+  { id: 'balanced', name: 'Balanced', sub: 'Smooth musical pulse without harsh thumps', multiplier: 0.65 },
+  { id: 'intense', name: 'Intense', sub: 'Full punchy high-energy beat reaction', multiplier: 1.0 },
+];
+
+const VALID_BEAT_PULSE_INTENSITIES = new Set<BeatPulseIntensity>(
+  BEAT_PULSE_INTENSITIES.map((b) => b.id)
+);
+
+export function getBeatPulseIntensityFactor(
+  prefs: Pick<GlassPrefs, 'beatPulseEnabled' | 'beatPulseIntensity' | 'reduceMotion'>
+): number {
+  if (prefs.reduceMotion || !prefs.beatPulseEnabled) return 0;
+  const match = BEAT_PULSE_INTENSITIES.find((item) => item.id === prefs.beatPulseIntensity);
+  return match ? match.multiplier : 0.65;
+}
+
 export interface GlassPrefs {
   themeId: string;
   sceneId: SceneId;
@@ -913,6 +939,8 @@ export interface GlassPrefs {
   cornerRadius: number; // 8..32
   refraction: number; // 0..200 (default 100 -> --refraction: 1.00)
   reduceMotion: boolean; // default false
+  beatPulseEnabled: boolean; // default true
+  beatPulseIntensity: BeatPulseIntensity; // default 'balanced'
   customCss: string;
   windowStyle: WindowStyleId;
   backgroundMode: WindowBackgroundMode;
@@ -947,6 +975,8 @@ export const DEFAULT_GLASS_PREFS: GlassPrefs = {
   cornerRadius: 26,
   refraction: 100,
   reduceMotion: false,
+  beatPulseEnabled: true,
+  beatPulseIntensity: 'balanced',
   customCss: '',
   windowStyle: 'liquid-glass',
   backgroundMode: 'music',
@@ -982,6 +1012,12 @@ export function normalizeGlassPrefs(parsed?: Partial<GlassPrefs> | null): GlassP
       ? (parsed.heroCircleStyle as HeroCircleStyleId)
       : DEFAULT_GLASS_PREFS.heroCircleStyle;
 
+  const beatPulseIntensity: BeatPulseIntensity =
+    typeof parsed.beatPulseIntensity === 'string' &&
+    VALID_BEAT_PULSE_INTENSITIES.has(parsed.beatPulseIntensity as BeatPulseIntensity)
+      ? (parsed.beatPulseIntensity as BeatPulseIntensity)
+      : DEFAULT_GLASS_PREFS.beatPulseIntensity;
+
   return {
     themeId: parsed.themeId || DEFAULT_GLASS_PREFS.themeId,
     sceneId: (parsed.sceneId as SceneId) || DEFAULT_GLASS_PREFS.sceneId,
@@ -993,6 +1029,11 @@ export function normalizeGlassPrefs(parsed?: Partial<GlassPrefs> | null): GlassP
     cornerRadius: typeof parsed.cornerRadius === 'number' ? parsed.cornerRadius : DEFAULT_GLASS_PREFS.cornerRadius,
     refraction: typeof parsed.refraction === 'number' ? parsed.refraction : DEFAULT_GLASS_PREFS.refraction,
     reduceMotion: typeof parsed.reduceMotion === 'boolean' ? parsed.reduceMotion : DEFAULT_GLASS_PREFS.reduceMotion,
+    beatPulseEnabled:
+      typeof parsed.beatPulseEnabled === 'boolean'
+        ? parsed.beatPulseEnabled
+        : DEFAULT_GLASS_PREFS.beatPulseEnabled,
+    beatPulseIntensity,
     customCss: typeof parsed.customCss === 'string' ? parsed.customCss : DEFAULT_GLASS_PREFS.customCss,
     windowStyle:
       typeof parsed.windowStyle === 'string' && parsed.windowStyle.trim()
@@ -1105,16 +1146,27 @@ export function applyGlassPrefsToDom(prefs: GlassPrefs): void {
   root.style.setProperty('--cover-space', '18px');
 
   // Button & play accent tokens (clear optional inline overrides first so resets work cleanly)
+  const ec = prefs.elementColors ?? {};
+  const baseAccent =
+    theme.id !== 'from_song' || Boolean(prefs.accentOverride) || Boolean(ec.accent)
+      ? (ec.accent || prefs.accentOverride || theme.accent)
+      : (root.style.getPropertyValue('--accent').trim() || theme.accent);
+
   root.style.removeProperty('--icon-color');
   root.style.removeProperty('--button-bg');
   root.style.removeProperty('--button-color');
   root.style.setProperty('--button-active-bg', 'var(--accent)');
-  root.style.setProperty('--button-active-color', theme.ink);
+  root.style.setProperty(
+    '--button-active-color',
+    getContrastInkColor(ec.activeButtons || baseAccent)
+  );
   root.style.setProperty('--play-bg', 'var(--accent)');
-  root.style.setProperty('--play-color', theme.ink);
+  root.style.setProperty(
+    '--play-color',
+    getContrastInkColor(ec.playButton || baseAccent)
+  );
 
   // Apply 12 Element Color overrides last so they always win over base palette tokens
-  const ec = prefs.elementColors ?? {};
   if (theme.id !== 'from_song' || Boolean(prefs.accentOverride) || Boolean(ec.accent)) {
     root.setAttribute('data-custom-accent', 'true');
   } else {

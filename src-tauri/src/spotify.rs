@@ -13,12 +13,15 @@ use once_cell::sync::Lazy;
 use rand::RngCore;
 use regex::Regex;
 use reqwest::Client;
-use serde::Deserialize;
+use ring::rand::SystemRandom;
+use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{oneshot, Mutex, RwLock};
+use uuid::Uuid;
 
 use crate::db::Database;
 use crate::models::{
@@ -38,6 +41,8 @@ const PATHFINDER_URL: &str = "https://api-partner.spotify.com/pathfinder/v2/quer
 // Verified live 2026 Pathfinder v2 persisted query hashes
 const HASH_PROFILE_ATTRIBUTES: &str =
     "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0";
+const HASH_ACCOUNT_ATTRIBUTES: &str =
+    "24aaa3057b69fa91492de26841ad199bd0b330ca95817b7a4d6715150de01827";
 const HASH_LIBRARY_V3: &str =
     "83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c";
 const HASH_FETCH_LIBRARY_TRACKS: &str =
@@ -74,6 +79,15 @@ const KEY_EXPIRES_AT: &str = "spotify_expires_at";
 const KEY_DISPLAY_NAME: &str = "spotify_display_name";
 const KEY_PRODUCT: &str = "spotify_product";
 const KEY_AVATAR_URL: &str = "spotify_avatar_url";
+const KEY_DPOP_PKCS8: &str = "spotify_dpop_pkcs8_b64";
+
+const SPOTIFY_TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
+const SPOTIFY_DEVICE_AUTH_URL: &str = "https://accounts.spotify.com/oauth2/device/authorize";
+const SPOTIFY_CLIENT_TOKEN_URL: &str = "https://clienttoken.spotify.com/v1/clienttoken";
+const SPOTIFY_DESKTOP_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
+const SPOTIFY_CLIENT_VERSION: &str = "1.3.14.3042";
+const SPOTIFY_USER_AGENT: &str = "Spotify/1.3.14.3042";
+const SPOTIFY_DEVICE_SCOPES: &str = "streaming playlist-read-private playlist-modify-private playlist-modify-public ugc-image-upload user-read-private user-read-email user-library-read user-follow-read user-follow-modify user-library-modify user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-recently-played user-top-read";
 
 static DYNAMIC_HASHES: Lazy<RwLock<HashMap<String, String>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
@@ -146,7 +160,7 @@ fn strip_html_tags(s: &str) -> String {
     )
 }
 
-/// Picks a crisp 300px cover image (saving Chromium GPU memory on grids), falling back to largest/first.
+/// Picks a crisp 640px HiDPI cover image (500..=800px), falling back to largest width or first URL.
 fn pick_spotify_image(sources: Option<&Value>) -> String {
     let Some(arr) = sources.and_then(|v| v.as_array()) else {
         return String::new();
@@ -155,16 +169,19 @@ fn pick_spotify_image(sources: Option<&Value>) -> String {
         return String::new();
     }
 
-    // Prefer ~300px image if available
-    if let Some(best_300) = arr
+    // Prefer crisp ~640px HiDPI image (500..=800) if available
+    if let Some(best_640) = arr
         .iter()
         .filter_map(|s| {
-            let url = s.get("url")?.as_str()?;
+            let url = s.get("url")?.as_str()?.trim();
+            if url.is_empty() {
+                return None;
+            }
             let w = s
                 .get("width")
                 .or_else(|| s.get("maxWidth"))
                 .and_then(|v| v.as_i64())?;
-            if (240..=400).contains(&w) {
+            if (500..=800).contains(&w) {
                 Some((w, url))
             } else {
                 None
@@ -172,21 +189,30 @@ fn pick_spotify_image(sources: Option<&Value>) -> String {
         })
         .max_by_key(|(w, _)| *w)
     {
-        return best_300.1.to_string();
+        return best_640.1.to_string();
     }
 
-    // Otherwise largest width, or first valid URL
-    arr.iter()
-        .max_by_key(|s| {
-            s.get("width")
+    // Otherwise largest width overall, or first valid URL
+    if let Some((_, url)) = arr
+        .iter()
+        .filter_map(|s| {
+            let url = s.get("url")?.as_str()?.trim();
+            if url.is_empty() {
+                return None;
+            }
+            let w = s
+                .get("width")
                 .or_else(|| s.get("maxWidth"))
                 .and_then(|v| v.as_i64())
-                .unwrap_or(0)
+                .unwrap_or(0);
+            Some((w, url))
         })
-        .and_then(|s| s.get("url"))
-        .and_then(|u| u.as_str())
-        .unwrap_or("")
-        .to_string()
+        .max_by_key(|(w, _)| *w)
+    {
+        return url.to_string();
+    }
+
+    String::new()
 }
 
 fn extract_embed_artwork(entity: &Value) -> String {
@@ -553,6 +579,158 @@ fn extract_playlist_card_artwork(content: &Value) -> String {
     String::new()
 }
 
+fn normalize_spotify_product(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    match lower.as_str() {
+        "open" | "free" => Some("Free".to_string()),
+        "premium" => Some("Premium".to_string()),
+        _ => {
+            let mut chars = lower.chars();
+            chars.next().map(|first| {
+                let mut s = first.to_uppercase().to_string();
+                s.push_str(chars.as_str());
+                s
+            })
+        }
+    }
+}
+
+fn parse_product_state_body(body: &str) -> Option<String> {
+    if let Ok(json_val) = serde_json::from_str::<Value>(body) {
+        for ptr in ["/product", "/type", "/catalogue", "/name"] {
+            if let Some(s) = json_val.pointer(ptr).and_then(|v| v.as_str()) {
+                if let Some(norm) = normalize_spotify_product(s) {
+                    return Some(norm);
+                }
+            }
+        }
+    }
+    // XML / key-value format from spclient product-state/v1/values
+    let lower = body.to_lowercase();
+    for key in ["key=\"catalogue\"", "key=\"type\"", "key=\"product\""] {
+        if let Some(idx) = lower.find(key) {
+            let rest = &lower[idx + key.len()..];
+            if let Some(gt) = rest.find('>') {
+                let after_gt = &rest[gt + 1..];
+                if let Some(lt) = after_gt.find('<') {
+                    let val = after_gt[..lt].trim();
+                    if let Some(norm) = normalize_spotify_product(val) {
+                        return Some(norm);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub async fn ensure_spotify_product_backfill(
+    db: &Database,
+    http: &Client,
+) -> Option<String> {
+    if let Ok(Some(existing)) = db.get_setting(KEY_PRODUCT) {
+        if let Some(norm) = normalize_spotify_product(&existing) {
+            if norm != existing {
+                let _ = db.set_setting(KEY_PRODUCT, &norm);
+            }
+            return Some(norm);
+        }
+    }
+
+    let token = ensure_valid_access_token(db, http).await.ok()?;
+    let mut resolved: Option<String> = None;
+
+    // 1. Primary: GET https://api.spotify.com/v1/me (regardless of has_web_client_token)
+    if let Ok(resp) = http
+        .get("https://api.spotify.com/v1/me")
+        .bearer_auth(&token)
+        .header("User-Agent", BROWSER_UA)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(me) = resp.json::<Value>().await {
+                if let Some(prod) = me
+                    .get("product")
+                    .and_then(|v| v.as_str())
+                    .and_then(normalize_spotify_product)
+                {
+                    resolved = Some(prod);
+                }
+                if db
+                    .get_setting(KEY_AVATAR_URL)
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    let img = pick_spotify_image(me.get("images"));
+                    if !img.is_empty() {
+                        let _ = db.set_setting(KEY_AVATAR_URL, &img);
+                    }
+                }
+            }
+        } else {
+            tracing::debug!("[Spotify] /v1/me product lookup returned HTTP {}", resp.status());
+        }
+    }
+
+    // 2. Fallback: GET https://spclient.wg.spotify.com/product-state/v1/values
+    if resolved.is_none() {
+        let mut req = http
+            .get("https://spclient.wg.spotify.com/product-state/v1/values")
+            .bearer_auth(&token)
+            .header("Accept", "application/json")
+            .header("User-Agent", BROWSER_UA);
+        if let Ok(Some(ct)) = db.get_setting(KEY_CLIENT_TOKEN) {
+            let ct = ct.trim();
+            if !ct.is_empty() {
+                req = req.header("client-token", ct);
+            }
+        }
+        if let Ok(resp) = req.send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.text().await {
+                    resolved = parse_product_state_body(&body);
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: Pathfinder accountAttributes (data.me.account.product)
+    if resolved.is_none() {
+        if let Ok(data) = pathfinder_query(
+            db,
+            http,
+            "accountAttributes",
+            HASH_ACCOUNT_ATTRIBUTES,
+            json!({}),
+        )
+        .await
+        {
+            resolved = data
+                .pointer("/data/me/account/product")
+                .and_then(|v| v.as_str())
+                .and_then(normalize_spotify_product)
+                .or_else(|| {
+                    data.pointer("/data/me/account/isPremium")
+                        .and_then(|v| v.as_bool())
+                        .map(|p| if p { "Premium" } else { "Free" }.to_string())
+                });
+        }
+    }
+
+    if let Some(ref prod) = resolved {
+        let _ = db.set_setting(KEY_PRODUCT, prod);
+        tracing::info!("[Spotify] Backfilled subscription tier: '{}'", prod);
+    }
+    resolved
+}
+
 async fn fetch_and_save_pathfinder_profile(
     db: &Database,
     http: &Client,
@@ -581,9 +759,67 @@ async fn fetch_and_save_pathfinder_profile(
 
     let _ = db.set_setting(KEY_DISPLAY_NAME, &name);
 
-    let avatar = pick_spotify_image(profile.pointer("/avatar/sources"));
+    let mut avatar = pick_spotify_image(profile.pointer("/avatar/sources"));
+    if avatar.is_empty() {
+        avatar = pick_spotify_image(profile.pointer("/avatarImage/sources"));
+    }
+    if avatar.is_empty() {
+        avatar = profile
+            .pointer("/avatar/url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_string();
+    }
+    if avatar.is_empty() {
+        avatar = pick_spotify_image(profile.get("images"));
+    }
     if !avatar.is_empty() {
         let _ = db.set_setting(KEY_AVATAR_URL, &avatar);
+    }
+
+    let mut product: Option<String> = profile
+        .get("product")
+        .and_then(|v| v.as_str())
+        .or_else(|| profile.pointer("/subscription/plan").and_then(|v| v.as_str()))
+        .or_else(|| profile.pointer("/subscription/tier").and_then(|v| v.as_str()))
+        .or_else(|| data.pointer("/data/me/account/product").and_then(|v| v.as_str()))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if product.is_none() {
+        if let Some(is_prem) = profile
+            .get("isPremium")
+            .and_then(|v| v.as_bool())
+            .or_else(|| data.pointer("/data/me/account/isPremium").and_then(|v| v.as_bool()))
+        {
+            product = Some(if is_prem { "premium" } else { "free" }.to_string());
+        }
+    }
+
+    if let Some(prod) = product.as_deref().and_then(normalize_spotify_product) {
+        let _ = db.set_setting(KEY_PRODUCT, &prod);
+        product = Some(prod);
+    }
+
+    // Backfill product tier (and avatar if missing) via /v1/me -> product-state -> accountAttributes
+    let need_avatar = avatar.is_empty()
+        && db
+            .get_setting(KEY_AVATAR_URL)
+            .ok()
+            .flatten()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true);
+    let need_product = product.is_none()
+        && db
+            .get_setting(KEY_PRODUCT)
+            .ok()
+            .flatten()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true);
+    if need_product || need_avatar {
+        let _ = ensure_spotify_product_backfill(db, http).await;
     }
 
     tracing::info!("[Spotify] Pathfinder profile loaded as '{}'", name);
@@ -942,6 +1178,12 @@ fn build_spotify_capture_script(proxy_port: u16) -> String {
     )
 }
 
+#[cfg(target_os = "android")]
+pub fn spotify_login_window(_app: &AppHandle, _proxy_port: u16) -> Result<(), String> {
+    Err("Not supported on Android".to_string())
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn spotify_login_window(app: &AppHandle, proxy_port: u16) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("auth-spotify") {
         let _ = win.unminimize();
@@ -1014,6 +1256,7 @@ pub async fn complete_webview_login(
     }
 
     // Grab sp_dc cookie from WebView2 if auth-spotify or spotify-silent-refresh window is open, then close cleanly
+    #[cfg(not(target_os = "android"))]
     if let Some(ref app_handle) = app {
         for label in ["auth-spotify", "spotify-silent-refresh"] {
             if let Some(win) = app_handle.get_webview_window(label) {
@@ -1050,35 +1293,38 @@ pub async fn complete_webview_login(
     // Fetch real profile via Pathfinder v2 GraphQL first (avoids /v1/me HTTP 429!)
     if let Err(pf_err) = fetch_and_save_pathfinder_profile(&db, &http).await {
         tracing::warn!("[Spotify] Pathfinder profileAttributes failed ({pf_err})");
-        if !has_web_client_token(&db) {
-            if let Ok(resp) = http
-                .get("https://api.spotify.com/v1/me")
-                .bearer_auth(&token)
-                .header("User-Agent", BROWSER_UA)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(me) = resp.json::<Value>().await {
-                        let name = me
-                            .get("display_name")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| me.get("id").and_then(|v| v.as_str()))
-                            .unwrap_or("Spotify User")
-                            .to_string();
-                        let _ = db.set_setting(KEY_DISPLAY_NAME, &name);
-                        if let Some(prod) = me.get("product").and_then(|v| v.as_str()) {
-                            let _ = db.set_setting(KEY_PRODUCT, prod);
-                        }
-                        let avatar = pick_spotify_image(me.get("images"));
-                        if !avatar.is_empty() {
-                            let _ = db.set_setting(KEY_AVATAR_URL, &avatar);
-                        }
+        if let Ok(resp) = http
+            .get("https://api.spotify.com/v1/me")
+            .bearer_auth(&token)
+            .header("User-Agent", BROWSER_UA)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(me) = resp.json::<Value>().await {
+                    let name = me
+                        .get("display_name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| me.get("id").and_then(|v| v.as_str()))
+                        .unwrap_or("Spotify User")
+                        .to_string();
+                    let _ = db.set_setting(KEY_DISPLAY_NAME, &name);
+                    if let Some(prod) = me
+                        .get("product")
+                        .and_then(|v| v.as_str())
+                        .and_then(normalize_spotify_product)
+                    {
+                        let _ = db.set_setting(KEY_PRODUCT, &prod);
+                    }
+                    let avatar = pick_spotify_image(me.get("images"));
+                    if !avatar.is_empty() {
+                        let _ = db.set_setting(KEY_AVATAR_URL, &avatar);
                     }
                 }
             }
         }
+        let _ = ensure_spotify_product_backfill(&db, &http).await;
     }
 
     if let Some(ref app_handle) = app {
@@ -2657,8 +2903,619 @@ pub fn spotify_disconnect(db: &Database) -> Result<(), String> {
     let _ = db.delete_setting(KEY_DISPLAY_NAME);
     let _ = db.delete_setting(KEY_PRODUCT);
     let _ = db.delete_setting(KEY_AVATAR_URL);
+    let _ = db.delete_setting(KEY_DPOP_PKCS8);
     tracing::info!("[Spotify] Disconnected Spotify session");
     Ok(())
+}
+
+// ─── Spotify Device Pairing + ES256 DPoP (RFC 9449) + ClientToken ────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotifyDeviceAuthSession {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: i64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotifyDevicePollResult {
+    pub status: String,
+    pub auth: Option<SpotifyAuthStatus>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawDeviceAuthResponse {
+    device_code: String,
+    user_code: String,
+    #[serde(default = "default_verification_uri")]
+    verification_uri: String,
+    #[serde(default)]
+    verification_uri_complete: Option<String>,
+    #[serde(default = "default_device_expires_in")]
+    expires_in: i64,
+    #[serde(default = "default_poll_interval")]
+    interval: u64,
+}
+
+fn default_verification_uri() -> String {
+    "https://spotify.com/pair".to_string()
+}
+
+fn default_device_expires_in() -> i64 {
+    600
+}
+
+fn default_poll_interval() -> u64 {
+    5
+}
+
+struct DpopKey {
+    pkcs8_bytes: Vec<u8>,
+    keypair: EcdsaKeyPair,
+    x_b64: String,
+    y_b64: String,
+}
+
+impl DpopKey {
+    fn generate() -> Result<Self, String> {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+            .map_err(|_| "Failed to generate DPoP P-256 keypair".to_string())?;
+        Self::from_pkcs8(pkcs8.as_ref())
+    }
+
+    fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, String> {
+        let rng = SystemRandom::new();
+        let keypair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8, &rng)
+            .map_err(|_| "Invalid DPoP PKCS#8 key".to_string())?;
+        let pub_bytes = keypair.public_key().as_ref();
+        if pub_bytes.len() != 65 || pub_bytes[0] != 0x04 {
+            return Err("Unexpected P-256 public key format".to_string());
+        }
+        let x_b64 = URL_SAFE_NO_PAD.encode(&pub_bytes[1..33]);
+        let y_b64 = URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]);
+        Ok(Self {
+            pkcs8_bytes: pkcs8.to_vec(),
+            keypair,
+            x_b64,
+            y_b64,
+        })
+    }
+
+    fn to_pkcs8_b64(&self) -> String {
+        URL_SAFE_NO_PAD.encode(&self.pkcs8_bytes)
+    }
+
+    fn create_proof(&self, htm: &str, htu: &str, nonce: Option<&str>) -> Result<String, String> {
+        let header = json!({
+            "typ": "dpop+jwt",
+            "alg": "ES256",
+            "jwk": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": self.x_b64,
+                "y": self.y_b64,
+            }
+        });
+
+        let mut payload = json!({
+            "jti": Uuid::new_v4().to_string(),
+            "htm": htm,
+            "htu": htu,
+            "iat": Utc::now().timestamp(),
+        });
+        if let Some(n) = nonce {
+            payload["nonce"] = Value::String(n.to_string());
+        }
+
+        let header_b64 = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&header).map_err(|e| format!("DPoP header encode failed: {e}"))?,
+        );
+        let payload_b64 = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&payload).map_err(|e| format!("DPoP payload encode failed: {e}"))?,
+        );
+        let signing_input = format!("{header_b64}.{payload_b64}");
+
+        let rng = SystemRandom::new();
+        let sig = self
+            .keypair
+            .sign(&rng, signing_input.as_bytes())
+            .map_err(|_| "Failed to sign DPoP proof".to_string())?;
+        let sig_b64 = URL_SAFE_NO_PAD.encode(sig.as_ref());
+
+        Ok(format!("{signing_input}.{sig_b64}"))
+    }
+}
+
+fn load_or_create_dpop_key(db: &Database) -> Result<DpopKey, String> {
+    if let Ok(Some(b64)) = db.get_setting(KEY_DPOP_PKCS8) {
+        let trimmed = b64.trim();
+        if !trimmed.is_empty() {
+            if let Ok(bytes) = URL_SAFE_NO_PAD.decode(trimmed) {
+                if let Ok(key) = DpopKey::from_pkcs8(&bytes) {
+                    return Ok(key);
+                }
+            }
+        }
+    }
+    let key = DpopKey::generate()?;
+    db.set_setting(KEY_DPOP_PKCS8, &key.to_pkcs8_b64())?;
+    Ok(key)
+}
+
+async fn post_token_with_dpop(
+    http: &Client,
+    dpop: &DpopKey,
+    form: &[(&str, &str)],
+) -> Result<reqwest::Response, String> {
+    let mut nonce: Option<String> = None;
+    for attempt in 0..2 {
+        let dpop_proof = dpop.create_proof("POST", SPOTIFY_TOKEN_URL, nonce.as_deref())?;
+        let resp = http
+            .post(SPOTIFY_TOKEN_URL)
+            .header(reqwest::header::USER_AGENT, SPOTIFY_USER_AGENT)
+            .header("DPoP", &dpop_proof)
+            .form(form)
+            .send()
+            .await
+            .map_err(|e| format!("Spotify token request failed: {e}"))?;
+
+        if attempt == 0 && resp.status().as_u16() == 400 {
+            if let Some(server_nonce) = resp
+                .headers()
+                .get("dpop-nonce")
+                .and_then(|v| v.to_str().ok())
+                .map(String::from)
+            {
+                let body = resp.text().await.unwrap_or_default();
+                if body.contains("use_dpop_nonce") {
+                    nonce = Some(server_nonce);
+                    continue;
+                }
+                return Err(format!("Spotify token endpoint error: {body}"));
+            }
+        }
+        return Ok(resp);
+    }
+    Err("DPoP nonce retry exhausted on Spotify token endpoint".to_string())
+}
+
+fn pb_write_varint(buf: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let mut byte = (val & 0x7f) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+fn pb_write_field_varint(buf: &mut Vec<u8>, field_num: u32, val: u64) {
+    pb_write_varint(buf, ((field_num as u64) << 3) | 0);
+    pb_write_varint(buf, val);
+}
+
+fn pb_write_field_bytes(buf: &mut Vec<u8>, field_num: u32, data: &[u8]) {
+    pb_write_varint(buf, ((field_num as u64) << 3) | 2);
+    pb_write_varint(buf, data.len() as u64);
+    buf.extend_from_slice(data);
+}
+
+fn encode_client_token_request(client_version: &str, client_id: &str, device_id: &str) -> Vec<u8> {
+    let mut desktop_windows = Vec::new();
+    pb_write_field_varint(&mut desktop_windows, 1, 10);
+    pb_write_field_varint(&mut desktop_windows, 3, 22631);
+    pb_write_field_varint(&mut desktop_windows, 4, 2);
+    pb_write_field_varint(&mut desktop_windows, 6, 9);
+    pb_write_field_varint(&mut desktop_windows, 7, 0x8664);
+    pb_write_field_varint(&mut desktop_windows, 8, 0x8664);
+    pb_write_field_varint(&mut desktop_windows, 10, 1);
+
+    let mut platform_data = Vec::new();
+    pb_write_field_bytes(&mut platform_data, 4, &desktop_windows);
+
+    let mut sdk_data = Vec::new();
+    pb_write_field_bytes(&mut sdk_data, 1, &platform_data);
+    pb_write_field_bytes(&mut sdk_data, 2, device_id.as_bytes());
+
+    let mut client_data = Vec::new();
+    pb_write_field_bytes(&mut client_data, 1, client_version.as_bytes());
+    pb_write_field_bytes(&mut client_data, 2, client_id.as_bytes());
+    pb_write_field_bytes(&mut client_data, 3, &sdk_data);
+
+    let mut req = Vec::new();
+    pb_write_field_varint(&mut req, 1, 1);
+    pb_write_field_bytes(&mut req, 2, &client_data);
+    req
+}
+
+fn pb_read_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    while *pos < data.len() && shift < 64 {
+        let byte = data[*pos];
+        *pos += 1;
+        result |= ((byte & 0x7f) as u64) << shift;
+        if (byte & 0x80) == 0 {
+            return Some(result);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn pb_skip_field(data: &[u8], pos: &mut usize, wire_type: u64) -> Option<()> {
+    match wire_type {
+        0 => {
+            pb_read_varint(data, pos)?;
+        }
+        1 => {
+            *pos = pos.checked_add(8)?;
+            if *pos > data.len() {
+                return None;
+            }
+        }
+        2 => {
+            let len = pb_read_varint(data, pos)? as usize;
+            *pos = pos.checked_add(len)?;
+            if *pos > data.len() {
+                return None;
+            }
+        }
+        5 => {
+            *pos = pos.checked_add(4)?;
+            if *pos > data.len() {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn decode_client_token_response(data: &[u8]) -> Result<String, String> {
+    let mut pos = 0;
+    let mut granted_bytes: Option<&[u8]> = None;
+    while pos < data.len() {
+        let tag = pb_read_varint(data, &mut pos)
+            .ok_or_else(|| "clienttoken: malformed protobuf tag".to_string())?;
+        let field_num = tag >> 3;
+        let wire_type = tag & 0x7;
+        if field_num == 2 && wire_type == 2 {
+            let len = pb_read_varint(data, &mut pos)
+                .ok_or_else(|| "clienttoken: malformed length".to_string())?
+                as usize;
+            if pos + len > data.len() {
+                return Err("clienttoken: truncated granted field".to_string());
+            }
+            granted_bytes = Some(&data[pos..pos + len]);
+            break;
+        }
+        pb_skip_field(data, &mut pos, wire_type)
+            .ok_or_else(|| "clienttoken: skip failed".to_string())?;
+    }
+
+    let granted = granted_bytes.ok_or_else(|| "clienttoken: no granted field".to_string())?;
+
+    let mut gpos = 0;
+    let mut token: Option<String> = None;
+    while gpos < granted.len() {
+        let tag = pb_read_varint(granted, &mut gpos)
+            .ok_or_else(|| "clienttoken: malformed granted tag".to_string())?;
+        let field_num = tag >> 3;
+        let wire_type = tag & 0x7;
+        if field_num == 1 && wire_type == 2 {
+            let len = pb_read_varint(granted, &mut gpos)
+                .ok_or_else(|| "clienttoken: malformed token length".to_string())?
+                as usize;
+            if gpos + len > granted.len() {
+                return Err("clienttoken: truncated token".to_string());
+            }
+            let s = std::str::from_utf8(&granted[gpos..gpos + len])
+                .map_err(|_| "clienttoken: token not utf8".to_string())?;
+            token = Some(s.to_string());
+            gpos += len;
+        } else {
+            pb_skip_field(granted, &mut gpos, wire_type)
+                .ok_or_else(|| "clienttoken: granted skip failed".to_string())?;
+        }
+    }
+
+    let token = token.ok_or_else(|| "clienttoken: no token field".to_string())?;
+    if token.is_empty() {
+        return Err("clienttoken: empty token".to_string());
+    }
+    Ok(token)
+}
+
+async fn fetch_spotify_client_token(http: &Client, client_id: &str) -> Result<String, String> {
+    let device_id = Uuid::new_v4().simple().to_string();
+    let pb_body = encode_client_token_request(SPOTIFY_CLIENT_VERSION, client_id, &device_id);
+
+    if let Ok(resp) = http
+        .post(SPOTIFY_CLIENT_TOKEN_URL)
+        .header(reqwest::header::CONTENT_TYPE, "application/x-protobuf")
+        .header(reqwest::header::ACCEPT, "application/x-protobuf")
+        .header(reqwest::header::USER_AGENT, SPOTIFY_USER_AGENT)
+        .body(pb_body)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(bytes) = resp.bytes().await {
+                if let Ok(token) = decode_client_token_response(&bytes) {
+                    return Ok(token);
+                }
+            }
+        }
+    }
+
+    // JSON fallback
+    let payload = json!({
+        "client_data": {
+            "client_version": SPOTIFY_CLIENT_VERSION,
+            "client_id": client_id,
+            "js_sdk_data": {
+                "device_brand": "unknown",
+                "device_model": "unknown",
+                "os": "windows",
+                "os_version": "NT 10.0",
+                "device_id": device_id,
+                "device_type": "computer",
+            }
+        }
+    });
+
+    let resp = http
+        .post(SPOTIFY_CLIENT_TOKEN_URL)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::USER_AGENT, SPOTIFY_USER_AGENT)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("ClientToken request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("ClientToken request failed ({status}): {body}"));
+    }
+
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("ClientToken JSON decode failed: {e}"))?;
+    val.pointer("/granted_token/token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Missing granted_token.token in ClientToken response".to_string())
+}
+
+pub async fn spotify_device_auth_start(
+    db: &Database,
+    http: &Client,
+) -> Result<SpotifyDeviceAuthSession, String> {
+    // Ensure a persisted P-256 DPoP keypair is ready before polling
+    let _ = load_or_create_dpop_key(db)?;
+
+    let resp = http
+        .post(SPOTIFY_DEVICE_AUTH_URL)
+        .header(reqwest::header::USER_AGENT, SPOTIFY_USER_AGENT)
+        .form(&[
+            ("client_id", SPOTIFY_DESKTOP_CLIENT_ID),
+            ("scope", SPOTIFY_DEVICE_SCOPES),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Spotify device auth request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("Spotify device auth failed ({status}): {body}"));
+    }
+
+    let raw: RawDeviceAuthResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse Spotify device auth JSON: {e}"))?;
+
+    let verification_uri_complete = raw
+        .verification_uri_complete
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "{}?code={}",
+                raw.verification_uri,
+                urlencoding::encode(&raw.user_code)
+            )
+        });
+
+    tracing::info!(
+        "[Spotify] Started device pairing session (user_code={}, expires_in={}s, interval={}s)",
+        raw.user_code,
+        raw.expires_in,
+        raw.interval
+    );
+
+    Ok(SpotifyDeviceAuthSession {
+        device_code: raw.device_code,
+        user_code: raw.user_code,
+        verification_uri: raw.verification_uri,
+        verification_uri_complete,
+        expires_in: raw.expires_in,
+        interval: raw.interval.max(2),
+    })
+}
+
+pub async fn spotify_device_auth_poll(
+    app: &AppHandle,
+    db: &Database,
+    http: &Client,
+    device_code: &str,
+) -> Result<SpotifyDevicePollResult, String> {
+    let code = device_code.trim();
+    if code.is_empty() {
+        return Err("Missing device_code".to_string());
+    }
+
+    let dpop = load_or_create_dpop_key(db)?;
+    let resp = post_token_with_dpop(
+        http,
+        &dpop,
+        &[
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("device_code", code),
+            ("client_id", SPOTIFY_DESKTOP_CLIENT_ID),
+        ],
+    )
+    .await?;
+
+    let status_code = resp.status().as_u16();
+    if status_code == 400 {
+        let body = resp.text().await.unwrap_or_default();
+        if body.contains("authorization_pending") {
+            return Ok(SpotifyDevicePollResult {
+                status: "pending".to_string(),
+                auth: None,
+                error: None,
+            });
+        }
+        if body.contains("slow_down") {
+            return Ok(SpotifyDevicePollResult {
+                status: "slow_down".to_string(),
+                auth: None,
+                error: None,
+            });
+        }
+        if body.contains("expired_token") {
+            return Ok(SpotifyDevicePollResult {
+                status: "expired".to_string(),
+                auth: None,
+                error: Some("Pairing code expired. Request a new code to continue.".to_string()),
+            });
+        }
+        if body.contains("access_denied") {
+            return Ok(SpotifyDevicePollResult {
+                status: "denied".to_string(),
+                auth: None,
+                error: Some("Spotify pairing was denied.".to_string()),
+            });
+        }
+        return Err(format!("Spotify device token error: {body}"));
+    }
+
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Spotify device token exchange failed ({status_code}): {body}"
+        ));
+    }
+
+    let tokens: SpotifyTokenResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse Spotify device token JSON: {e}"))?;
+
+    let expires_at = Utc::now().timestamp() + tokens.expires_in.saturating_sub(60);
+    db.set_setting(KEY_CLIENT_ID, SPOTIFY_DESKTOP_CLIENT_ID)?;
+    db.set_setting(KEY_ACCESS_TOKEN, &tokens.access_token)?;
+    if let Some(ref rt) = tokens.refresh_token {
+        db.set_setting(KEY_REFRESH_TOKEN, rt)?;
+    }
+    db.set_setting(KEY_EXPIRES_AT, &expires_at.to_string())?;
+    db.set_setting(KEY_DPOP_PKCS8, &dpop.to_pkcs8_b64())?;
+
+    // Fetch Spotify ClientToken (protobuf + JSON fallback) for spclient/pathfinder
+    match fetch_spotify_client_token(http, SPOTIFY_DESKTOP_CLIENT_ID).await {
+        Ok(ct) => {
+            let _ = db.set_setting(KEY_CLIENT_TOKEN, &ct);
+            tracing::info!("[Spotify] Fetched and persisted Spotify ClientToken");
+        }
+        Err(e) => {
+            tracing::warn!("[Spotify] ClientToken fetch after device auth failed: {e}");
+        }
+    }
+
+    // Fetch profile, avatar, and subscription product tier via /v1/me
+    if let Ok(me_resp) = http
+        .get("https://api.spotify.com/v1/me")
+        .bearer_auth(&tokens.access_token)
+        .header(reqwest::header::USER_AGENT, SPOTIFY_USER_AGENT)
+        .send()
+        .await
+    {
+        if me_resp.status().is_success() {
+            if let Ok(me) = me_resp.json::<Value>().await {
+                let name = me
+                    .get("display_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| me.get("id").and_then(|v| v.as_str()))
+                    .unwrap_or("Spotify User")
+                    .to_string();
+                let _ = db.set_setting(KEY_DISPLAY_NAME, &name);
+                if let Some(prod) = me
+                    .get("product")
+                    .and_then(|v| v.as_str())
+                    .and_then(normalize_spotify_product)
+                {
+                    let _ = db.set_setting(KEY_PRODUCT, &prod);
+                }
+                let avatar = pick_spotify_image(me.get("images"));
+                if !avatar.is_empty() {
+                    let _ = db.set_setting(KEY_AVATAR_URL, &avatar);
+                }
+                tracing::info!(
+                    "[Spotify] Device pairing authorized as '{}' (product={:?})",
+                    name,
+                    db.get_setting(KEY_PRODUCT).ok().flatten()
+                );
+            }
+        }
+    }
+
+    let _ = app.emit(
+        "aether://auth-updated",
+        json!({ "provider": "spotify", "connected": true }),
+    );
+
+    let status = spotify_get_status(db)?;
+    Ok(SpotifyDevicePollResult {
+        status: "authorized".to_string(),
+        auth: Some(status),
+        error: None,
+    })
+}
+
+pub async fn spotify_get_access_token(
+    db: &Database,
+    http: &Client,
+) -> Result<Option<String>, String> {
+    let has_token = db
+        .get_setting(KEY_ACCESS_TOKEN)?
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || db
+            .get_setting(KEY_REFRESH_TOKEN)?
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+    if !has_token {
+        return Ok(None);
+    }
+    match ensure_valid_access_token(db, http).await {
+        Ok(tok) if !tok.trim().is_empty() => Ok(Some(tok)),
+        _ => Ok(None),
+    }
 }
 
 fn generate_pkce_pair() -> (String, String, String) {
@@ -2829,8 +3686,12 @@ p { margin:0; color:#a1a1b5; font-size:14px; }
                 .unwrap_or("Spotify User")
                 .to_string();
             let _ = db.set_setting(KEY_DISPLAY_NAME, &name);
-            if let Some(prod) = me.get("product").and_then(|v| v.as_str()) {
-                let _ = db.set_setting(KEY_PRODUCT, prod);
+            if let Some(prod) = me
+                .get("product")
+                .and_then(|v| v.as_str())
+                .and_then(normalize_spotify_product)
+            {
+                let _ = db.set_setting(KEY_PRODUCT, &prod);
             }
             let avatar = pick_spotify_image(me.get("images"));
             if !avatar.is_empty() {
@@ -3079,55 +3940,66 @@ async fn refresh_spotify_token_via_hidden_webview(
         proxy_port
     );
 
-    // Close any stale hidden window first
-    if let Some(old) = app.get_webview_window("spotify-silent-refresh") {
-        let _ = old.close();
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, proxy_port);
+        return Err("Hidden WebView refresh is not supported on Android".to_string());
     }
 
-    let (tx, rx) = oneshot::channel::<SpotifyCapturePayload>();
-    {
-        let mut waiter = SILENT_REFRESH_WAITER.lock().await;
-        *waiter = Some(tx);
-    }
+    #[cfg(not(target_os = "android"))]
+    let result = {
+        // Close any stale hidden window first
+        if let Some(old) = app.get_webview_window("spotify-silent-refresh") {
+            let _ = old.close();
+        }
 
-    let open_url: Url = "https://open.spotify.com/"
-        .parse()
-        .map_err(|e| format!("Invalid open.spotify.com URL: {e}"))?;
-    let init_script = build_spotify_capture_script(proxy_port);
+        let (tx, rx) = oneshot::channel::<SpotifyCapturePayload>();
+        {
+            let mut waiter = SILENT_REFRESH_WAITER.lock().await;
+            *waiter = Some(tx);
+        }
 
-    let win = match WebviewWindowBuilder::new(
-        app,
-        "spotify-silent-refresh",
-        WebviewUrl::External(open_url),
-    )
-    .title("Aether Spotify Refresh")
-    .inner_size(800.0, 600.0)
-    .visible(false)
-    .skip_taskbar(true)
-    .decorations(false)
-    .initialization_script(&init_script)
-    .build()
-    {
-        Ok(w) => w,
-        Err(e) => {
+        let open_url: Url = "https://open.spotify.com/"
+            .parse()
+            .map_err(|e| format!("Invalid open.spotify.com URL: {e}"))?;
+        let init_script = build_spotify_capture_script(proxy_port);
+
+        let win = match WebviewWindowBuilder::new(
+            app,
+            "spotify-silent-refresh",
+            WebviewUrl::External(open_url),
+        )
+        .title("Aether Spotify Refresh")
+        .inner_size(800.0, 600.0)
+        .visible(false)
+        .skip_taskbar(true)
+        .decorations(false)
+        .initialization_script(&init_script)
+        .build()
+        {
+            Ok(w) => w,
+            Err(e) => {
+                let mut waiter = SILENT_REFRESH_WAITER.lock().await;
+                *waiter = None;
+                return Err(format!("Failed to create hidden Spotify refresh WebView: {e}"));
+            }
+        };
+
+        let res = tokio::time::timeout(Duration::from_secs(15), rx).await;
+
+        // Always clean up waiter and destroy hidden window immediately (0 MB lingering RAM!)
+        {
             let mut waiter = SILENT_REFRESH_WAITER.lock().await;
             *waiter = None;
-            return Err(format!("Failed to create hidden Spotify refresh WebView: {e}"));
         }
+        let _ = win.close();
+        if let Some(w) = app.get_webview_window("spotify-silent-refresh") {
+            let _ = w.close();
+        }
+        res
     };
 
-    let result = tokio::time::timeout(Duration::from_secs(15), rx).await;
-
-    // Always clean up waiter and destroy hidden window immediately (0 MB lingering RAM!)
-    {
-        let mut waiter = SILENT_REFRESH_WAITER.lock().await;
-        *waiter = None;
-    }
-    let _ = win.close();
-    if let Some(w) = app.get_webview_window("spotify-silent-refresh") {
-        let _ = w.close();
-    }
-
+    #[cfg(not(target_os = "android"))]
     match result {
         Ok(Ok(captured)) => {
             let tok = captured.access_token.trim().to_string();
@@ -3248,22 +4120,38 @@ async fn ensure_fresh_spotify_token_inner(
         }
     }
 
-    // 3. Try PKCE refresh token if available
-    if let (Some(refresh_token), Some(client_id)) = (
-        db.get_setting(KEY_REFRESH_TOKEN)?.filter(|s| !s.is_empty()),
-        db.get_setting(KEY_CLIENT_ID)?.filter(|s| !s.is_empty()),
-    ) {
-        tracing::info!("[Spotify] Refreshing expired OAuth access token");
-        let resp = http
-            .post("https://accounts.spotify.com/api/token")
-            .form(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh_token.as_str()),
-                ("client_id", client_id.as_str()),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("Spotify token refresh failed: {e}"))?;
+    // 3. Try OAuth / Device-Pairing refresh token (with ES256 DPoP when keypair is persisted)
+    if let Some(refresh_token) = db.get_setting(KEY_REFRESH_TOKEN)?.filter(|s| !s.is_empty()) {
+        let has_dpop = db
+            .get_setting(KEY_DPOP_PKCS8)?
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let client_id = db
+            .get_setting(KEY_CLIENT_ID)?
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| SPOTIFY_DESKTOP_CLIENT_ID.to_string());
+
+        tracing::info!(
+            "[Spotify] Refreshing expired OAuth access token (dpop={})",
+            has_dpop
+        );
+
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", client_id.as_str()),
+        ];
+
+        let resp = if has_dpop {
+            let dpop = load_or_create_dpop_key(db)?;
+            post_token_with_dpop(http, &dpop, &form).await?
+        } else {
+            http.post(SPOTIFY_TOKEN_URL)
+                .form(&form)
+                .send()
+                .await
+                .map_err(|e| format!("Spotify token refresh failed: {e}"))?
+        };
 
         if resp.status().is_success() {
             let tokens: SpotifyTokenResponse = resp
@@ -3283,6 +4171,11 @@ async fn ensure_fresh_spotify_token_inner(
                     db.set_setting(KEY_REFRESH_TOKEN, rt)?;
                 }
                 db.set_setting(KEY_EXPIRES_AT, &new_expires_at.to_string())?;
+                if !has_web_client_token(db) {
+                    if let Ok(ct) = fetch_spotify_client_token(http, &client_id).await {
+                        let _ = db.set_setting(KEY_CLIENT_TOKEN, &ct);
+                    }
+                }
                 return Ok(tokens.access_token);
             }
         }
@@ -3569,12 +4462,14 @@ pub async fn spotify_sync_library(db: &Database, http: &Client) -> Result<Vec<Pl
     if has_web_client_token(db) || db.get_setting(KEY_REFRESH_TOKEN)?.is_none() {
         let res = spotify_sync_library_pathfinder(db, http).await?;
         if !res.is_empty() || has_web_client_token(db) {
+            let _ = ensure_spotify_product_backfill(db, http).await;
             return Ok(res);
         }
     }
 
     // Fallback: Standard Web API /v1/me/* ONLY for PKCE Developer OAuth tokens without client-token
     tracing::info!("[Spotify] Starting PKCE OAuth /v1/me library sync");
+    let _ = ensure_spotify_product_backfill(db, http).await;
     let mut synced = Vec::new();
     let now = Utc::now().to_rfc3339();
 

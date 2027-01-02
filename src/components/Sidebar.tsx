@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import {
   ChevronDown,
   ChevronRight,
@@ -20,8 +20,8 @@ import {
   User,
 } from 'lucide-react';
 import { getThumbnailUrl } from '../lib/format';
-import { t } from '../lib/i18n';
-import { APPLE_EASE, OVERGLOW_EASE, SPRING_SNAPPY } from '../lib/motion';
+import { useT } from '../lib/i18n';
+import { SPRING_SNAPPY } from '../lib/motion';
 import { usePlayerStore, type ActiveView } from '../store/playerStore';
 import type { LibrarySourceFilter } from '../types/aether';
 import { FluidPopover } from './ui/FluidPopover';
@@ -44,12 +44,14 @@ interface SidebarProps {
   width?: number;
   compact?: boolean;
   isResizing?: boolean;
+  onToggleCompact?: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   width,
   compact,
   isResizing = false,
+  onToggleCompact,
 }) => {
   const activeView = usePlayerStore((s) => s.activeView);
   const selectedPlaylistId = usePlayerStore((s) => s.selectedPlaylistId);
@@ -64,12 +66,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const storeSidebarWidth = usePlayerStore((s) => s.sidebarWidth);
   const appearanceSettings = usePlayerStore((s) => s.appearanceSettings);
   const reduceMotion = usePlayerStore((s) => s.glassPrefs.reduceMotion);
-  const language = usePlayerStore((s) => s.generalSettings.language);
+  const { t } = useT();
   const playlistFolders = usePlayerStore((s) => s.playlistFolders);
   const createPlaylistFolder = usePlayerStore((s) => s.createPlaylistFolder);
   const deletePlaylistFolder = usePlayerStore((s) => s.deletePlaylistFolder);
   const togglePlaylistFolder = usePlayerStore((s) => s.togglePlaylistFolder);
   const assignPlaylistToFolder = usePlayerStore((s) => s.assignPlaylistToFolder);
+  const updateAvailable = usePlayerStore((s) => Boolean(s.updateInfo?.available));
 
   const resolvedWidth = width ?? storeSidebarWidth;
   const isCompact =
@@ -80,21 +83,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const instant = isResizing || reduceMotion;
 
   const labelTransitionStyle: React.CSSProperties = {
-    transitionProperty: 'opacity, max-width, margin-left',
-    transitionDuration: instant ? '0ms' : '340ms',
-    transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    transitionProperty: 'opacity, max-width, margin-inline-start',
+    transitionDuration: instant ? '0ms' : '280ms',
+    transitionTimingFunction: 'cubic-bezier(0.32, 0.72, 0, 1)',
     opacity: isCompact ? 0 : 1,
     maxWidth: isCompact ? 0 : 220,
-    marginLeft: isCompact ? 0 : 8,
+    marginInlineStart: isCompact ? 0 : 8,
   };
 
   const coverLabelTransitionStyle: React.CSSProperties = {
-    transitionProperty: 'opacity, max-width, margin-left',
-    transitionDuration: instant ? '0ms' : '340ms',
-    transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    transitionProperty: 'opacity, max-width, margin-inline-start',
+    transitionDuration: instant ? '0ms' : '280ms',
+    transitionTimingFunction: 'cubic-bezier(0.32, 0.72, 0, 1)',
     opacity: isCompact ? 0 : 1,
     maxWidth: isCompact ? 0 : 220,
-    marginLeft: isCompact ? 0 : 10,
+    marginInlineStart: isCompact ? 0 : 10,
   };
 
   const [libTab, setLibTab] = useState<'playlists' | 'albums' | 'artists'>('playlists');
@@ -178,16 +181,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
     icon: React.ReactNode;
     accentIcon?: boolean;
   }[] = [
-    { id: 'search', label: t(language, 'nav.search'), icon: <Search className="h-[18px] w-[18px]" /> },
+    { id: 'search', label: t('nav.search'), icon: <Search className="h-[18px] w-[18px]" /> },
     {
       id: 'liked',
-      label: t(language, 'nav.liked'),
+      label: t('nav.liked'),
       icon: <Heart className="h-[18px] w-[18px] fill-rose-400 text-rose-400" />,
       accentIcon: true,
     },
-    { id: 'recents', label: t(language, 'nav.recents'), icon: <Clock className="h-[18px] w-[18px]" /> },
-    { id: 'local', label: t(language, 'nav.local'), icon: <Folder className="h-[18px] w-[18px]" /> },
-    { id: 'themes', label: t(language, 'nav.themes'), icon: <Palette className="h-[18px] w-[18px]" /> },
+    { id: 'recents', label: t('nav.recents'), icon: <Clock className="h-[18px] w-[18px]" /> },
+    { id: 'local', label: t('nav.local'), icon: <Folder className="h-[18px] w-[18px]" /> },
+    { id: 'themes', label: t('nav.themes'), icon: <Palette className="h-[18px] w-[18px]" /> },
   ];
 
   const handleCreatePlaylist = async (e: React.FormEvent) => {
@@ -222,10 +225,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [filteredPlaylists, assignedPlaylistIds]
   );
 
-  const collapsibleTransition = instant
-    ? { duration: 0 }
-    : { duration: 0.34, ease: OVERGLOW_EASE };
-
   return (
     <aside className="glass-panel relative flex h-full w-full shrink-0 flex-col rounded-[var(--radius,26px)] overflow-hidden select-none">
       {/* Brand Title - anchored at consistent left offset */}
@@ -233,14 +232,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={() => setActiveView('home')}
-          title="Aether Home"
-          className="flex h-7 w-full items-center pl-2.5 text-left font-bold tracking-tight text-white hover:opacity-90 transition-opacity duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+          title={t('nav.home')}
+          className="flex h-7 w-full items-center ps-2.5 text-start font-bold tracking-tight text-white hover:opacity-90 transition-opacity duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
         >
           <span
             className="whitespace-nowrap font-extrabold tracking-tight"
             style={{
               fontSize: isCompact ? '12px' : '15px',
-              transition: instant ? 'none' : 'font-size 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+              transition: instant ? 'none' : 'font-size 280ms cubic-bezier(0.32, 0.72, 0, 1)',
             }}
           >
             Aether
@@ -250,6 +249,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Primary Navigation - fixed 36px left icon slot so icons never shift horizontally */}
       <nav className="px-2 space-y-1">
+        {onToggleCompact && (
+          <button
+            type="button"
+            onClick={onToggleCompact}
+            title={isCompact ? t('sidebar.expand') : t('sidebar.collapse')}
+            className="group relative flex h-9 w-full items-center overflow-hidden rounded-xl ps-2.5 pe-2.5 text-white/60 hover:bg-white/[0.08] hover:text-white transition-[background-color,color,transform] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+          >
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center">
+              <ChevronRight
+                className={`h-4 w-4 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isCompact ? 'rotate-0' : 'rotate-180'
+                }`}
+              />
+            </span>
+            <span
+              aria-hidden={isCompact}
+              style={labelTransitionStyle}
+              className="overflow-hidden truncate whitespace-nowrap text-[12.5px] font-semibold"
+            >
+              {isCompact ? t('sidebar.expand') : t('sidebar.collapse')}
+            </span>
+          </button>
+        )}
         {navItems.map((item) => {
           const isActive = activeView === item.id;
           return (
@@ -296,11 +318,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Library Header - icon stays anchored in the exact same 36px slot */}
       <div className="mt-3 px-2 flex items-center justify-between overflow-hidden">
-        <button
+          <button
           type="button"
           onClick={() => setActiveView('library')}
-          title={isCompact ? 'Open Library' : 'Open Library in main view'}
-          className={`relative flex h-9 flex-1 min-w-0 items-center overflow-hidden rounded-xl pl-2.5 pr-2 text-[13px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+          title={t('nav.library')}
+          className={`relative flex h-9 flex-1 min-w-0 items-center overflow-hidden rounded-xl ps-2.5 pe-2 text-[13px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
             activeView === 'library'
               ? 'text-white'
               : 'text-white/90 hover:text-white hover:bg-white/[0.07]'
@@ -321,7 +343,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             style={labelTransitionStyle}
             className="relative z-10 overflow-hidden whitespace-nowrap"
           >
-            Library
+            {t('nav.libraryShort')}
           </span>
         </button>
 
@@ -329,19 +351,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           aria-hidden={isCompact}
           style={{
             transitionProperty: 'opacity, max-width',
-            transitionDuration: instant ? '0ms' : '300ms',
-            transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            transitionDuration: instant ? '0ms' : '280ms',
+            transitionTimingFunction: 'cubic-bezier(0.32, 0.72, 0, 1)',
             opacity: isCompact ? 0 : 1,
             maxWidth: isCompact ? 0 : 96,
             pointerEvents: isCompact ? 'none' : 'auto',
           }}
-          className="flex shrink-0 items-center gap-1 overflow-hidden pr-1"
+          className="flex shrink-0 items-center gap-1 overflow-hidden pe-1"
         >
           <button
             type="button"
             tabIndex={isCompact ? -1 : 0}
             onClick={() => setFilterOpen((v) => !v)}
-            title="Filter library"
+            title={t('sidebar.filterPlaceholder')}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <Search className="h-3.5 w-3.5" />
@@ -353,7 +375,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setFolderCreateOpen((v) => !v);
               setCreateOpen(false);
             }}
-            title={t(language, 'sidebar.newFolder')}
+            title={t('sidebar.newFolder')}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <FolderPlus className="h-3.5 w-3.5" />
@@ -365,7 +387,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setCreateOpen((v) => !v);
               setFolderCreateOpen(false);
             }}
-            title={t(language, 'sidebar.newPlaylist')}
+            title={t('sidebar.newPlaylist')}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.12] hover:text-white transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -373,45 +395,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Expanded-only Filter Pills & Inline Forms - smoothly collapse vertically */}
-      <motion.div
-        initial={false}
-        animate={{
-          height: isCompact ? 0 : 'auto',
+      {/* Expanded-only Filter Pills & Inline Forms - smooth pure-CSS grid collapse (0fr <-> 1fr) */}
+      <div
+        aria-hidden={isCompact}
+        style={{
+          display: 'grid',
+          gridTemplateRows: isCompact ? '0fr' : '1fr',
           opacity: isCompact ? 0 : 1,
+          pointerEvents: isCompact ? 'none' : 'auto',
+          transition: instant
+            ? 'none'
+            : 'grid-template-rows 280ms cubic-bezier(0.32, 0.72, 0, 1), opacity 220ms cubic-bezier(0.32, 0.72, 0, 1)',
         }}
-        transition={collapsibleTransition}
-        className="overflow-hidden"
       >
+        <div className="min-h-0 overflow-hidden">
         {/* Working Filter Pills: Playlists / Albums / Artists */}
-        <div className="no-scrollbar mt-2 px-3 flex flex-nowrap items-center gap-1.5 overflow-x-auto">
-          {(['playlists', 'albums', 'artists'] as const).map((tab) => (
+        <div className="no-scrollbar aether-scroll-x mt-2 px-3 flex flex-nowrap items-center gap-1.5 overflow-x-auto">
+          {(
+            [
+              { id: 'playlists', label: t('sidebar.playlists') },
+              { id: 'albums', label: t('sidebar.albums') },
+              { id: 'artists', label: t('sidebar.artists') },
+            ] as const
+          ).map((tab) => (
             <button
-              key={tab}
+              key={tab.id}
               type="button"
               tabIndex={isCompact ? -1 : 0}
-              onClick={() => setLibTab(tab)}
-              className={`relative shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
-                libTab === tab
+              onClick={() => setLibTab(tab.id)}
+              className={`relative shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+                libTab === tab.id
                   ? 'text-[#14111b]'
                   : 'bg-white/[0.06] border border-white/[0.08] text-white/70 hover:bg-white/[0.12] hover:text-white'
               }`}
             >
-              {libTab === tab && (
+              {libTab === tab.id && (
                 <motion.span
                   layoutId="sidebar-lib-tab-pill"
                   transition={reduceMotion ? { duration: 0 } : SPRING_SNAPPY}
                   className="absolute inset-0 rounded-full bg-white shadow-sm"
                 />
               )}
-              <span className="relative z-10">{tab}</span>
+              <span className="relative z-10">{tab.label}</span>
             </button>
           ))}
         </div>
 
         {/* Source Filter Pills: All / Spotify / YouTube / SoundCloud */}
         {libTab === 'playlists' && (
-          <div className="no-scrollbar mt-1.5 px-3 flex flex-nowrap items-center gap-1 overflow-x-auto">
+          <div className="no-scrollbar aether-scroll-x mt-1.5 px-3 flex flex-nowrap items-center gap-1 overflow-x-auto">
             {SIDEBAR_SOURCE_TABS.map((s) => (
               <button
                 key={s.id}
@@ -431,95 +463,107 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="absolute inset-0 rounded-full bg-[var(--aether-accent)] shadow-sm"
                   />
                 )}
-                <span className="relative z-10">{s.label}</span>
+                <span className="relative z-10">
+                  {s.id === 'all' ? t('sidebar.all') : s.label}
+                </span>
               </button>
             ))}
           </div>
         )}
 
-        <AnimatePresence initial={false}>
-          {filterOpen && !isCompact && (
-            <motion.div
-              key="sidebar-filter"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: reduceMotion ? 0 : 0.22, ease: APPLE_EASE }}
-              className="overflow-hidden"
-            >
-              <div className="mt-2 px-3">
-                <input
-                  type="text"
-                  value={filterText}
-                  onChange={(e) => setFilterText(e.target.value)}
-                  placeholder={`Filter ${libTab}...`}
-                  className="glass-input w-full rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
-                />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <div
+          aria-hidden={!filterOpen || isCompact}
+          style={{
+            display: 'grid',
+            gridTemplateRows: filterOpen && !isCompact ? '1fr' : '0fr',
+            opacity: filterOpen && !isCompact ? 1 : 0,
+            pointerEvents: filterOpen && !isCompact ? 'auto' : 'none',
+            transition: reduceMotion
+              ? 'none'
+              : 'grid-template-rows 220ms cubic-bezier(0.32, 0.72, 0, 1), opacity 220ms cubic-bezier(0.32, 0.72, 0, 1)',
+          }}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <div className="mt-2 px-3">
+              <input
+                type="text"
+                tabIndex={filterOpen && !isCompact ? 0 : -1}
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder={t('sidebar.filterPlaceholder')}
+                className="glass-input w-full rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+              />
+            </div>
+          </div>
+        </div>
 
-        <AnimatePresence initial={false}>
-          {createOpen && !isCompact && (
-            <motion.div
-              key="sidebar-create-playlist"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: reduceMotion ? 0 : 0.22, ease: APPLE_EASE }}
-              className="overflow-hidden"
-            >
-              <form onSubmit={(e) => void handleCreatePlaylist(e)} className="mt-2 px-3 flex gap-1.5">
-                <input
-                  type="text"
-                  value={newPlName}
-                  onChange={(e) => setNewPlName(e.target.value)}
-                  placeholder="New playlist name..."
-                  className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
-                  autoFocus
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
-                >
-                  Add
-                </button>
-              </form>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <div
+          aria-hidden={!createOpen || isCompact}
+          style={{
+            display: 'grid',
+            gridTemplateRows: createOpen && !isCompact ? '1fr' : '0fr',
+            opacity: createOpen && !isCompact ? 1 : 0,
+            pointerEvents: createOpen && !isCompact ? 'auto' : 'none',
+            transition: reduceMotion
+              ? 'none'
+              : 'grid-template-rows 220ms cubic-bezier(0.32, 0.72, 0, 1), opacity 220ms cubic-bezier(0.32, 0.72, 0, 1)',
+          }}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <form onSubmit={(e) => void handleCreatePlaylist(e)} className="mt-2 px-3 flex gap-1.5">
+              <input
+                type="text"
+                tabIndex={createOpen && !isCompact ? 0 : -1}
+                value={newPlName}
+                onChange={(e) => setNewPlName(e.target.value)}
+                placeholder="New playlist name..."
+                className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+              />
+              <button
+                type="submit"
+                tabIndex={createOpen && !isCompact ? 0 : -1}
+                className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+              >
+                Add
+              </button>
+            </form>
+          </div>
+        </div>
 
-        <AnimatePresence initial={false}>
-          {folderCreateOpen && !isCompact && (
-            <motion.div
-              key="sidebar-create-folder"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: reduceMotion ? 0 : 0.22, ease: APPLE_EASE }}
-              className="overflow-hidden"
-            >
-              <form onSubmit={handleCreateFolder} className="mt-2 px-3 flex gap-1.5">
-                <input
-                  type="text"
-                  value={newFolderName}
-                  onChange={(e) => setNewFolderName(e.target.value)}
-                  placeholder="New folder name..."
-                  className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
-                  autoFocus
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
-                >
-                  Add
-                </button>
-              </form>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </motion.div>
+        <div
+          aria-hidden={!folderCreateOpen || isCompact}
+          style={{
+            display: 'grid',
+            gridTemplateRows: folderCreateOpen && !isCompact ? '1fr' : '0fr',
+            opacity: folderCreateOpen && !isCompact ? 1 : 0,
+            pointerEvents: folderCreateOpen && !isCompact ? 'auto' : 'none',
+            transition: reduceMotion
+              ? 'none'
+              : 'grid-template-rows 220ms cubic-bezier(0.32, 0.72, 0, 1), opacity 220ms cubic-bezier(0.32, 0.72, 0, 1)',
+          }}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <form onSubmit={handleCreateFolder} className="mt-2 px-3 flex gap-1.5">
+              <input
+                type="text"
+                tabIndex={folderCreateOpen && !isCompact ? 0 : -1}
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="New folder name..."
+                className="glass-input flex-1 min-w-0 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-white/40"
+              />
+              <button
+                type="submit"
+                tabIndex={folderCreateOpen && !isCompact ? 0 : -1}
+                className="rounded-lg bg-white/15 border border-white/[0.12] px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97]"
+              >
+                Add
+              </button>
+            </form>
+          </div>
+        </div>
+        </div>
+      </div>
 
       {/* Subtle divider in compact mode */}
       <div
@@ -530,12 +574,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           marginTop: isCompact ? 6 : 0,
           marginBottom: isCompact ? 4 : 0,
           opacity: isCompact ? 1 : 0,
-          transition: instant ? 'none' : 'all 300ms cubic-bezier(0.22, 1, 0.36, 1)',
+          transition: instant ? 'none' : 'all 280ms cubic-bezier(0.32, 0.72, 0, 1)',
         }}
       />
 
       {/* Scrollable Library List - cover art anchored at exact 16px left offset (px-2 + px-2) */}
-      <div className={`${isCompact ? 'no-scrollbar' : 'aether-scroll'} mt-1.5 flex-1 overflow-y-auto px-2 pb-2 space-y-0.5`}>
+      <div className={`aether-scroll ${isCompact ? 'no-scrollbar' : ''} mt-1.5 flex-1 overflow-y-auto px-2 py-1.5 pb-2 space-y-0.5`}>
         {libTab === 'playlists' && (
           <>
             {/* Playlist folders (only shown when expanded; playlists remain accessible) */}
@@ -578,16 +622,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                   </div>
 
-                  <AnimatePresence initial={false}>
-                    {!folder.collapsed && (
-                      <motion.div
-                        key={`folder-body-${folder.id}`}
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: 'auto', opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: reduceMotion ? 0 : 0.22, ease: APPLE_EASE }}
-                        className="overflow-hidden pl-4 space-y-0.5"
-                      >
+                  <div
+                    aria-hidden={folder.collapsed}
+                    style={{
+                      display: 'grid',
+                      gridTemplateRows: folder.collapsed ? '0fr' : '1fr',
+                      opacity: folder.collapsed ? 0 : 1,
+                      pointerEvents: folder.collapsed ? 'none' : 'auto',
+                      transition: reduceMotion
+                        ? 'none'
+                        : 'grid-template-rows 220ms cubic-bezier(0.32, 0.72, 0, 1), opacity 220ms cubic-bezier(0.32, 0.72, 0, 1)',
+                    }}
+                  >
+                    <div className="min-h-0 overflow-hidden pl-4 space-y-0.5">
                         {folderPlaylists.length === 0 ? (
                           <div className="px-2.5 py-1 text-[11px] text-white/35 italic">
                             Empty folder
@@ -629,6 +676,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                         <img
                                           src={art}
                                           alt=""
+                                          loading="lazy"
+                                          decoding="async"
                                           className="h-full w-full object-cover"
                                         />
                                       ) : (
@@ -693,13 +742,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             );
                           })
                         )}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
+                    </div>
+                  </div>
                 </div>
               );
             })}
 
+            {(isCompact ? filteredPlaylists : ungroupedPlaylists).length === 0 &&
+              playlistFolders.length === 0 &&
+              !isCompact && (
+                <div className="py-6 text-center text-xs text-white/40">
+                  {playlists.length === 0
+                    ? t('sidebar.emptyLibrary')
+                    : t('sidebar.emptyFiltered')}
+                </div>
+              )}
             {(isCompact ? filteredPlaylists : ungroupedPlaylists).map((pl) => {
               const isSelected = activeView === 'playlist' && selectedPlaylistId === pl.id;
               const art = getThumbnailUrl(pl.artwork_url, proxyPort, 'card', artworkQuality);
@@ -732,7 +789,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }`}
                       >
                         {art ? (
-                          <img src={art} alt="" className="h-full w-full object-cover" />
+                          <img src={art} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center text-white/40">
                             <ListMusic className="h-4 w-4" />
@@ -792,7 +849,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {libTab === 'albums' &&
           (derivedAlbums.length === 0 ? (
             !isCompact && (
-              <div className="py-6 text-center text-xs text-white/40">No albums found</div>
+              <div className="py-6 text-center text-xs text-white/40">
+                {filterText.trim() ? t('sidebar.emptyFiltered') : t('sidebar.emptyLibrary')}
+              </div>
             )
           ) : (
             derivedAlbums.map((alb) => {
@@ -807,7 +866,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white/10">
                     {art ? (
-                      <img src={art} alt="" className="h-full w-full object-cover" />
+                      <img src={art} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-white/40">
                         <Disc3 className="h-4 w-4" />
@@ -834,7 +893,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {libTab === 'artists' &&
           (derivedArtists.length === 0 ? (
             !isCompact && (
-              <div className="py-6 text-center text-xs text-white/40">No artists found</div>
+              <div className="py-6 text-center text-xs text-white/40">
+                {filterText.trim() ? t('sidebar.emptyFiltered') : t('sidebar.emptyLibrary')}
+              </div>
             )
           ) : (
             derivedArtists.map((ar) => {
@@ -849,7 +910,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full bg-white/10">
                     {art ? (
-                      <img src={art} alt="" className="h-full w-full object-cover" />
+                      <img src={art} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-white/40">
                         <User className="h-4 w-4" />
@@ -878,9 +939,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="border-t border-white/[0.07] p-2">
         <button
           type="button"
-          title={isCompact ? 'Settings' : undefined}
+          title={isCompact ? t('nav.settings') : undefined}
           onClick={() => setActiveView('settings')}
-          className={`relative flex h-9 w-full items-center overflow-hidden rounded-xl pl-2.5 pr-2.5 text-[13px] font-medium transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
+          className={`relative flex h-9 w-full items-center overflow-hidden rounded-xl ps-2.5 pe-2.5 text-[13px] font-medium transition-colors duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.97] ${
             activeView === 'settings'
               ? 'text-white'
               : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
@@ -895,16 +956,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
           <span className="relative z-10 flex h-9 w-9 shrink-0 items-center justify-center text-white/60">
             <Settings className="h-4 w-4" />
+            {updateAvailable && (
+              <span
+                aria-hidden="true"
+                className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--aether-accent)] ring-2 ring-[#0c0a14] shadow-[0_0_6px_var(--aether-accent)]"
+              />
+            )}
           </span>
           <span
             aria-hidden={isCompact}
             style={labelTransitionStyle}
             className="relative z-10 overflow-hidden whitespace-nowrap"
           >
-            Settings
+            {t('nav.settings')}
           </span>
         </button>
       </div>
     </aside>
   );
-};
+});

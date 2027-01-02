@@ -59,13 +59,109 @@ export const SwapSourceModal: React.FC = () => {
   }, [track]);
 
 
+  const scoreCandidate = (cand: Track, target: Track): number => {
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+    const hasPhrase = (hay: string, phrase: string) =>
+      ` ${hay} `.includes(` ${phrase} `);
+    const tokenF1 = (a: string, b: string) => {
+      const at = new Set(a.split(' ').filter(Boolean));
+      const bt = new Set(b.split(' ').filter(Boolean));
+      if (at.size === 0 || bt.size === 0) return 0;
+      let inter = 0;
+      at.forEach((t) => {
+        if (bt.has(t)) inter += 1;
+      });
+      if (inter === 0) return 0;
+      const p = inter / bt.size;
+      const r = inter / at.size;
+      return (2 * p * r) / (p + r);
+    };
+
+    let score = 0;
+    const tTitle = norm(target.title);
+    const cTitle = norm(cand.title);
+    if (tTitle && cTitle === tTitle) {
+      score += 45;
+    } else {
+      score += tokenF1(tTitle, cTitle) * 36;
+      if (tTitle && (cTitle.includes(tTitle) || tTitle.includes(cTitle))) {
+        score += 8;
+      }
+    }
+
+    const tArtist = norm(target.artist);
+    const cArtist = norm(cand.artist.replace(/\s*-\s*topic$/i, ''));
+    if (tArtist && cArtist === tArtist) {
+      score += 30;
+    } else {
+      score += tokenF1(tArtist, cArtist) * 24;
+      if (tArtist && (cArtist.includes(tArtist) || tArtist.includes(cArtist))) {
+        score += 8;
+      }
+    }
+
+    if (target.duration_ms > 0 && cand.duration_ms > 0) {
+      const diffSec = Math.abs(cand.duration_ms - target.duration_ms) / 1000;
+      if (diffSec <= 2) score += 25;
+      else if (diffSec <= 5) score += 18;
+      else if (diffSec <= 10) score += 10;
+      else if (diffSec <= 20) score += 3;
+      else score -= Math.min(35, (diffSec - 20) * 0.6);
+    }
+
+    const variants = [
+      'cover',
+      'remix',
+      'slowed',
+      'reverb',
+      'sped up',
+      'speed up',
+      'nightcore',
+      'daycore',
+      'live',
+      'karaoke',
+      'instrumental',
+      'acoustic',
+      '8d',
+      'pitched',
+      'mashup',
+      'tribute',
+      'bass boosted',
+      'acapella',
+      'a cappella',
+    ];
+    let unmatched = 0;
+    for (const v of variants) {
+      if (hasPhrase(cTitle, v)) {
+        if (hasPhrase(tTitle, v)) score += 10;
+        else unmatched += 1;
+      }
+    }
+    if (unmatched > 0) {
+      score -= 35 + (unmatched - 1) * 12;
+    }
+    return score;
+  };
+
   const handleCustomSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customQuery.trim() || !isTauriEnv()) return;
     setLoading(true);
     try {
       const res = await api.ytmSearch(customQuery.trim(), 'all');
-      setCandidates(res);
+      if (track) {
+        const ranked = res
+          .map((cand, idx) => ({ cand, idx, score: scoreCandidate(cand, track) }))
+          .sort((a, b) => b.score - a.score || a.idx - b.idx)
+          .map((item) => item.cand);
+        setCandidates(ranked);
+      } else {
+        setCandidates(res);
+      }
     } catch {
       setCandidates([]);
     } finally {

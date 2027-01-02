@@ -72,9 +72,8 @@
   }
 
   #root {
-    zoom: var(--app-zoom, 1);
-    width: calc(100vw / var(--app-zoom, 1));
-    height: calc(100vh / var(--app-zoom, 1));
+    width: 100vw;
+    height: 100vh;
     margin: 0;
     padding: 0;
     overflow: hidden;
@@ -83,12 +82,22 @@
     color: var(--text);
   }
 
+  html[data-custom-zoom="true"] #root {
+    zoom: var(--app-zoom);
+    width: calc(100vw / var(--app-zoom));
+    height: calc(100vh / var(--app-zoom));
+  }
+
   button,
   a,
   input,
   textarea,
   select {
     font-family: inherit;
+  }
+
+  svg {
+    shape-rendering: geometricPrecision;
   }
 
   svg.lucide {
@@ -116,9 +125,8 @@
       inset 1px 0 0 rgba(255, 255, 255, calc(0.06 * var(--edge-light))),
       inset 0 12px 24px -16px rgba(255, 255, 255, calc(0.08 * var(--refraction))),
       inset 0 -1px 0 rgba(0, 0, 0, 0.34),
-      0 14px 36px -10px rgba(0, 0, 0, 0.54),
-      0 28px 64px -20px rgba(0, 0, 0, 0.68),
-      0 0 38px -18px color-mix(in srgb, var(--accent) 26%, transparent);
+      0 8px 22px -8px rgba(0, 0, 0, 0.45),
+      0 0 18px -12px color-mix(in srgb, var(--accent) 22%, transparent);
     transition:
       background-color 260ms var(--ease-ios-sheet),
       border-color 260ms var(--ease-ios-sheet),
@@ -154,7 +162,6 @@
 
   .glass-dock {
     position: relative;
-    transform: translateZ(0);
     border-radius: var(--radius);
     background: var(--surface-bg);
     color: var(--text);
@@ -165,14 +172,12 @@
       inset 0 1px 0 rgba(255, 255, 255, calc(0.16 * var(--edge-light))),
       inset 0 12px 24px -16px rgba(255, 255, 255, calc(0.09 * var(--refraction))),
       inset 0 -1px 0 rgba(0, 0, 0, 0.36),
-      0 18px 42px -10px rgba(0, 0, 0, 0.58),
-      0 34px 72px -18px rgba(0, 0, 0, 0.72),
-      0 0 44px -16px color-mix(in srgb, var(--accent) 34%, transparent);
+      0 8px 22px -8px rgba(0, 0, 0, 0.45),
+      0 0 18px -12px color-mix(in srgb, var(--accent) 24%, transparent);
   }
 
   .glass-menu {
     position: relative;
-    transform: translateZ(0);
     background: var(--surface-bg);
     color: var(--text);
     backdrop-filter: blur(min(var(--blur), 22px)) saturate(var(--glass-sat));
@@ -181,8 +186,8 @@
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, calc(0.16 * var(--edge-light))),
       inset 0 -1px 0 rgba(0, 0, 0, 0.32),
-      0 16px 42px -10px rgba(0, 0, 0, 0.62),
-      0 0 32px -12px color-mix(in srgb, var(--accent) 28%, transparent);
+      0 8px 22px -8px rgba(0, 0, 0, 0.48),
+      0 0 18px -12px color-mix(in srgb, var(--accent) 24%, transparent);
   }
 
   .glass-pill {
@@ -237,7 +242,7 @@
 
   .glass-card {
     position: relative;
-    contain: layout style paint;
+    contain: layout style;
     border-radius: calc(var(--radius) - 6px);
     background: var(--glass-bg-soft);
     color: var(--text);
@@ -246,8 +251,7 @@
       inset 0 1px 0 rgba(255, 255, 255, calc(0.12 * var(--edge-light))),
       inset 0 12px 24px -16px rgba(255, 255, 255, calc(0.07 * var(--refraction))),
       inset 0 -1px 0 rgba(0, 0, 0, 0.32),
-      0 12px 32px -10px rgba(0, 0, 0, 0.50),
-      0 24px 52px -18px rgba(0, 0, 0, 0.58);
+      0 8px 22px -8px rgba(0, 0, 0, 0.45);
     transition:
       translate 280ms var(--ease-spring),
       scale 280ms var(--ease-spring),
@@ -265,9 +269,8 @@
       inset 0 1px 0 rgba(255, 255, 255, calc(0.24 * var(--edge-light))),
       inset 0 12px 24px -16px rgba(255, 255, 255, calc(0.11 * var(--refraction))),
       inset 0 -1px 0 rgba(0, 0, 0, 0.32),
-      0 16px 38px -12px rgba(0, 0, 0, 0.58),
-      0 28px 64px -20px rgba(0, 0, 0, 0.68),
-      0 0 32px -14px color-mix(in srgb, var(--accent) 36%, transparent);
+      0 12px 26px -8px rgba(0, 0, 0, 0.52),
+      0 0 18px -10px color-mix(in srgb, var(--accent) 30%, transparent);
   }
 
   .glass-card:active:not(:disabled) {
@@ -333,7 +336,6 @@
   }
 
   .glass-modal {
-    transform: translateZ(0);
     border-radius: var(--radius);
     background: var(--surface-bg);
     color: var(--text);
@@ -344,9 +346,8 @@
       inset 0 1px 0 rgba(255, 255, 255, calc(0.16 * var(--edge-light))),
       inset 0 12px 24px -16px rgba(255, 255, 255, calc(0.08 * var(--refraction))),
       inset 0 -1px 0 rgba(0, 0, 0, 0.36),
-      0 18px 44px -12px rgba(0, 0, 0, 0.68),
-      0 36px 84px -20px rgba(0, 0, 0, 0.82),
-      0 0 46px -18px color-mix(in srgb, var(--accent) 40%, transparent);
+      0 12px 28px -8px rgba(0, 0, 0, 0.56),
+      0 0 22px -12px color-mix(in srgb, var(--accent) 28%, transparent);
   }
 
   .glass-input {
@@ -575,31 +576,31 @@ button.accent-glow-btn[title*="Pause"] svg.lucide {
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--accent) 32%, rgba(255, 255, 255, 0.16)),
     inset 0 -1px 0 rgba(0, 0, 0, 0.45),
-    0 16px 40px -12px rgba(0, 0, 0, 0.72),
-    0 0 38px -18px color-mix(in srgb, var(--accent) 42%, transparent);
+    0 8px 22px -8px rgba(0, 0, 0, 0.52),
+    0 0 18px -10px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 [data-window-style="obsidian-cyan"] .glass-card {
   border-color: var(--surface-border);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--accent) 24%, rgba(255, 255, 255, 0.12)),
-    0 12px 32px -12px rgba(0, 0, 0, 0.66);
+    0 8px 22px -8px rgba(0, 0, 0, 0.48);
 }
 
 [data-window-style="obsidian-cyan"] .glass-dock {
   border-color: color-mix(in srgb, var(--accent) 30%, rgba(255, 255, 255, 0.16));
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--accent) 34%, rgba(255, 255, 255, 0.18)),
-    0 20px 56px -14px rgba(0, 0, 0, 0.8),
-    0 0 46px -16px color-mix(in srgb, var(--accent) 48%, transparent);
+    0 8px 22px -8px rgba(0, 0, 0, 0.54),
+    0 0 20px -10px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
 [data-window-style="obsidian-cyan"] .glass-modal {
   border-color: color-mix(in srgb, var(--accent) 34%, rgba(255, 255, 255, 0.18));
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--accent) 30%, rgba(255, 255, 255, 0.2)),
-    0 24px 60px -14px rgba(0, 0, 0, 0.85),
-    0 0 50px -16px color-mix(in srgb, var(--accent) 46%, transparent);
+    0 12px 28px -8px rgba(0, 0, 0, 0.58),
+    0 0 22px -10px color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 /* ---------- Apple Music Frosted Vibrancy Window Style ---------- */
@@ -639,7 +640,7 @@ button.accent-glow-btn[title*="Pause"] svg.lucide {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.20),
     inset 0 -1px 0 rgba(0, 0, 0, 0.30),
-    0 14px 36px -12px rgba(0, 0, 0, 0.58);
+    0 8px 22px -8px rgba(0, 0, 0, 0.45);
 }
 
 [data-window-style="apple_music"] .glass-dock {
@@ -650,7 +651,7 @@ button.accent-glow-btn[title*="Pause"] svg.lucide {
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 18px 44px -12px rgba(0, 0, 0, 0.68);
+    0 8px 22px -8px rgba(0, 0, 0, 0.48);
 }
 
 [data-window-style="apple_music"] .glass-card {
@@ -661,7 +662,7 @@ button.accent-glow-btn[title*="Pause"] svg.lucide {
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 10px 28px -10px rgba(0, 0, 0, 0.48);
+    0 8px 22px -8px rgba(0, 0, 0, 0.45);
 }
 
 [data-window-style="apple_music"] .glass-card:hover {
@@ -669,8 +670,8 @@ button.accent-glow-btn[title*="Pause"] svg.lucide {
   border-color: rgba(255, 255, 255, 0.26);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 14px 34px -10px rgba(0, 0, 0, 0.56),
-    0 0 28px -14px color-mix(in srgb, var(--accent) 42%, transparent);
+    0 12px 26px -8px rgba(0, 0, 0, 0.52),
+    0 0 18px -10px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 [data-window-style="apple_music"] .glass-pill {
@@ -693,7 +694,7 @@ button.accent-glow-btn[title*="Pause"] svg.lucide {
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 24px 64px -14px rgba(0, 0, 0, 0.78);
+    0 12px 28px -8px rgba(0, 0, 0, 0.56);
 }
 
 [data-window-style="apple_music"] .hero-banner {
@@ -1488,4 +1489,167 @@ html.aether-miniplayer body,
 html.aether-miniplayer #root {
   background: transparent !important;
   background-color: transparent !important;
+}
+
+/* Ultra Light performance profile glass blur cap */
+html[data-perf-profile="ultra_light"] .glass-panel,
+html[data-perf-profile="ultra_light"] .glass-dock,
+html[data-perf-profile="ultra_light"] .glass-menu,
+html[data-perf-profile="ultra_light"] .glass-modal {
+  backdrop-filter: blur(min(var(--blur), 8px)) saturate(140%);
+  -webkit-backdrop-filter: blur(min(var(--blur), 8px)) saturate(140%);
+}
+
+/* Deep Sleep shutdown: free glass backdrop blur GPU textures, pause animations, and hide visual shell */
+html.aether-deep-sleep .glass-panel,
+html.aether-deep-sleep .glass-dock,
+html.aether-deep-sleep .glass-menu,
+html.aether-deep-sleep .glass-modal,
+html.aether-deep-sleep .glass-card,
+html.aether-deep-sleep .glass-pill,
+html.aether-deep-sleep [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.aether-deep-sleep *,
+html.aether-deep-sleep *::before,
+html.aether-deep-sleep *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+
+/* Dynamic scroll-edge feathering for every scrollable container across pages, menus, drawers & modals */
+.aether-scroll:not(.glass-panel):not(.glass-menu):not(.glass-modal):not([data-no-scroll-fade="true"]),
+.aether-scroll-x:not([data-no-scroll-fade="true"]) {
+  --sf-top: 0px;
+  --sf-bottom: 0px;
+  --sf-left: 0px;
+  --sf-right: 0px;
+}
+
+.aether-scroll:not(.glass-panel):not(.glass-menu):not(.glass-modal):not([data-no-scroll-fade="true"])[data-fade-top="true"],
+.aether-scroll-x:not([data-no-scroll-fade="true"])[data-fade-top="true"] {
+  --sf-top: 24px;
+}
+
+.aether-scroll:not(.glass-panel):not(.glass-menu):not(.glass-modal):not([data-no-scroll-fade="true"])[data-fade-bottom="true"],
+.aether-scroll-x:not([data-no-scroll-fade="true"])[data-fade-bottom="true"] {
+  --sf-bottom: 30px;
+}
+
+.aether-scroll:not(.glass-panel):not(.glass-menu):not(.glass-modal):not([data-no-scroll-fade="true"])[data-fade-left="true"],
+.aether-scroll-x:not([data-no-scroll-fade="true"])[data-fade-left="true"] {
+  --sf-left: 20px;
+}
+
+.aether-scroll:not(.glass-panel):not(.glass-menu):not(.glass-modal):not([data-no-scroll-fade="true"])[data-fade-right="true"],
+.aether-scroll-x:not([data-no-scroll-fade="true"])[data-fade-right="true"] {
+  --sf-right: 20px;
+}
+
+:is(
+  .aether-scroll:not(.glass-panel):not(.glass-menu):not(.glass-modal):not([data-no-scroll-fade="true"]),
+  .aether-scroll-x:not([data-no-scroll-fade="true"])
+):is(
+  [data-fade-top="true"],
+  [data-fade-bottom="true"],
+  [data-fade-left="true"],
+  [data-fade-right="true"]
+) {
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--sf-top),
+      #000 calc(100% - var(--sf-bottom)),
+      transparent 100%
+    ),
+    linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--sf-left),
+      #000 calc(100% - var(--sf-right)),
+      transparent 100%
+    );
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--sf-top),
+      #000 calc(100% - var(--sf-bottom)),
+      transparent 100%
+    ),
+    linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--sf-left),
+      #000 calc(100% - var(--sf-right)),
+      transparent 100%
+    );
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+/* Smooth Overglow 280ms sliding & compact<->expanded transitions for sidebars/panels */
+.aether-left-slot {
+  transition:
+    width 280ms cubic-bezier(0.32, 0.72, 0, 1),
+    margin-right 280ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.aether-right-slot {
+  --right-panel-w: 280px;
+  width: 0px;
+  margin-left: 0px;
+  transition:
+    width 280ms cubic-bezier(0.32, 0.72, 0, 1),
+    margin-left 280ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (min-width: 1280px) {
+  .aether-right-slot {
+    --right-panel-w: 320px;
+  }
+}
+
+.aether-right-slot[data-open="true"] {
+  width: var(--right-panel-w);
+  margin-left: 12px;
+}
+
+.aether-panel-gpu {
+  transition:
+    width 280ms cubic-bezier(0.32, 0.72, 0, 1),
+    transform 280ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 240ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html.aether-panel-animating .aether-left-slot,
+html.aether-panel-animating .aether-right-slot {
+  will-change: width;
+}
+
+html.aether-panel-animating .aether-panel-gpu {
+  will-change: transform, opacity;
+}
+
+html.aether-deep-sleep .aether-visual-shell,
+html.aether-deep-sleep .aether-miniplayer-shell {
+  visibility: hidden !important;
+  content-visibility: hidden !important;
+}
+
+/* Mobile safe-area inset utilities (Android / iOS notches & gesture bars) */
+.safe-area-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.safe-area-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }

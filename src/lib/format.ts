@@ -159,10 +159,10 @@ export function setStoredArtworkQuality(quality: ArtworkQuality): void {
 }
 
 /**
- * Memory-smart artwork URL optimizer:
- * - 'thumb': compact thumbnails (40–56px UI rows/bars) to minimize decoded GPU texture RAM.
- * - 'card': downsizes album/playlist cards (~155px grids) cleanly for HiDPI displays.
- * - 'hero': high-res artwork for Now Playing / Cinema / Playlist covers.
+ * HiDPI-smart artwork URL optimizer:
+ * - 'thumb': crisp 256–320px thumbnails for rows/bars on HiDPI displays.
+ * - 'card': crisp 512–640px artwork for grids/cards.
+ * - 'hero': high-res artwork (640–1080px) for Now Playing / Cinema / Playlist covers.
  */
 export function getThumbnailUrl(
   artworkUrl?: string | null,
@@ -179,28 +179,26 @@ export function getThumbnailUrl(
     optimized.includes('ggpht.com');
 
   if (isGoogleThumb) {
-    let targetParam = '=w226-h226-l90-rj';
+    let targetParam = '=w512-h512-l95-rj';
     if (size === 'hero') {
       targetParam =
         resolvedQuality === 'low'
-          ? '=w400-h400-l85-rj'
-          : resolvedQuality === 'highest'
-            ? '=w1080-h1080-l95-rj'
-            : '=w640-h640-l92-rj';
+          ? '=w512-h512-l88-rj'
+          : '=w1080-h1080-l95-rj';
     } else if (size === 'thumb') {
       targetParam =
         resolvedQuality === 'low'
-          ? '=w96-h96-l80-rj'
+          ? '=w160-h160-l85-rj'
           : resolvedQuality === 'highest'
-            ? '=w180-h180-l90-rj'
-            : '=w120-h120-l85-rj';
+            ? '=w320-h320-l95-rj'
+            : '=w256-h256-l95-rj';
     } else {
       targetParam =
         resolvedQuality === 'low'
-          ? '=w120-h120-l80-rj'
+          ? '=w226-h226-l85-rj'
           : resolvedQuality === 'highest'
-            ? '=w400-h400-l95-rj'
-            : '=w226-h226-l90-rj';
+            ? '=w640-h640-l95-rj'
+            : '=w512-h512-l95-rj';
     }
 
     if (/=w\d+-h\d+[^&?]*/.test(optimized)) {
@@ -209,26 +207,31 @@ export function getThumbnailUrl(
       optimized = optimized.replace(/=s\d+[^&?]*/, targetParam);
     }
   } else if (optimized.includes('i.scdn.co/image/')) {
-    if (size === 'hero') {
-      // Upgrade small Spotify album thumbnails (64x64 / 300x300) to full 640x640 hero art.
+    if (size === 'thumb') {
+      // Upgrade tiny 64px Spotify thumbnails to 300px; use 640px for highest quality.
+      if (resolvedQuality === 'highest') {
+        optimized = optimized
+          .replace('ab67616d00004851', 'ab67616d0000b273')
+          .replace('ab67616d00001e02', 'ab67616d0000b273');
+      } else {
+        optimized = optimized
+          .replace('ab67616d00004851', 'ab67616d00001e02')
+          .replace('ab67616d0000b273', 'ab67616d00001e02');
+      }
+    } else {
+      // Keep full 640px for card & hero; upgrade 64px / 300px album hashes to 640px.
       optimized = optimized
         .replace('ab67616d00004851', 'ab67616d0000b273')
         .replace('ab67616d00001e02', 'ab67616d0000b273');
-    } else if (
-      resolvedQuality !== 'highest' &&
-      optimized.includes('ab67616d0000b273')
-    ) {
-      // Only downgrade known-safe Spotify album hash (640px -> 300px); keep playlists (ab67706f) & artists (ab676161) untouched.
-      optimized = optimized.replace('ab67616d0000b273', 'ab67616d00001e02');
     }
   } else if (optimized.includes('sndcdn.com')) {
-    if (size === 'hero') {
-      // Upgrade SoundCloud thumbnails (-t50x50 / -large / -t200x200 / -t300x300) to -t500x500.
-      optimized = optimized.replace(/-(t50x50|large|t200x200|t300x300)\./, '-t500x500.');
-    } else if (resolvedQuality !== 'highest') {
+    if (size === 'thumb') {
+      optimized = optimized.replace(/-(t50x50|large|t200x200)\./, '-t300x300.');
+    } else {
+      // Upgrade small SoundCloud artwork to crisp 500x500 for card & hero.
       optimized = optimized.replace(
-        '-t500x500.',
-        size === 'thumb' ? '-large.' : '-t200x200.'
+        /-(t50x50|large|t200x200|t300x300)\./,
+        '-t500x500.'
       );
     }
   }
@@ -237,22 +240,35 @@ export function getThumbnailUrl(
 }
 
 export function hexToRgb(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '').trim();
+  const clean = (hex || '').replace('#', '').trim();
   if (clean.length === 3) {
-    return [
-      parseInt(clean[0] + clean[0], 16) || 124,
-      parseInt(clean[1] + clean[1], 16) || 108,
-      parseInt(clean[2] + clean[2], 16) || 255,
-    ];
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return [r, g, b];
+    }
   }
   if (clean.length >= 6) {
-    return [
-      parseInt(clean.slice(0, 2), 16) || 124,
-      parseInt(clean.slice(2, 4), 16) || 108,
-      parseInt(clean.slice(4, 6), 16) || 255,
-    ];
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return [r, g, b];
+    }
   }
   return [124, 108, 255];
+}
+
+export function getContrastInkColor(hex: string): '#080c14' | '#ffffff' {
+  const [r, g, b] = hexToRgb(hex);
+  const toLinear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const luminance =
+    0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return luminance > 0.34 ? '#080c14' : '#ffffff';
 }
 
 export function rgbToHex(r: number, g: number, b: number): string {
@@ -319,7 +335,9 @@ const MAX_COLOR_CACHE = 80;
 const colorCache = new Map<string, { accent: string; secondary: string }>();
 
 function setColorCache(key: string, value: { accent: string; secondary: string }): void {
-  if (!colorCache.has(key) && colorCache.size >= MAX_COLOR_CACHE) {
+  if (colorCache.has(key)) {
+    colorCache.delete(key);
+  } else if (colorCache.size >= MAX_COLOR_CACHE) {
     const oldestKey = colorCache.keys().next().value;
     if (oldestKey !== undefined) {
       colorCache.delete(oldestKey);
@@ -338,18 +356,77 @@ export async function extractColorsFromImage(
 ): Promise<{ accent: string; secondary: string }> {
   if (!artworkUrl) return DEFAULT_COLORS;
   const cached = colorCache.get(artworkUrl);
-  if (cached) return cached;
+  if (cached) {
+    colorCache.delete(artworkUrl);
+    colorCache.set(artworkUrl, cached);
+    return cached;
+  }
 
   if (isTauriEnv()) {
     try {
       const palette = await api.extractArtPalette(artworkUrl);
       if (palette && palette.length > 0) {
-        const result = {
-          accent: palette[0],
-          secondary: palette[1] || palette[0],
-        };
-        setColorCache(artworkUrl, result);
-        return result;
+        const validHexRe = /^#?[0-9a-f]{3}([0-9a-f]{3})?$/i;
+        const parsedSwatches = palette
+          .map((hex) => hex.trim())
+          .filter((hex) => validHexRe.test(hex))
+          .map((hex) => {
+            const [r, g, b] = hexToRgb(hex);
+            const [h, s, l] = rgbToHsl(r, g, b);
+            return { r, g, b, h, s, l };
+          });
+
+        if (parsedSwatches.length > 0) {
+          const vibrant = parsedSwatches
+            .map((sw) => ({
+              ...sw,
+              score:
+                sw.l >= 0.08 && sw.l <= 0.92 && sw.s >= 0.14
+                  ? sw.s * sw.s * (1 - Math.abs(sw.l - 0.52) * 1.4)
+                  : 0,
+            }))
+            .filter((sw) => sw.score > 0)
+            .sort((a, b) => b.score - a.score);
+
+          const ranked =
+            vibrant.length > 0
+              ? vibrant
+              : parsedSwatches
+                  .map((sw) => ({
+                    ...sw,
+                    score: sw.s * 1.2 + (1 - Math.abs(sw.l - 0.5)) * 0.4,
+                  }))
+                  .sort((a, b) => b.score - a.score);
+
+          const primary = ranked[0];
+          const accent = boostForObsidianGlass(primary.r, primary.g, primary.b);
+
+          const secondarySwatch = ranked.slice(1).find((sw) => {
+            const diff = Math.abs(sw.h - primary.h);
+            const angular = Math.min(diff, 360 - diff);
+            return angular >= 35;
+          });
+
+          let secondary: string;
+          if (secondarySwatch) {
+            secondary = boostForObsidianGlass(
+              secondarySwatch.r,
+              secondarySwatch.g,
+              secondarySwatch.b
+            );
+          } else {
+            const [sr, sg, sb] = hslToRgb(
+              (primary.h + 48) % 360,
+              Math.min(0.88, Math.max(0.58, primary.s)),
+              Math.min(0.66, Math.max(0.5, primary.l))
+            );
+            secondary = rgbToHex(sr, sg, sb);
+          }
+
+          const result = { accent, secondary };
+          setColorCache(artworkUrl, result);
+          return result;
+        }
       }
     } catch {
       // fallback to canvas extractor
@@ -520,14 +597,57 @@ export function detectImportUrl(raw: string): 'spotify' | 'ytm' | null {
   return null;
 }
 
-export function getTimeGreeting(date?: Date): string {
+export function getTimeGreeting(date?: Date, lang?: string): string {
   const now = date ?? new Date();
   const hour = now.getHours();
   const startOfYear = new Date(now.getFullYear(), 0, 0);
   const dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86_400_000);
+  const code = (lang ?? 'en').toLowerCase().slice(0, 2);
 
   const pick = (options: readonly string[], slotOffset: number): string =>
     options[(dayOfYear + slotOffset) % options.length];
+
+  if (code === 'ar') {
+    if (hour < 3) return pick(['أجواء منتصف الليل', 'استماع متأخر ليلاً'], 0);
+    if (hour < 5) return pick(['سهرة هادئة', 'ساعات متأخرة'], 1);
+    if (hour < 7) return pick(['صباح الإشراق', 'بداية الصباح'], 2);
+    if (hour < 10) return pick(['صباح الخير', 'إيقاع الصباح'], 3);
+    if (hour < 12) return pick(['صباح الخير', 'أواخر الصباح'], 4);
+    if (hour < 15) return pick(['مساء الخير', 'أجواء الظهيرة'], 5);
+    if (hour < 17) return pick(['إيقاع العصر', 'مساء الخير'], 6);
+    if (hour < 19) return pick(['الساعة الذهبية', 'بداية المساء'], 7);
+    if (hour < 21) return pick(['مساء الخير', 'أجواء المساء'], 8);
+    if (hour < 23) return pick(['سهرة ممتعة', 'أجواء الليل'], 9);
+    return pick(['ساعات متأخرة', 'أجواء منتصف الليل'], 10);
+  }
+
+  if (code === 'es') {
+    if (hour < 3) return pick(['Vibras de medianoche', 'Escucha nocturna'], 0);
+    if (hour < 5) return pick(['Madrugada tranquila', 'Horas nocturnas'], 1);
+    if (hour < 7) return pick(['Arriba y a brillar', 'Mañana temprana'], 2);
+    if (hour < 10) return pick(['Buenos días', 'Ritmo matinal'], 3);
+    if (hour < 12) return pick(['Media mañana', 'Buenos días'], 4);
+    if (hour < 15) return pick(['Buenas tardes', 'Vibras del mediodía'], 5);
+    if (hour < 17) return pick(['Ritmo de la tarde', 'Buenas tardes'], 6);
+    if (hour < 19) return pick(['Hora dorada', 'Comienzo de la tarde'], 7);
+    if (hour < 21) return pick(['Buenas noches', 'Vibras de la noche'], 8);
+    if (hour < 23) return pick(['Noche avanzada', 'Vibras nocturnas'], 9);
+    return pick(['Horas nocturnas', 'Vibras de medianoche'], 10);
+  }
+
+  if (code === 'fr') {
+    if (hour < 3) return pick(['Ambiance de minuit', 'Écoute nocturne'], 0);
+    if (hour < 5) return pick(['Oiseau de nuit', 'Nuit avancée'], 1);
+    if (hour < 7) return pick(['Debout et en musique', 'Tôt le matin'], 2);
+    if (hour < 10) return pick(['Bonjour', 'Rythme du matin'], 3);
+    if (hour < 12) return pick(['Fin de matinée', 'Bonjour'], 4);
+    if (hour < 15) return pick(['Bon après-midi', 'Ambiance de midi'], 5);
+    if (hour < 17) return pick(['Rythme de l’après-midi', 'Bon après-midi'], 6);
+    if (hour < 19) return pick(['Heure dorée', 'Début de soirée'], 7);
+    if (hour < 21) return pick(['Bonsoir', 'Ambiance du soir'], 8);
+    if (hour < 23) return pick(['Fin de soirée', 'Ambiance de nuit'], 9);
+    return pick(['Nuit avancée', 'Ambiance de minuit'], 10);
+  }
 
   if (hour < 3) return pick(['Midnight vibes', 'Late night listening'], 0);
   if (hour < 5) return pick(['Night owl', 'After hours'], 1);
