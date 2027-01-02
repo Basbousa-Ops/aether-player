@@ -1170,7 +1170,16 @@ class AudioEngine {
     }
 
     if (autoplay) {
-      await this.play(true);
+      await Promise.race([
+        this.play(true),
+        new Promise<never>((_, reject) => {
+          window.setTimeout(() => {
+            if (this.audio.paused && this.audio.currentTime === 0) {
+              reject(new Error('Audio playback start timed out'));
+            }
+          }, 10000);
+        }),
+      ]);
     } else {
       if (this.ctx && this.gainNode) {
         const target = this.muted ? 0 : this.volume;

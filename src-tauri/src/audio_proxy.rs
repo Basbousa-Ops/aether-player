@@ -580,12 +580,15 @@ impl ProxyState {
             }
         }
         let http = self.client().await;
-        let resp = http
-            .get("https://www.youtube.com/sw.js_data")
-            .header("User-Agent", VISIONOS_UA)
-            .send()
-            .await
-            .ok()?;
+        let resp = tokio::time::timeout(
+            Duration::from_millis(2500),
+            http.get("https://www.youtube.com/sw.js_data")
+                .header("User-Agent", VISIONOS_UA)
+                .send(),
+        )
+        .await
+        .ok()?
+        .ok()?;
         let body = resp.text().await.ok()?;
         let vis = VISITOR_DATA_RE
             .captures(&body)
@@ -1505,9 +1508,9 @@ impl ProxyState {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let output = cmd
-            .output()
+        let output = tokio::time::timeout(Duration::from_secs(12), cmd.output())
             .await
+            .map_err(|_| format!("yt-dlp timed out after 12s for {video_id}"))?
             .map_err(|e| format!("Failed to spawn yt-dlp: {e}"))?;
 
         if !output.status.success() {
@@ -1634,46 +1637,58 @@ impl ProxyState {
             }
         }
 
-        // 1. Instant Primary: Native Rust InnerTube VISIONOS 1.02 -> ANDROID_VR -> Authenticated OAuth -> yt-dlp (with cookies) -> IOS
-        let entry = match self.resolve_via_innertube_visionos(video_id).await {
-            Ok(v_entry) => v_entry,
-            Err(v_err) => {
-                tracing::warn!(
-                    "[AudioProxy] InnerTube VISIONOS failed for {} ({}); trying ANDROID_VR",
-                    video_id,
-                    v_err
-                );
-                match self.resolve_via_innertube_android_vr(video_id).await {
-                    Ok(vr_entry) => vr_entry,
-                    Err(vr_err) => {
-                        tracing::warn!(
-                            "[AudioProxy] InnerTube ANDROID_VR failed for {} ({}); trying authenticated OAuth InnerTube",
-                            video_id,
-                            vr_err
-                        );
-                        match self.resolve_via_innertube_oauth(video_id).await {
-                            Ok(oauth_entry) => oauth_entry,
-                            Err(oauth_err) => {
-                                tracing::warn!(
-                                    "[AudioProxy] InnerTube OAuth failed for {} ({}); falling back to yt-dlp",
-                                    video_id,
-                                    oauth_err
-                                );
-                                match self.resolve_via_yt_dlp(video_id, Some(140)).await {
-                                    Ok(ytdlp_entry) => ytdlp_entry,
-                                    Err(ytdlp_err) => {
-                                        tracing::warn!(
-                                            "[AudioProxy] yt-dlp failed for {} ({}); falling back to InnerTube IOS",
-                                            video_id,
-                                            ytdlp_err
-                                        );
-                                        self.resolve_via_innertube_ios(video_id).await?
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        // 1. Parallel Race: InnerTube VISIONOS 1.02 vs ANDROID_VR (4s cap each) -> fast IOS (4s) -> OAuth (4s) -> yt-dlp (12s)
+        let vis_fut = tokio::time::timeout(
+            Duration::from_secs(4),
+            self.resolve_via_innertube_visionos(video_id),
+        );
+        let vr_fut = tokio::time::timeout(
+            Duration::from_secs(4),
+            self.resolve_via_innertube_android_vr(video_id),
+        );
+        tokio::pin!(vis_fut);
+        tokio::pin!(vr_fut);
+
+        let fast_entry: Option<CachedStream> = tokio::select! {
+            res = &mut vis_fut => match res {
+                Ok(Ok(e)) => Some(e),
+                _ => match vr_fut.await {
+                    Ok(Ok(e)) => Some(e),
+                    _ => None,
+                },
+            },
+            res = &mut vr_fut => match res {
+                Ok(Ok(e)) => Some(e),
+                _ => match vis_fut.await {
+                    Ok(Ok(e)) => Some(e),
+                    _ => None,
+                },
+            },
+        };
+
+        let entry = if let Some(fast) = fast_entry {
+            fast
+        } else {
+            tracing::warn!(
+                "[AudioProxy] InnerTube VISIONOS & ANDROID_VR both failed/timed out for {}; trying fast IOS -> OAuth -> yt-dlp",
+                video_id
+            );
+            match tokio::time::timeout(
+                Duration::from_secs(4),
+                self.resolve_via_innertube_ios(video_id),
+            )
+            .await
+            {
+                Ok(Ok(ios_entry)) => ios_entry,
+                _ => match tokio::time::timeout(
+                    Duration::from_secs(4),
+                    self.resolve_via_innertube_oauth(video_id),
+                )
+                .await
+                {
+                    Ok(Ok(oauth_entry)) => oauth_entry,
+                    _ => self.resolve_via_yt_dlp(video_id, Some(140)).await?,
+                },
             }
         };
 
@@ -2302,26 +2317,37 @@ pub async fn match_track_to_ytm(
         .trim();
     let cleaned_title = strip_title_extras(&track.title);
 
-    // Step 1: Exact ISRC lookup via Deezer Public API -> YouTube Music official [Artist - Topic]
-    if let Some(rec) = try_match_via_deezer_isrc(http, track, &cleaned_title, primary_artist).await {
+    // Run Deezer ISRC lookup (2.5s cap) and YTM Songs search (4s cap) in parallel
+    // so uncached Spotify tracks never block sequentially on Deezer before searching YTM.
+    let primary_query = format!("{cleaned_title} {primary_artist}");
+    tracing::info!(
+        "[Matcher] Parallel ISRC + YTM studio match for '{}' by '{}' (query='{}')",
+        track.title,
+        track.artist,
+        primary_query
+    );
+
+    let (isrc_res, ytm_res) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_millis(2500),
+            try_match_via_deezer_isrc(http, track, &cleaned_title, primary_artist),
+        ),
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            ytm::ytm_search(db, http, &primary_query, "songs"),
+        ),
+    );
+
+    if let Ok(Some(rec)) = isrc_res {
         if let Err(e) = db.save_audio_match(&rec) {
             tracing::warn!("[ISRC] Failed to persist ISRC audio match: {e}");
         }
         return Ok(rec);
     }
 
-    // Step 2: Cross-script + official channel fallback via YTM Songs/All search
-    // YTM Songs tab already returns official studio audio; adding "official audio" pollutes Songs results!
-    let primary_query = format!("{cleaned_title} {primary_artist}");
-    tracing::info!(
-        "[Matcher] Searching YTM studio match for '{}' by '{}' (query='{}')",
-        track.title,
-        track.artist,
-        primary_query
-    );
-
-    let mut candidates = ytm::ytm_search(db, http, &primary_query, "songs")
-        .await
+    let mut candidates = ytm_res
+        .ok()
+        .and_then(|r| r.ok())
         .unwrap_or_default();
 
     let best_songs_score = candidates
@@ -2333,8 +2359,37 @@ pub async fn match_track_to_ytm(
 
     if candidates.is_empty() || best_songs_score < 90.0 {
         let alt_query = format!("{primary_artist} {cleaned_title}");
-        if let Ok(more) = ytm::ytm_search(db, http, &alt_query, "all").await {
-            candidates.extend(more);
+        let (more_ytm, web_videos) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                ytm::ytm_search(db, http, &alt_query, "all"),
+            ),
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                ytm::youtube_video_search(http, &primary_query, 12),
+            ),
+        );
+        let mut seen_vids: HashSet<String> = candidates
+            .iter()
+            .filter_map(|c| c.ytm_video_id.clone())
+            .collect();
+        if let Ok(Ok(more)) = more_ytm {
+            for c in more {
+                if let Some(ref vid) = c.ytm_video_id {
+                    if seen_vids.insert(vid.clone()) {
+                        candidates.push(c);
+                    }
+                }
+            }
+        }
+        if let Ok(Ok(web)) = web_videos {
+            for c in web {
+                if let Some(ref vid) = c.ytm_video_id {
+                    if seen_vids.insert(vid.clone()) {
+                        candidates.push(c);
+                    }
+                }
+            }
         }
     }
 
@@ -2498,11 +2553,26 @@ pub async fn resolve_track_stream(
             let primary_query = format!("{cleaned_title} {primary_artist}");
             let alt_query = format!("{primary_artist} {cleaned_title}");
 
-            let mut ytm_candidates = ytm::ytm_search(db, &http, &primary_query, "songs")
-                .await
-                .unwrap_or_default();
-            if let Ok(more) = ytm::ytm_search(db, &http, &alt_query, "all").await {
+            let (songs_res, all_res, web_res) = tokio::join!(
+                tokio::time::timeout(
+                    Duration::from_secs(4),
+                    ytm::ytm_search(db, &http, &primary_query, "songs"),
+                ),
+                tokio::time::timeout(
+                    Duration::from_secs(4),
+                    ytm::ytm_search(db, &http, &alt_query, "all"),
+                ),
+                tokio::time::timeout(
+                    Duration::from_secs(4),
+                    ytm::youtube_video_search(&http, &primary_query, 12),
+                ),
+            );
+            let mut ytm_candidates = songs_res.ok().and_then(|r| r.ok()).unwrap_or_default();
+            if let Ok(Ok(more)) = all_res {
                 ytm_candidates.extend(more);
+            }
+            if let Ok(Ok(web)) = web_res {
+                ytm_candidates.extend(web);
             }
 
             let mut seen_vids: HashSet<String> = HashSet::new();
@@ -2779,8 +2849,9 @@ async fn fetch_upstream_stream(
         }
     }
 
-    req.send()
+    tokio::time::timeout(Duration::from_secs(6), req.send())
         .await
+        .map_err(|_| "Upstream stream fetch timed out after 6s".to_string())?
         .map_err(|e| format!("Upstream stream fetch failed: {e}"))
 }
 

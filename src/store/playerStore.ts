@@ -433,6 +433,45 @@ let playRequestId = 0;
 const autoFallbackAttempted = new Set<number>();
 let activePlaybackEngine: 'audioEngine' | 'spotify' = 'audioEngine';
 
+const STREAM_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes
+const STREAM_CACHE_MAX_ENTRIES = 200;
+const streamResolutionCache = new Map<string, { res: StreamResolution; fetchedAt: number }>();
+
+function getCachedStreamResolution(trackId: string): StreamResolution | null {
+  const entry = streamResolutionCache.get(trackId);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > STREAM_CACHE_TTL_MS) {
+    streamResolutionCache.delete(trackId);
+    return null;
+  }
+  return entry.res;
+}
+
+function setCachedStreamResolution(trackId: string, res: StreamResolution): void {
+  if (streamResolutionCache.size >= STREAM_CACHE_MAX_ENTRIES) {
+    const oldestKey = streamResolutionCache.keys().next().value;
+    if (oldestKey) streamResolutionCache.delete(oldestKey);
+  }
+  streamResolutionCache.set(trackId, { res, fetchedAt: Date.now() });
+}
+
+function prefetchUpcomingTrack(track: Track): void {
+  if (!isTauriEnv() || track.id.startsWith('local:')) return;
+  if (getCachedStreamResolution(track.id)) {
+    void api.prefetchStream(track).catch(() => {});
+    return;
+  }
+  void api
+    .resolveStream(track)
+    .then((res) => {
+      setCachedStreamResolution(track.id, res);
+      void api.prefetchStream(track).catch(() => {});
+    })
+    .catch(() => {
+      void api.prefetchStream(track).catch(() => {});
+    });
+}
+
 async function attemptSilentAudioFallback(
   track: Track,
   reqId: number,
@@ -2056,7 +2095,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       api.getAppInfo().then((appInfo) => set({ appInfo })),
       api.getPlaylists().then((playlists) => set({ playlists })),
       api.getFavorites().then((favorites) => set({ favorites })),
-      api.spotifyGetStatus().then((spotifyStatus) => set({ spotifyStatus })),
+      api.spotifyGetStatus().then((spotifyStatus) => {
+        set({ spotifyStatus });
+        if (spotifyStatus.connected && spotifyStatus.product?.toLowerCase() === 'premium') {
+          spotifyPlayer.prewarm(get().volume);
+        }
+      }),
       api.ytmGetStatus().then((ytmStatus) => set({ ytmStatus })),
       api.soundcloudGetStatus().then((soundcloudStatus) => set({ soundcloudStatus })),
       api.getStats().then((stats) => set({ stats })),
@@ -2446,6 +2490,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     try {
       const spotifyStatus = await api.spotifyGetStatus();
       set({ spotifyStatus });
+      if (spotifyStatus.connected && spotifyStatus.product?.toLowerCase() === 'premium') {
+        spotifyPlayer.prewarm(get().volume);
+      }
     } catch {
       // ignore
     }
@@ -3120,8 +3167,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     try {
-      const resolution = await api.resolveStream(track);
-      if (reqId !== playRequestId) return;
+      let resolution = getCachedStreamResolution(track.id);
+      if (!resolution) {
+        resolution = await api.resolveStream(track);
+        if (reqId !== playRequestId) return;
+        setCachedStreamResolution(track.id, resolution);
+      }
 
       const resolvedDuration =
         resolution.duration_ms > 0 ? resolution.duration_ms : track.duration_ms;
@@ -3195,12 +3246,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
               set((st) => ({
                 queue: [...st.queue, ...filtered],
               }));
-              void api.prefetchStream(filtered[0]).catch(() => {});
+              prefetchUpcomingTrack(filtered[0]);
             }
           })
           .catch(() => {});
-      } else if (currentIdx + 1 < currentQueue.length) {
-        void api.prefetchStream(currentQueue[currentIdx + 1]).catch(() => {});
+      } else {
+        if (currentIdx + 1 < currentQueue.length) {
+          prefetchUpcomingTrack(currentQueue[currentIdx + 1]);
+        }
+        if (currentIdx + 2 < currentQueue.length) {
+          prefetchUpcomingTrack(currentQueue[currentIdx + 2]);
+        }
       }
     } catch (err) {
       if (reqId !== playRequestId) return;

@@ -263,6 +263,8 @@ export const api = {
   spotifyDeviceAuthPoll: (deviceCode: string) =>
     invoke<SpotifyDevicePollResult>('spotify_device_auth_poll', { deviceCode }),
   spotifyGetAccessToken: () => invoke<string | null>('spotify_get_access_token'),
+  spotifyPlayTrack: (deviceId: string, trackUri: string) =>
+    invoke<void>('spotify_play_track', { deviceId, trackUri }),
   openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
   spotifySyncLibrary: () => invoke<Playlist[]>('spotify_sync_library'),
   spotifyDisconnect: () => invoke<void>('spotify_disconnect'),

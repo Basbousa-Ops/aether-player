@@ -16,6 +16,7 @@ import {
   Search,
   Trash2,
   User,
+  Video,
   X,
 } from 'lucide-react';
 import { api, isTauriEnv } from '../lib/tauri';
@@ -68,6 +69,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 
 function trackDedupeKey(t: Track): string {
   return t.ytm_video_id ? `ytm:${t.ytm_video_id}` : t.id;
+}
+
+function isRegularYouTubeVideo(t: Track): boolean {
+  return t.source === 'ytm' && t.album === 'YouTube';
 }
 
 const SOURCE_TABS: { id: SearchSourceFilter; label: string }[] = [
@@ -235,28 +240,6 @@ export const SearchView: React.FC = () => {
       );
     }
     if (activeSource === 'ytm') {
-      if (activeTab === 'all' || activeTab === 'songs') {
-        const [ytmSettled, ytVidSettled] = await Promise.allSettled([
-          withTimeout(
-            api.ytmSearchAll(trimmed, activeTab),
-            PROVIDER_TIMEOUT_MS,
-            EMPTY_RESULTS
-          ),
-          withTimeout(
-            api.youtubeVideoSearch(trimmed, 12),
-            PROVIDER_TIMEOUT_MS,
-            [] as Track[]
-          ),
-        ]);
-        const ytmRes =
-          ytmSettled.status === 'fulfilled' ? ytmSettled.value : EMPTY_RESULTS;
-        const ytVideos =
-          ytVidSettled.status === 'fulfilled' ? ytVidSettled.value : ([] as Track[]);
-        return {
-          ...ytmRes,
-          tracks: interleaveUnique([ytmRes.tracks, ytVideos], trackDedupeKey),
-        };
-      }
       return await withTimeout(
         api.ytmSearchAll(trimmed, activeTab),
         PROVIDER_TIMEOUT_MS,
@@ -271,7 +254,7 @@ export const SearchView: React.FC = () => {
       );
     }
     if (activeSource === 'all') {
-      const [spSettled, ytmSettled, ytVidSettled, scSettled, localSettled] =
+      const [spSettled, ytmSettled, scSettled, localSettled] =
         await Promise.allSettled([
           withTimeout(
             api.spotifySearchAll(trimmed, activeTab),
@@ -283,13 +266,6 @@ export const SearchView: React.FC = () => {
             PROVIDER_TIMEOUT_MS,
             EMPTY_RESULTS
           ),
-          activeTab === 'all' || activeTab === 'songs'
-            ? withTimeout(
-                api.youtubeVideoSearch(trimmed, 12),
-                PROVIDER_TIMEOUT_MS,
-                [] as Track[]
-              )
-            : Promise.resolve([] as Track[]),
           withTimeout(
             api.soundcloudSearchAll(trimmed, activeTab),
             PROVIDER_TIMEOUT_MS,
@@ -305,8 +281,6 @@ export const SearchView: React.FC = () => {
         spSettled.status === 'fulfilled' ? spSettled.value : EMPTY_RESULTS;
       const ytmRes =
         ytmSettled.status === 'fulfilled' ? ytmSettled.value : EMPTY_RESULTS;
-      const ytVideos =
-        ytVidSettled.status === 'fulfilled' ? ytVidSettled.value : ([] as Track[]);
       const scRes =
         scSettled.status === 'fulfilled' ? scSettled.value : EMPTY_RESULTS;
       const localTracks =
@@ -315,7 +289,7 @@ export const SearchView: React.FC = () => {
         top_result:
           spRes.top_result ?? ytmRes.top_result ?? scRes.top_result ?? null,
         tracks: interleaveUnique(
-          [spRes.tracks, ytmRes.tracks, scRes.tracks, ytVideos, localTracks],
+          [spRes.tracks, ytmRes.tracks, scRes.tracks, localTracks],
           trackDedupeKey
         ),
         playlists: interleaveUnique(
@@ -659,17 +633,19 @@ export const SearchView: React.FC = () => {
                     )}
                     {(() => {
                       const badge = SOURCE_BADGE_META[track.source];
+                      const isYtVideo = isRegularYouTubeVideo(track);
                       return badge ? (
                         <span
                           className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold leading-none ${badge.className}`}
                         >
-                          {badge.label}
+                          {isYtVideo ? 'YT Video' : badge.label}
                         </span>
                       ) : null;
                     })()}
                   </div>
                   <div className="truncate text-xs text-white/55">
                     {track.artist}
+                    {track.play_count_text ? ` · ${track.play_count_text}` : ''}
                   </div>
                 </div>
               </div>
@@ -783,6 +759,87 @@ export const SearchView: React.FC = () => {
           );
         })}
       </div>
+    </div>
+  );
+
+  const youtubeVideos = results.tracks.filter(isRegularYouTubeVideo);
+
+  const renderVideoGrid = (videos: Track[]) => (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      {videos.map((track, idx) => {
+        const art = getThumbnailUrl(track.artwork_url, proxyPort, 'card');
+        const isCurrent = currentTrack?.id === track.id;
+        const isFav = favorites.some((f) => f.id === track.id);
+        return (
+          <div
+            key={`ytvid-${track.id}-${idx}`}
+            onClick={() => void playTrack(track, videos, idx)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                void playTrack(track, videos, idx);
+              }
+            }}
+            className={`glass-card group cursor-pointer rounded-2xl p-3 flex flex-col gap-2.5 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-1 active:scale-[0.98] ${
+              isCurrent ? 'ring-1 ring-[var(--aether-secondary)]/60 bg-white/[0.10]' : ''
+            }`}
+          >
+            <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-white/[0.06] border border-white/[0.09]">
+              {art ? (
+                <img
+                  src={art}
+                  alt={track.title}
+                  className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  loading="lazy"
+                  decoding="async"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center">
+                  <Video className="h-9 w-9 text-white/25" />
+                </div>
+              )}
+              <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-white">
+                {formatTime(track.duration_ms)}
+              </span>
+              <div className="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity">
+                <span className="flex h-11 w-11 items-center justify-center rounded-full accent-glow-btn shadow-xl">
+                  <Play className="h-5 w-5 fill-white text-white translate-x-[1px]" />
+                </span>
+              </div>
+            </div>
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="min-w-0 flex-1">
+                <div
+                  className={`line-clamp-2 text-[13.5px] font-semibold leading-snug ${
+                    isCurrent ? 'text-[var(--aether-secondary)]' : 'text-white'
+                  }`}
+                >
+                  {track.title}
+                </div>
+                <div className="mt-1 truncate text-xs text-white/55">
+                  {track.artist}
+                  {track.play_count_text ? ` · ${track.play_count_text}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleFavorite(track);
+                }}
+                title={isFav ? 'Remove from Liked' : 'Like Song'}
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full hover:bg-white/10 ${
+                  isFav ? 'text-rose-400' : 'text-white/45 hover:text-white'
+                }`}
+              >
+                <Heart className={`h-3.5 w-3.5 ${isFav ? 'fill-rose-400' : ''}`} />
+              </button>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 
@@ -1063,6 +1120,26 @@ export const SearchView: React.FC = () => {
                 </div>
               )}
 
+              {/* YouTube Videos Section */}
+              {youtubeVideos.length > 0 && (sourceFilter === 'all' || sourceFilter === 'ytm') && (
+                <section className="space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+                      <Video className="h-5 w-5 text-rose-400" />
+                      YouTube Videos
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setTab('videos')}
+                      className="text-xs font-semibold text-white/55 hover:text-white transition-colors"
+                    >
+                      Show all
+                    </button>
+                  </div>
+                  {renderVideoGrid(youtubeVideos.slice(0, 6))}
+                </section>
+              )}
+
               {/* Playlists Section */}
               {results.playlists.length > 0 && (
                 <section className="space-y-3.5">
@@ -1132,7 +1209,7 @@ export const SearchView: React.FC = () => {
           {tab === 'songs' && results.tracks.length > 0 && renderTrackRows(results.tracks, false)}
 
           {/* VIDEOS TAB */}
-          {tab === 'videos' && results.tracks.length > 0 && renderTrackRows(results.tracks, false)}
+          {tab === 'videos' && results.tracks.length > 0 && renderVideoGrid(results.tracks)}
 
           {/* PLAYLISTS TAB */}
           {tab === 'playlists' && results.playlists.length > 0 && (

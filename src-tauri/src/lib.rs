@@ -1156,6 +1156,16 @@ async fn spotify_get_access_token(
 }
 
 #[tauri::command]
+async fn spotify_play_track(
+    app_state: State<'_, AppState>,
+    device_id: String,
+    track_uri: String,
+) -> Result<(), String> {
+    let http = app_state.http_client().await;
+    spotify::spotify_play_track(&app_state.db, &http, &device_id, &track_uri).await
+}
+
+#[tauri::command]
 async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
@@ -2291,6 +2301,7 @@ pub fn run() {
             spotify_device_auth_start,
             spotify_device_auth_poll,
             spotify_get_access_token,
+            spotify_play_track,
             open_external_url,
             spotify_sync_library,
             spotify_disconnect,

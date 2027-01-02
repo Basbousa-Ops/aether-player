@@ -2056,29 +2056,48 @@ pub async fn ytm_search(
     }
 
     let auth = YtmAuth::load(db);
-    tracing::info!("[YTM] Searching '{}' (filter={})", trimmed, filter);
+    let filter_lower = filter.to_ascii_lowercase();
+    tracing::info!("[YTM] Searching '{}' (filter={})", trimmed, filter_lower);
+
+    if filter_lower == "videos" {
+        return youtube_video_search(http, trimmed, 24).await;
+    }
 
     let mut body = json!({
         "context": ytm_context(),
         "query": trimmed
     });
 
-    match filter.to_ascii_lowercase().as_str() {
-        "songs" => {
-            body["params"] = json!("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D");
-        }
-        "videos" => {
-            body["params"] = json!("EgWKAQIQAWoKEAkQBRAKEAMQBA%3D%3D");
-        }
-        _ => {}
+    if filter_lower == "songs" {
+        body["params"] = json!("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D");
     }
 
-    let data = ytm_post(http, auth.as_ref(), "search", body).await?;
+    let timeout_dur = Duration::from_secs(6);
+    let (ytm_res, web_res) = tokio::join!(
+        tokio::time::timeout(timeout_dur, ytm_post(http, auth.as_ref(), "search", body)),
+        tokio::time::timeout(timeout_dur, youtube_video_search(http, trimmed, 14)),
+    );
+
     let mut tracks = Vec::new();
     let mut seen = HashSet::new();
 
-    let sections = data
-        .pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+    let data_opt = match ytm_res {
+        Ok(Ok(d)) => Some(d),
+        Ok(Err(e)) => {
+            tracing::warn!("[YTM] WEB_REMIX search '{}' failed: {}", trimmed, e);
+            None
+        }
+        Err(_) => {
+            tracing::warn!("[YTM] WEB_REMIX search '{}' timed out", trimmed);
+            None
+        }
+    };
+
+    let sections = data_opt
+        .as_ref()
+        .and_then(|data| {
+            data.pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        })
         .and_then(|v| v.as_array());
 
     if let Some(secs) = sections {
@@ -2158,54 +2177,14 @@ pub async fn ytm_search(
         }
     }
 
-    let has_direct_match = {
-        let q_words: Vec<String> = trimmed
-            .to_ascii_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.len() >= 3)
-            .map(|w| w.to_string())
-            .collect();
-        if q_words.is_empty() {
-            true
-        } else {
-            tracks.iter().take(3).any(|t| {
-                let hay = format!("{} {}", t.title, t.artist).to_ascii_lowercase();
-                let hits = q_words.iter().filter(|w| hay.contains(w.as_str())).count();
-                hits >= q_words.len().min(2)
-            })
-        }
+    let web_tracks = match web_res {
+        Ok(Ok(wt)) => wt,
+        _ => Vec::new(),
     };
 
-    if tracks.len() < 3 || !has_direct_match {
-        if let Ok(web_tracks) = youtube_web_search_fallback(http, trimmed).await {
-            if !web_tracks.is_empty() {
-                tracing::info!(
-                    "[YTM] YouTube WEB fallback for '{}' returned {} tracks (merging)",
-                    trimmed,
-                    web_tracks.len()
-                );
-                let mut merged = Vec::with_capacity(web_tracks.len() + tracks.len());
-                if !has_direct_match {
-                    for wt in web_tracks {
-                        if seen.insert(wt.id.clone()) {
-                            merged.push(wt);
-                        }
-                    }
-                    merged.extend(tracks);
-                    tracks = merged;
-                } else {
-                    for wt in web_tracks {
-                        if seen.insert(wt.id.clone()) {
-                            tracks.push(wt);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    tracing::info!("[YTM] Search '{}' returned {} tracks", trimmed, tracks.len());
-    Ok(tracks)
+    let merged = rank_and_merge_yt_tracks(trimmed, tracks, web_tracks);
+    tracing::info!("[YTM] Dual search '{}' returned {} tracks", trimmed, merged.len());
+    Ok(merged)
 }
 
 async fn youtube_web_search_fallback(http: &Client, query: &str) -> Result<Vec<Track>, String> {
@@ -3371,7 +3350,27 @@ pub async fn youtube_video_search(
                     }
                 }
             };
-            let artwork_url = best_thumbnail(vr.pointer("/thumbnail/thumbnails"));
+            let artwork_url = {
+                let best = best_thumbnail(vr.pointer("/thumbnail/thumbnails"));
+                if best.is_empty() {
+                    format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+                } else {
+                    best
+                }
+            };
+            let play_count_text = {
+                let short_views = runs_text(vr.get("shortViewCountText"));
+                if !short_views.is_empty() {
+                    Some(short_views)
+                } else {
+                    let full_views = runs_text(vr.get("viewCountText"));
+                    if !full_views.is_empty() {
+                        Some(full_views)
+                    } else {
+                        None
+                    }
+                }
+            };
             if !seen.insert(video_id.to_string()) {
                 continue;
             }
@@ -3389,7 +3388,7 @@ pub async fn youtube_video_search(
                 ytm_video_id: Some(video_id.to_string()),
                 spotify_id: None,
                 is_explicit: false,
-                play_count_text: None,
+                play_count_text,
             });
         }
 
@@ -3449,6 +3448,92 @@ pub async fn youtube_video_search(
     Ok(tracks)
 }
 
+fn score_yt_track_relevance(query_lower: &str, q_tokens: &[String], track: &Track, rank_idx: usize, is_ytm: bool) -> i32 {
+    let title_lower = track.title.to_ascii_lowercase();
+    let artist_lower = track.artist.to_ascii_lowercase();
+    let combined = format!("{title_lower} {artist_lower}");
+
+    let mut score: i32 = 0;
+    if !query_lower.is_empty() {
+        if title_lower == query_lower {
+            score += 55;
+        } else if title_lower.contains(query_lower) {
+            score += 38;
+        } else if combined.contains(query_lower) {
+            score += 24;
+        }
+    }
+
+    if !q_tokens.is_empty() {
+        let title_hits = q_tokens.iter().filter(|tok| title_lower.contains(tok.as_str())).count();
+        let combined_hits = q_tokens.iter().filter(|tok| combined.contains(tok.as_str())).count();
+        score += ((title_hits * 28) / q_tokens.len()) as i32;
+        score += ((combined_hits * 18) / q_tokens.len()) as i32;
+    }
+
+    // Gentle position decay so YouTube's own relevance order is respected
+    score += (20i32 - (rank_idx as i32).min(20)).max(0);
+
+    // Slight preference for rich YTM studio tracks when relevance is otherwise tied
+    if is_ytm {
+        score += 6;
+    }
+    score
+}
+
+fn rank_and_merge_yt_tracks(query: &str, ytm_tracks: Vec<Track>, yt_web_tracks: Vec<Track>) -> Vec<Track> {
+    let query_lower = query.trim().to_ascii_lowercase();
+    let q_tokens: Vec<String> = query_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(|w| w.to_string())
+        .collect();
+
+    // Map videoId -> play_count_text from regular YouTube so we can backfill YTM tracks
+    let mut web_views_by_vid: HashMap<String, String> = HashMap::new();
+    for wt in &yt_web_tracks {
+        if let (Some(vid), Some(views)) = (&wt.ytm_video_id, &wt.play_count_text) {
+            if !views.is_empty() {
+                web_views_by_vid.entry(vid.clone()).or_insert_with(|| views.clone());
+            }
+        }
+    }
+
+    let mut seen_vids: HashSet<String> = HashSet::new();
+    let mut scored: Vec<(i32, usize, Track)> = Vec::with_capacity(ytm_tracks.len() + yt_web_tracks.len());
+    let mut seq = 0usize;
+
+    // Prefer rich YTM metadata when the same videoId appears in both
+    for (idx, mut t) in ytm_tracks.into_iter().enumerate() {
+        let key = t.ytm_video_id.clone().unwrap_or_else(|| t.id.clone());
+        if !seen_vids.insert(key.clone()) {
+            continue;
+        }
+        if t.play_count_text.is_none() {
+            if let Some(views) = web_views_by_vid.get(&key) {
+                t.play_count_text = Some(views.clone());
+            }
+        }
+        let s = score_yt_track_relevance(&query_lower, &q_tokens, &t, idx, true);
+        scored.push((s, seq, t));
+        seq += 1;
+    }
+
+    // Keep unique regular YouTube videos (remixes, live, slowed+reverb, covers, podcasts, music videos)
+    for (idx, t) in yt_web_tracks.into_iter().enumerate() {
+        let key = t.ytm_video_id.clone().unwrap_or_else(|| t.id.clone());
+        if !seen_vids.insert(key) {
+            continue;
+        }
+        let s = score_yt_track_relevance(&query_lower, &q_tokens, &t, idx, false);
+        scored.push((s, seq, t));
+        seq += 1;
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, t)| t).collect()
+}
+
 pub async fn ytm_search_all(
     db: &Database,
     http: &Client,
@@ -3501,12 +3586,14 @@ pub async fn ytm_search_all(
             }
         }
         "songs" => {
-            if let Ok(Ok(data)) = tokio::time::timeout(
-                timeout_dur,
-                ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_SONGS)),
-            )
-            .await
-            {
+            let (songs_res, videos_res) = tokio::join!(
+                tokio::time::timeout(
+                    timeout_dur,
+                    ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_SONGS)),
+                ),
+                tokio::time::timeout(timeout_dur, youtube_video_search(http, trimmed, 14)),
+            );
+            if let Ok(Ok(data)) = songs_res {
                 collect_ytm_search_response(
                     &data,
                     &mut top_result,
@@ -3518,6 +3605,11 @@ pub async fn ytm_search_all(
                     &mut seen_entities,
                 );
             }
+            let video_tracks = match videos_res {
+                Ok(Ok(vt)) => vt,
+                _ => Vec::new(),
+            };
+            tracks = rank_and_merge_yt_tracks(trimmed, tracks, video_tracks);
         }
         "albums" => {
             if let Ok(Ok(data)) = tokio::time::timeout(
@@ -3596,7 +3688,7 @@ pub async fn ytm_search_all(
                         timeout_dur,
                         ytm_search_raw(http, auth.as_ref(), trimmed, Some(PARAMS_PLAYLISTS)),
                     ),
-                    tokio::time::timeout(timeout_dur, youtube_video_search(http, trimmed, 10)),
+                    tokio::time::timeout(timeout_dur, youtube_video_search(http, trimmed, 14)),
                 );
             for res in [all_res, songs_res, albums_res, artists_res, playlists_res] {
                 if let Ok(Ok(data)) = res {
@@ -3612,22 +3704,11 @@ pub async fn ytm_search_all(
                     );
                 }
             }
-            if let Ok(Ok(video_tracks)) = videos_res {
-                let mut existing_vids: HashSet<String> = tracks
-                    .iter()
-                    .filter_map(|t| t.ytm_video_id.clone())
-                    .collect();
-                for t in video_tracks {
-                    let vid_unique = t
-                        .ytm_video_id
-                        .as_ref()
-                        .map(|v| existing_vids.insert(v.clone()))
-                        .unwrap_or(true);
-                    if vid_unique && seen_tracks.insert(t.id.clone()) {
-                        tracks.push(t);
-                    }
-                }
-            }
+            let video_tracks = match videos_res {
+                Ok(Ok(vt)) => vt,
+                _ => Vec::new(),
+            };
+            tracks = rank_and_merge_yt_tracks(trimmed, tracks, video_tracks);
         }
     }
 

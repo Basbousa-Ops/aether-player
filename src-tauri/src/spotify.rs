@@ -3508,6 +3508,10 @@ pub async fn spotify_get_access_token(
         || db
             .get_setting(KEY_REFRESH_TOKEN)?
             .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        || db
+            .get_setting(KEY_SP_DC)?
+            .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
     if !has_token {
         return Ok(None);
@@ -3516,6 +3520,71 @@ pub async fn spotify_get_access_token(
         Ok(tok) if !tok.trim().is_empty() => Ok(Some(tok)),
         _ => Ok(None),
     }
+}
+
+pub async fn spotify_play_track(
+    db: &Database,
+    http: &Client,
+    device_id: &str,
+    track_uri: &str,
+) -> Result<(), String> {
+    let mut token = ensure_valid_access_token(db, http).await?;
+    let mut client_token = db.get_setting(KEY_CLIENT_TOKEN)?.filter(|s| !s.trim().is_empty());
+    let url = format!(
+        "https://api.spotify.com/v1/me/player/play?device_id={}",
+        urlencoding::encode(device_id)
+    );
+    let payload = json!({ "uris": [track_uri] });
+
+    for attempt in 0..3 {
+        let mut req = http
+            .put(&url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .header("User-Agent", SPOTIFY_USER_AGENT)
+            .json(&payload);
+        if let Some(ref ct) = client_token {
+            req = req.header("client-token", ct);
+        }
+
+        let resp = tokio::time::timeout(Duration::from_secs(6), req.send())
+            .await
+            .map_err(|_| "Spotify play API timed out after 6s".to_string())?
+            .map_err(|e| format!("Spotify play API request failed: {e}"))?;
+
+        let status = resp.status();
+        if status.is_success() || status == reqwest::StatusCode::NO_CONTENT {
+            return Ok(());
+        }
+
+        if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+            tracing::warn!("[Spotify] /me/player/play returned 401; refreshing token and retrying");
+            if let Ok(fresh) = ensure_fresh_spotify_token_after_401(db, http, &token).await {
+                token = fresh;
+                client_token = db.get_setting(KEY_CLIENT_TOKEN)?.filter(|s| !s.trim().is_empty());
+                continue;
+            }
+        }
+
+        if status == reqwest::StatusCode::NOT_FOUND && attempt < 2 {
+            tracing::info!("[Spotify] /me/player/play returned 404 (device registering); retrying in 350ms");
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            continue;
+        }
+
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Spotify play API HTTP {}{}",
+            status,
+            if body.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", &body[..body.len().min(160)])
+            }
+        ));
+    }
+
+    Err("Spotify play API failed after retries".to_string())
 }
 
 fn generate_pkce_pair() -> (String, String, String) {
